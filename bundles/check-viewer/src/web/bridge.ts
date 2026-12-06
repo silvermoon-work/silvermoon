@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { hydrateRoot } from "react-dom/client";
-import type { BundleViewer } from "@ipab/bundle-viewer/browser";
+import type { BundleViewer } from "@ipab/bundle-viewer-sdk/browser";
 import {
   CheckRunnerContext,
   type CheckRunnerBridge,
