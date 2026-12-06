@@ -1,0 +1,4 @@
+title: IPAB App Source
+description: App project source snapshot; build inputs are ordinary resources.
+entry: package.json
+type: .bundle-type.yaml

@@ -1,0 +1,23 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "../template-idea/**", "../skill/**"],
+      "outputs": ["dist/**"]
+    },
+    "test": {
+      "dependsOn": ["build"]
+    },
+    "test-ci": {
+      "dependsOn": ["build"]
+    },
+    "test-coverage": {
+      "dependsOn": ["build"]
+    },
+    "lint-package": {
+      "dependsOn": ["build"],
+      "outputs": []
+    }
+  }
+}
