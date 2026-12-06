@@ -19,8 +19,6 @@ import {
 } from "@silvermoon-work/silvermoon-core";
 import { CID } from "multiformats/cid";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonClient } from "../../../apps/cli/src/daemon-client.js";
-import { daemonClientEndpoint } from "../../../apps/cli/src/daemon.js";
 import {
   builtinCarPath,
   builtinEventSchemaPath,
@@ -425,23 +423,41 @@ describe(
           };
           expect(ledger.injected.projectCheck).toBe(manifest.ideaCheck.cid);
         } finally {
-          const endpoint = await daemonClientEndpoint(stateDir);
+          const endpointPath = join(stateDir, "daemon", "endpoint.json");
+          const readEndpoint = async () => {
+            try {
+              return JSON.parse(await readFile(endpointPath, "utf8")) as {
+                pid: number;
+                port: number;
+                token: string;
+              };
+            } catch {
+              return null;
+            }
+          };
+          const endpoint = await readEndpoint();
           if (endpoint) {
-            const owned = new DaemonClient({
-              stateDir,
-              endpoint,
-              autoStart: false,
-            });
-            expect(await owned.request("GET", "/health")).toMatchObject({
+            const headers = { Authorization: `Bearer ${endpoint.token}` };
+            const healthRes = await fetch(
+              `http://127.0.0.1:${endpoint.port}/health`,
+              { headers },
+            );
+            expect(await healthRes.json()).toMatchObject({
               pid: endpoint.pid,
               stateDir,
               api: "v1",
             });
-            expect(
-              await owned.request("POST", "/v1/daemon/shutdown", {}),
-            ).toEqual({ ok: true });
+            const shutdownRes = await fetch(
+              `http://127.0.0.1:${endpoint.port}/v1/daemon/shutdown`,
+              {
+                method: "POST",
+                headers: { ...headers, "content-type": "application/json" },
+                body: "{}",
+              },
+            );
+            expect(await shutdownRes.json()).toEqual({ ok: true });
             await vi.waitFor(async () => {
-              expect(await daemonClientEndpoint(stateDir)).toBeNull();
+              expect(await readEndpoint()).toBeNull();
               try {
                 process.kill(endpoint.pid, 0);
                 throw new Error("Owned daemon is still running.");

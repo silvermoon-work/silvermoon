@@ -34,6 +34,8 @@
     "multiformats": "catalog:"
   },
   "devDependencies": {
+    "@ipab/cli": "catalog:",
+    "@ipab/ipfs-store": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "typescript": "catalog:",

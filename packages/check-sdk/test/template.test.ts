@@ -15,11 +15,27 @@ import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { CID } from "multiformats/cid";
 import { openBundle, parseData } from "@ipab/bundle";
+import { runCli } from "@ipab/cli";
+import { buildApp } from "@ipab/cli/devtools";
+import { IpfsStore } from "@ipab/ipfs-store";
 import { buildCheckApp } from "../src/build.js";
-import { buildApp } from "../../../apps/cli/dist/app-authoring.js";
-import { importBundle } from "../../../apps/cli/dist/authoring.js";
-import { State } from "../../../apps/cli/dist/state.js";
-import { IpfsStore } from "../../ipfs-store/dist/index.js";
+
+async function runCliJson(stateDir: string, args: string[]): Promise<unknown> {
+  let out = "";
+  let err = "";
+  const code = await runCli(["--state-dir", stateDir, "--json", ...args], {
+    out(text: string) {
+      out += `${text}\n`;
+    },
+    err(text: string) {
+      err += `${text}\n`;
+    },
+    tty: false,
+    confirm: () => Promise.resolve(false),
+  });
+  expect(code, err).toBe(0);
+  return JSON.parse(out) as unknown;
+}
 
 const require = createRequire(import.meta.url);
 
@@ -206,8 +222,10 @@ it(
     await writeFile(config, JSON.stringify(store.configuration));
     const env = { ...process.env, TASK_CONTENT_CONFIG: config };
     vi.stubEnv("TASK_CONTENT_CONFIG", config);
-    const cli = fileURLToPath(
-      new URL("../../../apps/cli/dist/main.js", import.meta.url),
+    const cli = join(
+      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+      "dist",
+      "main.js",
     );
     try {
       await mkdir(join(root, "references"));
@@ -239,7 +257,7 @@ it(
         resources: { "references/shared.md": "references/shared.md" },
       });
       const built = await buildApp(root);
-      await importBundle(built.output, () => Promise.resolve(store));
+      await runCliJson(stateDir, ["bundle", "import", built.output]);
       const resolver = {
         resolveCid: (cid: CID) => store.block.get(cid.toString()),
       };
@@ -314,32 +332,29 @@ it(
         expect(
           await readFileFrom(result, "check/instructions/text.md"),
         ).toEqual(await readFileFrom(model, "instructions/text.md"));
-        const state = new State(stateDir);
-        try {
-          const record = state
-            .runs()
-            .find((run) => run.outputCid === outputCid);
-          expect(record?.status).toBe("succeeded");
-          expect(record?.retention.owned).toBe(true);
-        } finally {
-          state.close();
-        }
+        const history = (await runCliJson(stateDir, ["history", "list"])) as {
+          runs: Array<{
+            status: string;
+            outputCid: string | null;
+            retention: { owned: boolean };
+          }>;
+        };
+        const record = history.runs.find((run) => run.outputCid === outputCid);
+        expect(record?.status).toBe("succeeded");
+        expect(record?.retention.owned).toBe(true);
       }
       for (const input of ['{"text":1}', '{"text":"hello","text":"goodbye"}']) {
         const response = await command(cli, stateDir, built.cid, input, env);
         expect(response.code).toBe(1);
         expect(response.err).not.toContain("Output:");
-        const state = new State(stateDir);
-        try {
-          expect(
-            state
-              .runs()
-              .filter((run) => run.status === "failed")
-              .every((run) => run.outputCid === null),
-          ).toBe(true);
-        } finally {
-          state.close();
-        }
+        const history = (await runCliJson(stateDir, ["history", "list"])) as {
+          runs: Array<{ status: string; outputCid: string | null }>;
+        };
+        expect(
+          history.runs
+            .filter((run) => run.status === "failed")
+            .every((run) => run.outputCid === null),
+        ).toBe(true);
       }
       const original = await readFile(built.output);
       const source = await readFile(prebuild, "utf8");

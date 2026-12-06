@@ -17,7 +17,11 @@ const implDir = join(rootDir, "impl");
 const implFile = join(implDir, "index.mjs");
 const distDir = join(rootDir, "dist");
 const bundleCar = join(distDir, "bundle.car");
-const cliMain = join(dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))), "dist", "main.js");
+const cliMain = join(
+  dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+  "dist",
+  "main.js",
+);
 
 function loadEsbuild() {
   try {

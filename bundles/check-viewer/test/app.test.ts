@@ -65,7 +65,11 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       const work = await realpath(
         await mkdtemp(join(tmpdir(), "ipab-check-viewer-")),
       );
-      const cli = join(dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))), "dist", "main.js");
+      const cli = join(
+        dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+        "dist",
+        "main.js",
+      );
       const app = fileURLToPath(new URL("../dist/app.car", import.meta.url));
       const example = fileURLToPath(
         new URL("../../../examples/check-spec", import.meta.url),
@@ -271,7 +275,11 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
     const work = await realpath(
       await mkdtemp(join(tmpdir(), "ipab-check-app-run-")),
     );
-    const cli = join(dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))), "dist", "main.js");
+    const cli = join(
+      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+      "dist",
+      "main.js",
+    );
     const app = fileURLToPath(new URL("../dist/app.car", import.meta.url));
     const env = {
       ...process.env,
