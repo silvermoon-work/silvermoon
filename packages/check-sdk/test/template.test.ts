@@ -37,6 +37,33 @@ async function runCliJson(stateDir: string, args: string[]): Promise<unknown> {
   return JSON.parse(out) as unknown;
 }
 
+async function readHistory(stateDir: string, args: string[] = []) {
+  const history = await runCliJson(stateDir, ["history", "list", ...args]);
+  if (
+    typeof history !== "object" ||
+    history === null ||
+    !("items" in history) ||
+    !Array.isArray(history.items)
+  )
+    throw new Error("Expected a history page with an items array.");
+  return history.items.map((item: unknown) => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("id" in item) ||
+      typeof item.id !== "string" ||
+      !("status" in item) ||
+      (item.status !== "succeeded" &&
+        item.status !== "failed" &&
+        item.status !== "cancelled") ||
+      !("outputCid" in item) ||
+      (item.outputCid !== null && typeof item.outputCid !== "string")
+    )
+      throw new Error("Expected a history item with id, status and outputCid.");
+    return { id: item.id, status: item.status, outputCid: item.outputCid };
+  });
+}
+
 const require = createRequire(import.meta.url);
 
 const FIXTURE_FILES: Readonly<Record<string, string>> = {
@@ -332,29 +359,31 @@ it(
         expect(
           await readFileFrom(result, "check/instructions/text.md"),
         ).toEqual(await readFileFrom(model, "instructions/text.md"));
-        const history = (await runCliJson(stateDir, ["history", "list"])) as {
-          runs: Array<{
-            status: string;
-            outputCid: string | null;
-            retention: { owned: boolean };
-          }>;
-        };
-        const record = history.runs.find((run) => run.outputCid === outputCid);
-        expect(record?.status).toBe("succeeded");
-        expect(record?.retention.owned).toBe(true);
+        const history = await readHistory(stateDir);
+        const record = history.find((run) => run.outputCid === outputCid);
+        if (!record)
+          throw new Error(`Missing history record for ${outputCid!}.`);
+        expect(record.status).toBe("succeeded");
+        expect(
+          await runCliJson(stateDir, ["history", "show", record.id]),
+        ).toMatchObject({
+          id: record.id,
+          status: "succeeded",
+          outputCid,
+          retention: { owned: true, state: "retained" },
+        });
       }
-      for (const input of ['{"text":1}', '{"text":"hello","text":"goodbye"}']) {
+      for (const [index, input] of [
+        '{"text":1}',
+        '{"text":"hello","text":"goodbye"}',
+      ].entries()) {
         const response = await command(cli, stateDir, built.cid, input, env);
         expect(response.code).toBe(1);
         expect(response.err).not.toContain("Output:");
-        const history = (await runCliJson(stateDir, ["history", "list"])) as {
-          runs: Array<{ status: string; outputCid: string | null }>;
-        };
-        expect(
-          history.runs
-            .filter((run) => run.status === "failed")
-            .every((run) => run.outputCid === null),
-        ).toBe(true);
+        const history = await readHistory(stateDir, ["--status", "failed"]);
+        expect(history).toHaveLength(index + 1);
+        for (const record of history)
+          expect(record).toMatchObject({ status: "failed", outputCid: null });
       }
       const original = await readFile(built.output);
       const source = await readFile(prebuild, "utf8");
