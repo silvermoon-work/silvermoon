@@ -57,6 +57,10 @@ silvermoon check-project
 # 在 .silvermoon/i/<id> 下创建新的平级目录 Idea
 silvermoon create-idea
 
+# 发现本地 Idea（包含未提交的 Idea）
+silvermoon list-ideas
+silvermoon list-ideas --repo . --json
+
 # 按 7 个阶段推进指定 Idea
 silvermoon check-idea <idea-id>
 
@@ -73,6 +77,36 @@ silvermoon inspect <output-cid> check/instructions/branch.md
 `check/` 原始规格和指引），终端仅输出紧凑摘要、`Output CID` 与精确的
 `silvermoon inspect <cid> <relativePath>`
 展开命令，方便 Agent 按需钻取而不淹没上下文。
+
+### 列出 Idea
+
+`silvermoon list-ideas [--repo <path>] [--json]`
+只读取所选项目根目录的 `.silvermoon/i/`（默认当前目录，不向父目录搜索）。
+无需 Git 历史、项目配置、hook、IPAB 状态或网络，也不写入任何文件。
+结果按 ID 升序列出全部 Idea，包括已放弃的 Idea。
+终端表格包含完整 ID、最新别名（未设置时为 `-`）以及日志状态
+`active` /
+`abandoned`。这些只是本地日志事实，不代表阶段接受、项目就绪或同步状态。
+可将完整 ID 直接传给 `silvermoon check-idea <id>`。
+
+稳定 JSON 契约：
+
+```json
+{
+  "ideas": [{ "id": "202612071004a83c", "alias": null, "abandoned": false }]
+}
+```
+
+缺少 `.silvermoon`、`i` 或 `i` 为空时成功输出 `No Ideas found.`
+（JSON 为 `{"ideas":[]}`）。
+所选根目录不存在或无效、`i` 下出现异常条目、ID 无效、
+事件日志缺失／格式错误／Schema 不受信任或读取失败时，退出码为 `1`，
+错误写入 stderr，不输出部分结果。
+拒绝 `.silvermoon`、`i`、Idea 目录及 `events.jsonl`
+上的链接，不跟随它们读取外部文件；
+不遍历或校验阶段文件。
+参数错误退出 `2`，成功退出 `0`。脚本应使用 `--json`，不要解析终端表格。
+运行 `silvermoon list-ideas --help` 查看示例。
 
 ## 为什么需要 Silvermoon
 

@@ -66,6 +66,10 @@ silvermoon check-project
 # Create a new flat-folder Idea under .silvermoon/i/<id>
 silvermoon create-idea
 
+# Discover local Ideas (including uncommitted Ideas)
+silvermoon list-ideas
+silvermoon list-ideas --repo . --json
+
 # Advance an Idea across its 7 stages
 silvermoon check-idea <idea-id>
 
@@ -82,6 +86,34 @@ Each check run writes an immutable IPAB Result Bundle (`result.json` + linked
 `check/` spec and instructions) and prints a compact summary with the
 `Output CID` and exact `silvermoon inspect <cid> <relativePath>` commands so
 Agents can drill into stage instructions on demand without flooding context.
+
+### List Ideas
+
+`silvermoon list-ideas [--repo <path>] [--json]` reads only the selected project
+root's `.silvermoon/i/` (default: current directory; no parent search). It needs
+no Git history, configuration, hook, IPAB state, or network and writes nothing.
+It lists all Ideas, including abandoned ones, in ascending ID order. The human
+table shows the exact ID, latest alias (`-` when unset), and
+`active`/`abandoned` log status. These are local log facts, not stage
+acceptance, project readiness, or synchronization results. Use the exact ID with
+`silvermoon check-idea <id>`.
+
+The stable JSON contract is:
+
+```json
+{
+  "ideas": [{ "id": "202612071004a83c", "alias": null, "abandoned": false }]
+}
+```
+
+Missing `.silvermoon` or `i`, or an empty `i`, succeeds with `No Ideas found.`
+(JSON: `{"ideas":[]}`). An invalid/missing selected root, unexpected entry in
+`i`, invalid ID, missing/malformed/untrusted event log, or read error fails with
+exit `1`, a diagnostic on stderr and no partial stdout. Directory links inside
+`.silvermoon/i` and links at `.silvermoon`, `i`, or `events.jsonl` are rejected
+rather than followed. Stage files are not traversed or checked. Invalid
+arguments exit `2`; success exits `0`. Scripts should use `--json`, not parse
+the human table. `silvermoon list-ideas --help` shows examples.
 
 ## Why Silvermoon
 

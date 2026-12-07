@@ -61,7 +61,10 @@ silvermoon check-project [--repo <path>] [--state-dir <dir>] [--json]
 # 创建新 Idea 目录（不自动暂存、提交或推送）
 silvermoon create-idea [<idea-id>] [--repo <path>] [--language <BCP-47>] [--at <iso>] [--state-dir <dir>]
 
-# 推进并检查指定 Idea（支持目录 ID 或最新 setAlias；可通过 .silvermoon/i/ 发现已有 Idea）
+# 只读发现本地 Idea（无需配置、Git 历史或 IPAB 状态）
+silvermoon list-ideas [--repo <path>] [--json]
+
+# 推进并检查指定 Idea（支持目录 ID 或最新 setAlias）
 silvermoon check-idea <idea-id-or-alias> [--repo <path>] [--state-dir <dir>] [--json]
 
 # 校验候选变更快照（默认 --worktree；指定提交用 --snapshot <rev>）
@@ -73,6 +76,13 @@ silvermoon inspect <outputCid> [relativePath] [--state-dir <dir>] [--json]
 
 - **退出码**：`0` 表示通过，`1` 表示检查未通过或运行错误，`2` 表示 CLI
   参数错误。
+- **发现 Idea**：优先运行 `silvermoon list-ideas --json`，读取
+  `{"ideas":[{"id":"…","alias":null,"abandoned":false}]}`
+  中的完整 `id` 后传给 `check-idea`。默认当前目录，`--repo`
+  指定项目根目录，不向父目录搜索；按 ID 升序，包含已放弃的 Idea。
+  缺少 `.silvermoon/i` 返回成功空数组；异常条目、无效日志与读取错误返回非零，
+  不输出部分结果。命令不写文件、不初始化 IPAB、不检查阶段内容或接受／同步状态；
+  不将列表结果误认为 Check 通过。发现操作不要求先完成 Onboarding。
 - **渐进式查看详情**：每次检查返回紧凑摘要、`Output CID` 与精确的
   `Inspect details:` 命令。需要阅读完整机器结果时运行
   `silvermoon inspect <outputCid> result.json`（或在检查时加

@@ -3,6 +3,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -42,6 +43,28 @@ function runOrThrow(args, cwd = rootDir) {
 }
 
 runOrThrow([tscBin, "--project", "tsconfig.build.json"]);
+// Ship the private shared core locally rather than requiring it from npm.
+rmSync(join(distDir, "core"), { recursive: true, force: true });
+runOrThrow([
+  tscBin,
+  "--project",
+  join(repoRoot, "silvermoon", "core", "tsconfig.build.json"),
+  "--outDir",
+  join(distDir, "core"),
+  "--declaration",
+  "false",
+  "--declarationMap",
+  "false",
+  "--inlineSources",
+]);
+const cliPath = join(distDir, "cli.js");
+writeFileSync(
+  cliPath,
+  readFileSync(cliPath, "utf8").replace(
+    '"@silvermoon-work/silvermoon-core"',
+    '"./core/list-ideas.js"',
+  ),
+);
 mkdirSync(builtinsDir, { recursive: true });
 
 const copiedCars = [

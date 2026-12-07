@@ -49,8 +49,27 @@ Usage:
   silvermoon check-idea <idea> [--repo <path>] [--state-dir <dir>] [--json]
   silvermoon check-changes [--staged|--worktree|--commit] [--allow-delete] [--repo <path>] [--state-dir <dir>] [--json]
   silvermoon create-idea [<id>] [--repo <path>] [--language <tag>] [--at <iso>] [--state-dir <dir>]
+  silvermoon list-ideas [--repo <path>] [--json]
   silvermoon inspect <cid> [relativePath] [--state-dir <dir>]
   silvermoon --help | --version
+`;
+
+const LIST_IDEAS_HELP = `List local Ideas without modifying files or checking stage acceptance.
+
+Usage:
+  silvermoon list-ideas [--repo <path>] [--json]
+
+Options:
+  --repo <path>  Project root (default: current directory)
+  --json         Stable JSON: {"ideas":[{"id":"...","alias":null,"abandoned":false}]}
+  -h, --help     Show this help
+
+Examples:
+  silvermoon list-ideas
+  silvermoon list-ideas --repo . --json
+
+Reads .silvermoon/i in ascending ID order; missing directories mean no Ideas.
+Invalid entries or unreadable logs fail without partial output (exit 1).
 `;
 
 interface ParsedArgs {
@@ -231,21 +250,44 @@ export async function runCli(
     return 0;
   }
   if (parsed.flags.get("--help") || !parsed.command) {
-    io.out(HELP_TEXT);
+    io.out(parsed.command === "list-ideas" ? LIST_IDEAS_HELP : HELP_TEXT);
     return 0;
   }
 
-  const stateDirFlag = parsed.flags.get("--state-dir");
-  const stateDir =
-    typeof stateDirFlag === "string"
-      ? resolve(cwd, stateDirFlag)
-      : defaultIpabStateDir(env);
   const repoFlag = parsed.flags.get("--repo");
   const repoRoot =
     typeof repoFlag === "string" ? resolve(cwd, repoFlag) : resolve(cwd);
   const json = Boolean(parsed.flags.get("--json"));
 
   try {
+    if (parsed.command === "list-ideas") {
+      const unsupported = [...parsed.flags.keys()].find(
+        (flag) => flag !== "--repo" && flag !== "--json",
+      );
+      if (parsed.positional.length > 0 || unsupported) {
+        io.err(
+          `${unsupported ? `Unsupported option for list-ideas: ${unsupported}\n` : ""}Usage: silvermoon list-ideas [--repo <path>] [--json]\n`,
+        );
+        return 2;
+      }
+      const { listIdeas } = await import("@silvermoon-work/silvermoon-core");
+      const ideas = await listIdeas(repoRoot);
+      io.out(
+        json
+          ? `${JSON.stringify({ ideas }, null, 2)}\n`
+          : ideas.length === 0
+            ? "No Ideas found.\n"
+            : `ID\tALIAS\tSTATUS\n${ideas.map((idea) => `${idea.id}\t${idea.alias ?? "-"}\t${idea.abandoned ? "abandoned" : "active"}`).join("\n")}\n`,
+      );
+      return 0;
+    }
+
+    const stateDirFlag = parsed.flags.get("--state-dir");
+    const stateDir =
+      typeof stateDirFlag === "string"
+        ? resolve(cwd, stateDirFlag)
+        : defaultIpabStateDir(env);
+
     if (parsed.command === "inspect") {
       const cid = parsed.positional[0];
       if (!cid) {
