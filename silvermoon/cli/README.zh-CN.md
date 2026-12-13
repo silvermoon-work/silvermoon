@@ -78,6 +78,18 @@ silvermoon inspect <output-cid> check/instructions/branch.md
 `silvermoon inspect <cid> <relativePath>`
 展开命令，方便 Agent 按需钻取而不淹没上下文。
 
+### Agent 自主推进与协作
+
+Silvermoon Skill 将用户的创建／推进 Idea 请求视为任务范围内常规暂存、提交、
+推送及按既有流程集成 family branch／同步 `primary` 的授权，无需逐次确认；
+用户明确的只读、不提交或不推送限制优先。`create-idea` CLI 本身仍只生成文件，
+由 Agent 接续校验、提交与同步，不改变命令的写入边界。
+
+主 Agent 负责 loop 巡检、委派、monitoring、review 与用户沟通，将调研、文档、
+实现、测试和修复的细节迭代交给 sub-agent，核查证据后继续推进，直到完成或真正阻塞。
+共识接受、策略调整、发布、生产变更与破坏性操作等仍需各自的明确授权；
+不得夹带无关改动、绕过分支保护或用推送间接触发未授权发布。
+
 ### 列出 Idea
 
 `silvermoon list-ideas [--repo <path>] [--json]`

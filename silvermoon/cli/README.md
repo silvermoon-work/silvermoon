@@ -87,6 +87,23 @@ Each check run writes an immutable IPAB Result Bundle (`result.json` + linked
 `Output CID` and exact `silvermoon inspect <cid> <relativePath>` commands so
 Agents can drill into stage instructions on demand without flooding context.
 
+### Agent Autonomy and Coordination
+
+The Silvermoon Skill treats a request to create or advance an Idea as
+task-scoped authorization for ordinary staging, commits, pushes, and integration
+through the project's existing family branch and configured `primary` workflow,
+without repeated permission prompts. Explicit read-only, no-commit, or no-push
+limits take precedence. The `create-idea` CLI itself still only generates files;
+the Agent follows through with validation, commits, and synchronization.
+
+The main Agent owns loop monitoring, delegation, review, and user communication.
+Sub-agents handle bounded research, documentation, implementation, testing, and
+repair iterations; the main Agent verifies evidence and continues until
+completion or a genuine blocker. Consensus acceptance, policy changes, releases,
+production changes, and destructive operations retain their separate
+authorization boundaries. Do not include unrelated changes, bypass branch
+protection, or trigger an unauthorized release indirectly through a push.
+
 ### List Ideas
 
 `silvermoon list-ideas [--repo <path>] [--json]` reads only the selected project

@@ -2,7 +2,8 @@
 name: silvermoon
 description: >-
   在 IPAB 体系下操作 Silvermoon 平级目录与 Check 驱动的提交／接受工作流，涵盖
-  Idea 创建、阶段推进、提交前检查、事件日志追加与共识／委托接受纪律。
+  Idea 创建、自主提交与同步、主／子 Agent
+  协作、阶段推进、事件日志追加与共识／委托接受纪律。
 license: MIT
 compatibility: >-
   Requires Node.js >=22.20.0, Git, and the self-contained silvermoon CLI
@@ -16,6 +17,52 @@ Runner、Check Bundles、Idea 模板与本 Skill，离线可用，按需幂等�
 `ipab://local/.silvermoon/...`，不依赖任何在线 Swarm），围绕
 `.silvermoon/i/<id>/` 下的 7 个平级目录与只追加 `events.jsonl` 事件日志，以
 Check 驱动 `submit → accept → synchronization` 推进工作。
+
+## 任务授权与自主推进
+
+- 用户要求**创建 Idea**或**通过 `check-idea` 推进 Idea**，即授权 Agent
+  为该任务执行必要的常规 Git 操作：检查差异、暂存任务相关文件、提交、普通推送，
+  以及按项目既有流程将任务分支集成到既定 family branch、再同步到配置的
+  `primary`。无需在每次 stage、commit、push 或既定分支集成前重复询问；
+  用户明确限制为只读、仅讨论、不提交或不推送时，以该限制为准。
+- 先确认仓库、任务范围、目标分支及远端；遵守项目检查、分支保护与 PR
+  流程，不绕过门禁。family branch 是项目已有的协作约定，不是 Silvermoon
+  配置项；未采用时不额外创建。目标不明确、集成存在需用户裁决的冲突或权限不足时，
+  明确报告阻塞，不猜测目标、不擅自修改 `primary` 配置。
+- 仅暂存并提交本任务改动，保留无关修改，不为取得洁净状态夹带他人工作。
+  常规同步可获取远端事实并以保留历史的普通合并集成；不包含 reset、clean、
+  force-push、重写共享历史、删除分支或绕过宿主工具审批。
+- **Git 操作授权不等于阶段接受或运维授权**：`consensus` 接受、接受策略调整、
+  Schema 升级、恢复已放弃 Idea，以及生产变更、发布、付费、破坏性操作和工具安装，
+  仍遵循各自的明确授权要求。若推送会触发尚未授权的发布或生产变更，也须先取得对应授权。
+- 推进任务应持续执行“观察 → 委派 → 评审 → 校验 → 提交／同步 → 再观察”，
+  直到同一 Idea 的最新 Check 报告确认全部阶段接受且同步完成，或遇到真正需要用户／外部
+  决策的阻塞。创建任务至少完成新 Idea 的校验、提交与同步，再报告完整 ID 和下一步；
+  不因 CLI 只生成文件就停下来询问“是否提交”，也不将单次 Check 通过或子任务结束冒充全生命周期完成。
+
+例如：用户要求“创建 Idea”后，应生成目录、预检、提交并按既有分支流程推送／同步；
+用户要求“继续推进 Idea”后，应修复当前首个阻塞、评审、提交／同步并复查。
+只有进入 `consensus`
+接受等真正的决策点，才请用户决定，而不是再次请求普通提交权限。
+
+## 主 Agent 与 Sub-agent 分工
+
+- **主 Agent 是协调者**：负责 loop 巡检、确定首个归属阶段与下一行动、拆分任务、
+  monitoring、review、检查证据与接受边界，并持续向用户沟通进展、风险和待决策事项。
+  保留上下文用于整体把控，不把大量实现、调研、测试与反复修复细节堆进主会话。
+- **细节迭代交给 sub-agent**：将有明确范围的调研、文档编写、实现、测试和修复交给
+  sub-agent；交代目标 Idea／阶段、相关 revision／upstream、可写路径、验收标准、
+  检查命令与 Git 操作边界。独立任务可并行；依赖任务按顺序进行，避免多个 Agent
+  同时修改同一文件、追加同一事件日志或操作共享 Git index／分支。
+- **主 Agent 保留最终把关责任**：要求 sub-agent 返回改动摘要、commit／路径、
+  实际执行的测试与结果、证据位置和阻塞；review 后决定返工或集成，并重新观察最新
+  Check 状态。子任务声称完成不等于接受，不替代真实验证或用户共识。
+  事件追加及共享分支上的提交／集成由主 Agent 串行协调，可交给指定 sub-agent 执行。
+- **loop 用于巡检与调度，不是亲自包办细节**：发现可执行工作就委派；等待执行时保持
+  对整体状态和用户沟通的关注，不重复接手同一细节任务。遇到用户接受、外部权限或不可用
+  的依赖时，报告当前阶段、阻塞、所需决策和恢复条件，等待新信号，不空转轮询未变化的结果。
+- 若宿主没有 sub-agent 能力或禁止委派，明确说明限制，与用户确认替代执行方式，
+  不悄悄把整个长流程改成主 Agent 单线程包办。
 
 ## 前置条件与 Onboarding
 
@@ -58,7 +105,7 @@ silvermoon check-changes --staged || exit $?
 # 校验项目就绪度
 silvermoon check-project [--repo <path>] [--state-dir <dir>] [--json]
 
-# 创建新 Idea 目录（不自动暂存、提交或推送）
+# CLI 只创建新 Idea 目录；Agent 随后按任务授权校验、提交并同步
 silvermoon create-idea [<idea-id>] [--repo <path>] [--language <BCP-47>] [--at <iso>] [--state-dir <dir>]
 
 # 只读发现本地 Idea（无需配置、Git 历史或 IPAB 状态）
@@ -107,7 +154,8 @@ silvermoon inspect <outputCid> [relativePath] [--state-dir <dir>] [--json]
    `Spec.md`／`Supplemental.md`，后 2 阶段为 `Ledger.md`）及支撑文档。
 2. **暂存前预检**：运行 `silvermoon check-changes --worktree`
    校验工作区相对 `HEAD` 的变更。
-3. **提交与同步**：获得授权后暂存、运行 `silvermoon check-changes --staged`
+3. **提交与同步**：按上述任务授权暂存相关改动、运行
+   `silvermoon check-changes --staged`
    校验暂存区，再提交并同步到 `primary`（快照合法不代表 Idea 生命周期已完成）。
 4. **运行 Idea 检查并获取真实 Git tree ID**：执行
    `silvermoon check-idea <id> --json`（或
@@ -122,7 +170,8 @@ silvermoon inspect <outputCid> [relativePath] [--state-dir <dir>] [--json]
    需向用户展示内容并获明确同意；`delegated`
    需由 Agent 完成真实评审或验证测试），向 `events.jsonl` 追加同元组
    `accept` 事件，再校验、提交并同步。
-7. **推进下一阶段**：重新运行 `silvermoon check-idea <id>` 获取最新报告。
+7. **推进下一阶段**：重新运行 `silvermoon check-idea <id>` 获取最新报告，
+   在授权范围内继续闭环，不以“接下来可以提交／推送／检查”作为结束语代替实际执行。
 
 始终只在首个归属阶段与步骤采取行动；任何内容、引擎、I/O、取消、并发或权威不可用错误都不能视作通过。若
 Idea 已被 `abandon`，需经授权追加 `resume` 事件后再继续。
@@ -262,5 +311,8 @@ CLI **不提供**写入事件的子命令，Agent 须直接以只追加（append
   `accept`（`authority: "delegate"`），不存在独立的 user-acceptance 阶段。绝不将沉默、一般反馈、演示、未验证部署或 Git 提交推断为接受。
 - **独立运维授权边界保持不变**：即使 `deployment` 被授权设为
   `delegated`，也仅授权 Agent 在真实验证部署结果并保留证据后记录
-  `accept`（`authority: "delegate"`），**不自动授予**生产环境变更、版本发布、付费操作、破坏性操作、Git 推送／强制操作或工具安装权限；这些操作仍须各自取得独立明确授权。
-- **同步与授权边界**：在既有 Git 授权下正常同步已接受的材料与事件，并重新观察同一 Idea。绝不静默执行 reset、clean、force-push 或擅自 stage、commit、push；需要人类或外部决策时应停止等待，不要轮询未变化的 Check 结果。
+  `accept`（`authority: "delegate"`），**不自动授予**生产环境变更、版本发布、付费操作、 破坏性操作、Git 强制操作或工具安装权限；这些操作仍须各自取得独立明确授权。
+  任务范围内的常规提交／推送适用上述任务授权，不由 `delegated` 策略授予或撤销。
+- **同步与授权边界**：按任务授权主动提交并正常同步材料与事件，重新观察同一 Idea；
+  不重复索取常规 Git 操作许可，不静默执行 reset、clean、force-push 或提交无关改动。
+  需要人类或外部决策时应停止等待，不要轮询未变化的 Check 结果。

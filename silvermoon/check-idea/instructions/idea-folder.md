@@ -52,8 +52,15 @@ CASES 以及对应提交的 commit）；在 `delegate`
 再由用户验收（`authority=user`）；仅在用户显式授权将该 Idea 的 `deployment` 调整
 为 `delegated` 后，Agent 方可在真实验证部署结果并保留证据后以
 `authority=delegate`
-完成接受（生产变更、发布、付费、破坏性操作、Git 推送或工具安装等运维操作仍须各自
-独立明确授权），不再另设独立的 `user-acceptance` 检查点。
+完成接受（生产变更、发布、付费、破坏性操作、Git 强制操作或工具安装等仍须各自
+独立明确授权；任务范围内的常规提交／推送遵循 Silvermoon Skill 的任务授权，
+不逐次询问，触发发布或生产变更的推送仍须相应运维授权），不再另设独立的
+`user-acceptance` 检查点。
+
+主 Agent 负责巡检当前首个阻塞、委派、monitoring、review 与用户沟通，将调研、文档、
+实现、测试和修复等细节迭代交给有明确范围的 sub-agent；检查真实证据后协调事件追加
+与提交／同步，再运行 Check，持续推进到完成或真正的用户／外部决策阻塞。
+不要因一次子任务结束或需要常规 commit／push 而停止推进，也不要空转轮询等待中的接受。
 
 必须保持 `created` 身份不可变，并保留相对 `primary` 的准确 UTF-8 事件前缀。事件
 日志限制在 1 MiB / 4096 行以内，且每行须为以 LF 结尾的规范 JSON；整体数据保持有

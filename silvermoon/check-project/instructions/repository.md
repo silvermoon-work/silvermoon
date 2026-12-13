@@ -1,2 +1,5 @@
 保留所有已有修改，通过普通且获授权的 Git 操作整理候选并提交；不得通过删除、隐藏或重置改动来取得通过。
-本检查点不解析 Silvermoon 配置或 Idea 内容，不自动执行 stage、commit、push 或 clean；修复后重试原命令。
+本检查点不解析 Silvermoon 配置或 Idea 内容，Check 本身不执行 Git 写操作。
+用户要求创建或推进 Idea 时，Agent 按 Silvermoon Skill 的任务授权主动校验、暂存、
+提交并推送任务相关改动，无需逐次询问；遵守用户明确限制，不夹带无关修改，不执行
+clean 或 reset 来清空工作区。修复后重试原命令。

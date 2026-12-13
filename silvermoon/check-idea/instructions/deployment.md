@@ -4,8 +4,11 @@
 授权将本 Idea 的 `deployment` 调整为 `delegated` 后，Agent 方可在真实验证部署结
 果并保留可核查证据后记录 `authority=delegate` 的 `accept` 事件。即使
 `deployment`
-设为 `delegated`，生产环境变更、版本发布、付费操作、破坏性操作、Git 推送／强制操
-作及工具安装等运维行为仍须各自取得独立明确授权。不再另设独立的 `user-acceptance`
+设为 `delegated`，生产环境变更、版本发布、付费操作、破坏性操作、Git 强制操作
+及工具安装等运维行为仍须各自取得独立明确授权。任务范围内的常规提交／推送遵循
+Silvermoon
+Skill 的任务授权，不逐次询问；触发发布或生产变更的推送仍须相应运维授权。
+不再另设独立的 `user-acceptance`
 检查点。`Ledger.md` 是主入口提示，而非机器强制的模板要求。
 
 追加最小化的 `submit` 事件 `{at, type, object, revision, upstream}`；`accept` 在
