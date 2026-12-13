@@ -114,8 +114,8 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
   const runner: IpabRunner = {
     run(args) {
       calls.push([...args]);
-      if (args[0] === "--swarm" && args[2] === "--json" && args[3] === "get") {
-        const uri = args[4]!;
+      if (args[0] === "--swarm" && args[3] === "fs" && args[4] === "get") {
+        const uri = args[5]!;
         const name = uri.replace(/^ipab:\/\/local\//, "");
         const cid = localNames.get(name);
         if (!cid)
@@ -175,19 +175,10 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
         localNames.set(name, cid);
         return Promise.resolve({ code: 0, stdout: "", stderr: "" });
       }
-      if (args[0] === "exec") {
+      if (args[0] === "--json" && args[1] === "exec") {
         return Promise.resolve({
           code: 0,
-          stdout: "",
-          stderr: "",
-        });
-      }
-      if (args[0] === "--json" && args[1] === "history" && args[2] === "list") {
-        return Promise.resolve({
-          code: 0,
-          stdout: JSON.stringify({
-            items: [{ outputCid: "bafyoutput123" }],
-          }),
+          stdout: JSON.stringify({ outputCid: "bafyoutput123" }),
           stderr: "",
         });
       }
@@ -199,7 +190,7 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
 
 describe(
   "built Silvermoon offline asset injection",
-  { tags: ["release-e2e"], timeout: 90_000 },
+  { tags: ["release-e2e"], timeout: 180_000 },
   () => {
     it("D02: injects exact direct assets, preserves old raw baselines and user changes, and runs a real offline Check", () => {
       pendingSmoke = (async () => {
@@ -219,6 +210,7 @@ describe(
           HOME: home,
           USERPROFILE: home,
           IPAB_STATE_DIR: stateDir,
+          IPAB_SWARM_SYNC_INTERVAL: "86400",
           TASK_CONTENT_CONFIG: config,
         };
         await execFileAsync("git", ["init", "-q", "-b", "main"], {
@@ -263,6 +255,7 @@ describe(
             ["check-project", "--repo", repo, "--json"],
             1,
           );
+          expect(outcome.stdout, outcome.stderr).not.toBe("");
           const report = JSON.parse(outcome.stdout) as {
             outputCid: string;
             problems: Array<{ code: string }>;
@@ -289,13 +282,35 @@ describe(
             rootEntry.entries.find((entry) => entry.name === "check")?.cid,
           ).toBe(manifest.projectCheck.cid);
           const history = JSON.parse(
-            (await run(ipab, ["--json", "history", "list", "--limit", "1"]))
-              .stdout,
-          ) as { items: Array<{ appCid: string; argv: string[] }> };
-          expect(history.items[0]).toMatchObject({
+            (
+              await run(ipab, [
+                "--json",
+                "session",
+                "list",
+                "--all",
+                "--limit",
+                "1",
+              ])
+            ).stdout,
+          ) as { sessions: Array<{ appCid: string; sessionId: string }> };
+          expect(history.sessions[0]).toMatchObject({
             appCid: manifest.checkRunner.cid,
-            argv: ["run", manifest.projectCheck.cid],
           });
+          const detail = JSON.parse(
+            (
+              await run(ipab, [
+                "--json",
+                "session",
+                "show",
+                history.sessions[0]!.sessionId,
+              ])
+            ).stdout,
+          ) as { run: { argv: string[] } };
+          expect(detail.run.argv.slice(0, 2)).toEqual([
+            "run",
+            manifest.projectCheck.cid,
+          ]);
+          expect(detail.run.argv[2]).toBe("--input");
         };
         try {
           for (const schema of manifest.eventSchemas) {
@@ -370,6 +385,7 @@ describe(
             "--swarm",
             "local",
             "--json",
+            "fs",
             "publish",
             manifest.projectCheck.localName,
             join(builtinDir, manifest.ideaCheck.file),
@@ -423,7 +439,7 @@ describe(
           };
           expect(ledger.injected.projectCheck).toBe(manifest.ideaCheck.cid);
         } finally {
-          const endpointPath = join(stateDir, "daemon", "endpoint.json");
+          const endpointPath = join(stateDir, "swarm-daemon", "endpoint.json");
           const readEndpoint = async () => {
             try {
               return JSON.parse(await readFile(endpointPath, "utf8")) as {
@@ -447,24 +463,19 @@ describe(
               stateDir,
               api: "v1",
             });
-            const shutdownRes = await fetch(
-              `http://127.0.0.1:${endpoint.port}/v1/daemon/shutdown`,
-              {
-                method: "POST",
-                headers: { ...headers, "content-type": "application/json" },
-                body: "{}",
+            await run(ipab, ["daemon", "stop"]);
+            await vi.waitFor(
+              async () => {
+                expect(await readEndpoint()).toBeNull();
+                try {
+                  process.kill(endpoint.pid, 0);
+                  throw new Error("Owned daemon is still running.");
+                } catch (cause) {
+                  expect(cause).toMatchObject({ code: "ESRCH" });
+                }
               },
+              { timeout: 15_000 },
             );
-            expect(await shutdownRes.json()).toEqual({ ok: true });
-            await vi.waitFor(async () => {
-              expect(await readEndpoint()).toBeNull();
-              try {
-                process.kill(endpoint.pid, 0);
-                throw new Error("Owned daemon is still running.");
-              } catch (cause) {
-                expect(cause).toMatchObject({ code: "ESRCH" });
-              }
-            });
           }
         }
       })();
@@ -671,6 +682,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
 
     let out = "";
     let err = "";
+    let inputFile = "";
     const exitCode = await runCli(
       ["check-changes", "--staged", "--state-dir", stateDir],
       {
@@ -683,12 +695,31 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
           },
         },
         manifest: fakeManifest("v1"),
-        runner,
+        runner: {
+          async run(args, options) {
+            if (args[1] === "exec") {
+              expect(args.slice(0, 4)).toEqual([
+                "--json",
+                "exec",
+                "--wait",
+                "--no-open",
+              ]);
+              inputFile = args[args.indexOf("--input") + 1]!;
+              expect(JSON.parse(await readFile(inputFile, "utf8"))).toEqual({
+                repoRoot: process.cwd(),
+                snapshot: "staged",
+              });
+              expect(options?.stdin).toBeUndefined();
+            }
+            return runner.run(args, options);
+          },
+        },
         carPathOf: (asset) => `/cars/${asset.file}`,
         inspectReader: fakeReader,
       },
     );
     expect(exitCode).toBe(1);
+    await expect(readFile(inputFile)).rejects.toMatchObject({ code: "ENOENT" });
     expect(err).toBe("");
     expect(out).toContain("Silvermoon Project Check [FAIL]");
 
@@ -1011,7 +1042,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     const createFail = await run(["create-idea", "--state-dir", stateDir], {
       runner: {
         run: (args) =>
-          args.includes("templates")
+          args.includes("template")
             ? Promise.resolve({ code: 1, stdout: "", stderr: "render fail" })
             : runner.run(args),
       },
@@ -1019,34 +1050,37 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     expect(createFail.code).toBe(1);
     expect(createFail.err).toContain("render fail");
 
-    // exec failure, history failure, and missing outputCid
+    // Execution failures and missing outputCid
     const execFail = await run(["check-project", "--state-dir", stateDir], {
       runner: {
         run: (args) =>
-          args[0] === "exec"
+          args[1] === "exec"
             ? Promise.resolve({ code: 1, stdout: "", stderr: "exec fail" })
             : runner.run(args),
       },
     });
     expect(execFail.code).toBe(1);
 
-    const histFail = await run(["check-project", "--state-dir", stateDir], {
-      runner: {
-        run: (args) =>
-          args[1] === "history"
-            ? Promise.resolve({ code: 1, stdout: "", stderr: "hist fail" })
-            : runner.run(args),
+    const invalidExecution = await run(
+      ["check-project", "--state-dir", stateDir],
+      {
+        runner: {
+          run: (args) =>
+            args[1] === "exec"
+              ? Promise.resolve({ code: 0, stdout: "not-json", stderr: "" })
+              : runner.run(args),
+        },
       },
-    });
-    expect(histFail.code).toBe(1);
+    );
+    expect(invalidExecution.code).toBe(1);
 
     const noOutput = await run(["check-project", "--state-dir", stateDir], {
       runner: {
         run: (args) =>
-          args[1] === "history"
+          args[1] === "exec"
             ? Promise.resolve({
                 code: 0,
-                stdout: JSON.stringify({ items: [{}] }),
+                stdout: JSON.stringify({}),
                 stderr: "",
               })
             : runner.run(args),
@@ -1107,7 +1141,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         await run(["check-project", "--state-dir", stateDir], {
           runner: {
             run: (args) =>
-              args[0] === "exec"
+              args[1] === "exec"
                 ? Promise.resolve({ code: 1, stdout: "", stderr: "" })
                 : runner.run(args),
           },
@@ -1119,7 +1153,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         await run(["check-project", "--state-dir", stateDir], {
           runner: {
             run: (args) =>
-              args[0] === "exec"
+              args[1] === "exec"
                 ? Promise.resolve({ code: 1, stdout: "out err", stderr: "" })
                 : runner.run(args),
           },
@@ -1136,7 +1170,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     });
     expect(noCtx).toContain("- bare-err\n");
 
-    // Malformed JSON from `ipab get`, empty state file, and empty stderr failureDetail
+    // Malformed JSON from `ipab fs get`, empty state file, and empty stderr failureDetail
     const emptyStateDir = await makeTempDir();
     await writeFile(join(emptyStateDir, "silvermoon-injected.json"), "{}");
     const badJsonRes = await ensureBuiltins({
@@ -1144,10 +1178,10 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
       stateDir: emptyStateDir,
       runner: {
         run: (args) => {
-          if (args[3] === "get")
+          if (args[4] === "get")
             return Promise.resolve({
               code: 0,
-              stdout: args[4]?.includes("project") ? "{}" : "not-json",
+              stdout: args[5]?.includes("project") ? "{}" : "not-json",
               stderr: "",
             });
           return Promise.resolve({ code: 0, stdout: "", stderr: "" });
@@ -1310,9 +1344,10 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
           if (
             args[0] === "--swarm" &&
             args[2] === "--json" &&
-            args[3] === "get"
+            args[3] === "fs" &&
+            args[4] === "get"
           ) {
-            const name = args[4]!.replace(/^ipab:\/\/local\//, "");
+            const name = args[5]!.replace(/^ipab:\/\/local\//, "");
             const cid = localNames.get(name);
             return Promise.resolve(
               cid
@@ -1587,10 +1622,10 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         },
         runner: {
           run: (args) => {
-            if (args.includes("history")) {
+            if (args[1] === "exec") {
               return Promise.resolve({
                 code: 0,
-                stdout: JSON.stringify({ items: [{ outputCid: "bafypass" }] }),
+                stdout: JSON.stringify({ outputCid: "bafypass" }),
                 stderr: "",
               });
             }

@@ -1,4 +1,7 @@
 import { expect, expectTypeOf, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { canonicalJson } from "@ipab/bundle/data";
 import { memoryFile } from "@ipab/bundle-builder";
 import { checkSpecDefinition, splitCheckSpec } from "@ipab/check-spec/bundle";
@@ -12,7 +15,7 @@ import {
   type CheckpointContext,
   type CheckpointResult,
 } from "../src/index.js";
-import { readJson } from "../src/io.js";
+import { readInput, readJson } from "../src/io.js";
 
 interface Input {
   text: string;
@@ -365,6 +368,38 @@ it(
     });
     await expect(readJson(oversized, signal())).rejects.toThrow("1 MiB");
     expect(cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it(
+  "reads session input files and rejects invalid flags or JSON",
+  { tags: ["unit"] },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "check-input-"));
+    const file = join(dir, "input.json");
+    try {
+      await writeFile(file, '{"text":"hello"}');
+      expect(await readInput(["--input", file], signal())).toEqual({
+        text: "hello",
+      });
+      for (const args of [
+        ["--input"],
+        ["--unknown", file],
+        ["--input", file, "extra"],
+      ])
+        await expect(readInput(args, signal())).rejects.toThrow("Usage:");
+      await writeFile(file, '{"text":"one","text":"two"}');
+      await expect(readInput(["--input", file], signal())).rejects.toThrow();
+      await writeFile(file, " ".repeat(1024 * 1024 + 1));
+      await expect(readInput(["--input", file], signal())).rejects.toThrow(
+        "1 MiB",
+      );
+      await expect(
+        readInput(["--input", join(dir, "missing.json")], signal()),
+      ).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   },
 );
 

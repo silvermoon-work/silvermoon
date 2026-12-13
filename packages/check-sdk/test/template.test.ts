@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -9,44 +10,66 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { CID } from "multiformats/cid";
 import { openBundle, parseData } from "@ipab/bundle";
-import { runCli } from "@ipab/cli";
 import { buildApp } from "@ipab/cli/devtools";
 import { IpfsStore } from "@ipab/ipfs-store";
 import { buildCheckApp } from "../src/build.js";
 
 async function runCliJson(stateDir: string, args: string[]): Promise<unknown> {
-  let out = "";
-  let err = "";
-  const code = await runCli(["--state-dir", stateDir, "--json", ...args], {
-    out(text: string) {
-      out += `${text}\n`;
-    },
-    err(text: string) {
-      err += `${text}\n`;
-    },
-    tty: false,
-    confirm: () => Promise.resolve(false),
-  });
-  expect(code, err).toBe(0);
-  return JSON.parse(out) as unknown;
+  const cli = join(
+    dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+    "dist",
+    "main.js",
+  );
+  const result = await promisify(execFile)(process.execPath, [
+    cli,
+    "--state-dir",
+    stateDir,
+    "--json",
+    ...args,
+  ]);
+  return JSON.parse(result.stdout) as unknown;
 }
 
 async function readHistory(stateDir: string, args: string[] = []) {
-  const history = await runCliJson(stateDir, ["history", "list", ...args]);
+  const history = await runCliJson(stateDir, [
+    "session",
+    "list",
+    "--all",
+    ...args.map((arg) => (arg === "failed" ? "crashed" : arg)),
+  ]);
   if (
     typeof history !== "object" ||
     history === null ||
-    !("items" in history) ||
-    !Array.isArray(history.items)
+    !("sessions" in history) ||
+    !Array.isArray(history.sessions)
   )
     throw new Error("Expected a history page with an items array.");
-  return history.items.map((item: unknown) => {
+  const records = await Promise.all(
+    history.sessions.map(async (session: unknown) => {
+      if (
+        !session ||
+        typeof session !== "object" ||
+        !("sessionId" in session) ||
+        typeof session.sessionId !== "string"
+      )
+        throw new Error("Expected a session ID.");
+      const detail = await runCliJson(stateDir, [
+        "session",
+        "show",
+        session.sessionId,
+      ]);
+      if (!detail || typeof detail !== "object" || !("run" in detail))
+        throw new Error("Expected session run metadata.");
+      return detail.run;
+    }),
+  );
+  return records.map((item: unknown) => {
     if (
       typeof item !== "object" ||
       item === null ||
@@ -215,7 +238,10 @@ runCheck(check).catch((error: unknown) => {
 };
 
 async function project() {
-  const work = await realpath(await mkdtemp(join(tmpdir(), "ipab-check-sdk-")));
+  await mkdir(resolve(".test-work"), { recursive: true });
+  const work = await realpath(
+    await mkdtemp(join(resolve(".test-work"), "ipab-check-sdk-")),
+  );
   const root = join(work, "project");
   for (const [relativePath, content] of Object.entries(FIXTURE_FILES)) {
     const destination = join(root, relativePath);
@@ -236,7 +262,7 @@ async function project() {
 }
 
 it(
-  "builds and runs the generated Check App with STDIN and reuses the original model DAG in both outcomes",
+  "builds and runs the generated Check App with session input and reuses the original model DAG in both outcomes",
   { tags: ["release-e2e"], timeout: 120_000 },
   async () => {
     const { work, root } = await project();
@@ -247,8 +273,15 @@ it(
     });
     const config = join(work, "store.json");
     await writeFile(config, JSON.stringify(store.configuration));
-    const env = { ...process.env, TASK_CONTENT_CONFIG: config };
+    const env = {
+      ...process.env,
+      TASK_CONTENT_CONFIG: config,
+      IPAB_SWARM_SYNC_INTERVAL: "86400",
+      IPAB_DAEMON_AUTOSTART: "1",
+    };
     vi.stubEnv("TASK_CONTENT_CONFIG", config);
+    vi.stubEnv("IPAB_SWARM_SYNC_INTERVAL", "86400");
+    vi.stubEnv("IPAB_DAEMON_AUTOSTART", "1");
     const cli = join(
       dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
       "dist",
@@ -314,6 +347,7 @@ it(
         ).toString(),
       ).toContain("Original reference bytes");
 
+      const outputCids: string[] = [];
       for (const [text, pass] of [
         ["hello", true],
         ["goodbye", false],
@@ -326,8 +360,11 @@ it(
           env,
         );
         expect(response.code, response.err).toBe(0);
-        const outputCid = /Output: (\S+)/.exec(response.err)?.[1];
+        const { outputCid } = JSON.parse(response.out) as {
+          outputCid?: string;
+        };
         expect(outputCid, response.err).toBeDefined();
+        outputCids.push(outputCid!);
         const result = await openBundle(CID.parse(outputCid!), resolver);
         const data = parseData(
           await readFileFrom(result, "result.json"),
@@ -365,12 +402,16 @@ it(
           throw new Error(`Missing history record for ${outputCid!}.`);
         expect(record.status).toBe("succeeded");
         expect(
-          await runCliJson(stateDir, ["history", "show", record.id]),
+          (
+            (await runCliJson(stateDir, ["session", "show", record.id])) as {
+              run: unknown;
+            }
+          ).run,
         ).toMatchObject({
           id: record.id,
           status: "succeeded",
           outputCid,
-          retention: { owned: true, state: "retained" },
+          retention: { owned: false, state: "none" },
         });
       }
       for (const [index, input] of [
@@ -396,10 +437,18 @@ it(
       );
       expect(await readFile(built.output)).toEqual(original);
       await store.gc();
+      for (const outputCid of outputCids) {
+        const result = await openBundle(CID.parse(outputCid), resolver);
+        expect(
+          await readFileFrom(result, "check/references/shared.md"),
+        ).toEqual(Buffer.from("# Shared\n\nOriginal reference bytes.\n"));
+      }
       expect(await readFileFrom(model, "references/shared.md")).toEqual(
         Buffer.from("# Shared\n\nOriginal reference bytes.\n"),
       );
     } finally {
+      if (existsSync(join(stateDir, "swarm-daemon", "endpoint.json")))
+        await runCliJson(stateDir, ["daemon", "stop"]);
       vi.unstubAllEnvs();
       await store.close();
       await rm(work, { recursive: true, force: true });
@@ -421,10 +470,23 @@ async function command(
   app: string,
   input: string,
   env: NodeJS.ProcessEnv,
-): Promise<{ code: number | null; err: string }> {
+): Promise<{ code: number | null; err: string; out: string }> {
+  const inputFile = join(dirname(state), "input.json");
+  await writeFile(inputFile, input);
   const child = spawn(
     process.execPath,
-    [cli, "--state-dir", state, "exec", app],
+    [
+      cli,
+      "--state-dir",
+      state,
+      "--json",
+      "exec",
+      "--wait",
+      "--no-open",
+      app,
+      "--input",
+      inputFile,
+    ],
     {
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -432,15 +494,18 @@ async function command(
     },
   );
   let err = "";
-  child.stdout.resume();
+  let out = "";
+  child.stdout.on("data", (bytes: Buffer) => {
+    out += bytes.toString();
+  });
   child.stderr.on("data", (bytes: Buffer) => {
     err += bytes.toString();
   });
-  child.stdin.end(input);
+  child.stdin.end();
   return new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code) => {
-      resolve({ code, err });
+      resolve({ code, err, out });
     });
   });
 }

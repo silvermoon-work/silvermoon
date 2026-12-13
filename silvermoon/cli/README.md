@@ -28,6 +28,10 @@ Check Runner, all Silvermoon Check Bundles, the Idea template, and the Agent
 Skill, and works completely offline through IPAB's built-in `local` Swarm
 (`ipab://local/.silvermoon/...`) with no online Swarm required.
 
+Checks run in local IPAB Daemon Sessions. Silvermoon waits for the exact session
+result and removes its temporary JSON input file afterward; no browser is
+opened.
+
 Install the release candidate globally:
 
 ```sh

@@ -1,4 +1,3 @@
-import { Readable } from "node:stream";
 import { CID } from "multiformats/cid";
 import {
   canonicalJson,
@@ -16,7 +15,7 @@ import {
   type CheckDefinition,
   type CheckResult,
 } from "./check.js";
-import { jsonStream, readJson } from "./io.js";
+import { jsonStream, readInput, readJson } from "./io.js";
 import { resultDefinition } from "./result.js";
 import type { ContentType } from "@ipab/bundle";
 
@@ -153,10 +152,9 @@ export async function runCheck<Input>(
       throw new Error(
         "Embedded Check model does not match the executable Check.",
       );
-    const input = await readJson(
-      options.input ?? Readable.toWeb(process.stdin),
-      signal,
-    );
+    const input = options.input
+      ? await readJson(options.input, signal)
+      : await readInput(process.argv.slice(2), signal);
     const result = await executeCheck(check, input, signal);
     const resultBytes = canonicalJson(result);
     if (resultBytes.byteLength > 8 * 1024 * 1024)

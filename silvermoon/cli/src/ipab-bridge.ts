@@ -177,6 +177,7 @@ async function currentLocalEntry(
         "--swarm",
         "local",
         "--json",
+        "fs",
         "get",
         `ipab://local/${localName}`,
         "--output",

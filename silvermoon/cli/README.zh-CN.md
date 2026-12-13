@@ -20,6 +20,9 @@ Check Bundles、Idea 模板与 Agent Skill，基于本机内置 `local` Swarm
 （`ipab://local/.silvermoon/...`）按需幂等运行，完全离线可用、不依赖任何在线
 Swarm。
 
+检查通过本机 IPAB Daemon Session 执行。Silvermoon 等待该次会话的准确结果，
+并在执行后删除临时 JSON 输入文件，不会打开浏览器。
+
 全局安装预发布版：
 
 ```sh

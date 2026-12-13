@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   loadBuiltinManifest,
@@ -14,6 +15,7 @@ import {
   defaultIpabStateDir,
   ensureBuiltinEventSchemaBlocks,
   ensureBuiltins,
+  type IpabExecResult,
   type IpabRunner,
 } from "./ipab-bridge.js";
 import { buildProgressiveReport, formatProgressiveReport } from "./report.js";
@@ -175,44 +177,48 @@ async function runCheckCommand(options: {
     );
   }
 
-  const execRes = await options.runner.run(
-    [
-      "exec",
-      options.manifest.checkRunner.cid,
-      "run",
-      options.manifest[options.checkKey].cid,
-    ],
-    {
-      stateDir: options.stateDir,
-      stdin: `${JSON.stringify(options.input)}\n`,
-    },
-  );
+  await mkdir(options.stateDir, { recursive: true });
+  const inputDir = await mkdtemp(join(options.stateDir, "silvermoon-input-"));
+  let execRes: IpabExecResult;
+  try {
+    const inputFile = join(inputDir, "input.json");
+    await writeFile(inputFile, `${JSON.stringify(options.input)}\n`, {
+      mode: 0o600,
+    });
+    execRes = await options.runner.run(
+      [
+        "--json",
+        "exec",
+        "--wait",
+        "--no-open",
+        options.manifest.checkRunner.cid,
+        "run",
+        options.manifest[options.checkKey].cid,
+        "--input",
+        inputFile,
+      ],
+      { stateDir: options.stateDir },
+    );
+  } finally {
+    await rm(inputDir, { recursive: true, force: true });
+  }
   if (execRes.code !== 0) {
     options.io.err(runnerFailure(execRes, "Check runner execution failed.\n"));
     return 1;
   }
 
-  const historyRes = await options.runner.run(
-    ["--json", "history", "list", "--limit", "1"],
-    { stateDir: options.stateDir },
-  );
-  if (historyRes.code !== 0) {
-    options.io.err(
-      runnerFailure(
-        historyRes,
-        "Failed to read IPAB execution history for outputCid.\n",
-      ),
-    );
-    return 1;
-  }
-  const history = JSON.parse(historyRes.stdout) as {
-    items?: readonly { outputCid?: string | null }[];
-  };
-  const outputCid = history.items?.[0]?.outputCid ?? undefined;
-  if (!outputCid) {
+  const execution: unknown = JSON.parse(execRes.stdout);
+  if (
+    !execution ||
+    typeof execution !== "object" ||
+    !("outputCid" in execution) ||
+    typeof execution.outputCid !== "string" ||
+    !execution.outputCid
+  ) {
     options.io.err("Check runner did not produce an outputCid.\n");
     return 1;
   }
+  const outputCid = execution.outputCid;
 
   const report = await buildProgressiveReport(outputCid, {
     stateDir: options.stateDir,
@@ -418,7 +424,7 @@ export async function runCli(
       const renderArgs = [
         "--swarm",
         "local",
-        "templates",
+        "template",
         "render",
         manifest.ideaTemplate.cid,
         ideaId,

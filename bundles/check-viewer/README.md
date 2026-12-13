@@ -17,14 +17,15 @@ After rebuilding and importing the viewer App once, supply a local Bundle folder
 instead of a content CID:
 
 ```powershell
-node apps\cli\dist\main.js exec <viewer-app-cid> .\examples\check-spec
+$ipab = ".\silvermoon\cli\node_modules\@ipab\cli\dist\main.js"
+node $ipab exec <viewer-app-cid> .\examples\check-spec
 ```
 
 The folder must include `.bundle.yaml`, its referenced pure type file and entry
 (usually `.bundle-type.yaml` and `check.yaml`), and the referenced Markdown
 files. Relative folders resolve from the CLI's working directory. Add
-`--no-open` to open the reported URL manually. You do not need to build or
-import the content folder after editing it.
+`--no-open` before the App reference to open the reported Session URL manually.
+You do not need to build or import the content folder after editing it.
 
 While the page is connected, it checks for updates approximately once per
 second. Each reload reads only the manifest, entry and actually referenced
@@ -50,32 +51,41 @@ From the repository root:
 
 ```powershell
 pnpm build
-node apps\cli\dist\main.js bundle build examples\check-spec
-node apps\cli\dist\main.js bundle import bundles\check-viewer\dist\app.car
+$ipab = ".\silvermoon\cli\node_modules\@ipab\cli\dist\main.js"
+node $ipab fs set apps/check-viewer --source .\bundles\check-viewer\dist\app.car
+node $ipab exec /apps/check-viewer .\examples\check-spec
 ```
 
-The example build prints its content CID and exact Check type CID; the App
-import prints the viewer App CID. To associate them in a chosen Swarm:
+To view an immutable Check Bundle, import its built CAR and use the exact
+content CID printed by `fs set`:
 
 ```powershell
-node apps\cli\dist\main.js register set <check-type-cid> <viewer-app-cid> --swarm <url-or-alias>
-node apps\cli\dist\main.js open <check-content-cid> --swarm <url-or-alias>
+node $ipab fs set checks/example --source <check-bundle.car>
+node $ipab exec --no-open /apps/check-viewer <check-content-cid>
 ```
 
-Or run the App directly:
+Remove `--no-open` to launch the system browser. IPAB options precede the App
+reference; arguments after it are passed to the App. The viewer accepts exactly
+one folder or content CID and checks the exact Check type before serving.
+`fs set` retains imported content through its Swarm path; importing alone is not
+durable retention.
+
+The Web App reports a JSON OpenDescriptor on stdout once it is listening so the
+Daemon can mark its Session ready. Execution mode uses an input file because
+Daemon Sessions do not forward STDIN:
 
 ```powershell
-node apps\cli\dist\main.js exec <viewer-app-cid> <check-content-cid> --no-open
+node $ipab --json exec --wait --no-open /apps/check-viewer run <check-content-cid> --input <absolute-input.json>
 ```
 
-Remove `--no-open` to launch the system browser. `exec` requires exactly one
-content CID (besides `--no-open`); the App checks its exact type before serving.
-Import is not pinning; use existing pin commands for durable retention.
+The JSON response contains this execution's `outputCid`. Inspect its lifecycle
+with `session list` and `session show <session-id>`.
 
-Root `pnpm build` creates `dist/app.car` and a separate source CAR without
-importing either. Dependencies use the workspace, React is deduplicated in both
-build targets, and the App stays private. No publishing, registration, shared
-Store writes or automatic association happens during root build.
+Root `pnpm build` uses `bundle assemble` on the prepared App recipe, grafting
+its source CAR into `dist/app.car`, and also writes the separate source CAR
+without importing either. Dependencies use the workspace, React is deduplicated
+in both build targets, and the App stays private. No publishing, registration,
+shared Store writes or automatic association happens during root build.
 
 The authoritative App-supported definition is
 [schemas/check.json](schemas/check.json). The example's `.bundle-type.yaml`

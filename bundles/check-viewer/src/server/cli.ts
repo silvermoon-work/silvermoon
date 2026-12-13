@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
+import { parseOpenDescriptor } from "@ipab/bundle/open";
 import {
   executeCheckFromSource,
   toResultBundleData,
@@ -150,6 +151,7 @@ export async function runCli(
   if (parsed.mode === "view") {
     if (!options.context)
       throw new Error("Check Web App requires the IPAB host context.");
+    const appCid = options.context.appCid;
     const startWebApp = options.runWebApp ?? runCheckWebApp;
     await startWebApp({
       context: options.context,
@@ -159,6 +161,17 @@ export async function runCli(
       viewer,
       frontendRoot: "resources/web",
       openBrowser: !parsed.noOpen,
+      onListening: (url) => {
+        const descriptor = parseOpenDescriptor({
+          version: 1,
+          appCid,
+          bundleCid: appCid,
+          interfaces: { web: { url } },
+        });
+        const write =
+          options.stdout ?? ((text: string) => process.stdout.write(text));
+        write(`${JSON.stringify(descriptor)}\n`);
+      },
       ...(options.signal ? { signal: options.signal } : {}),
     });
     return;

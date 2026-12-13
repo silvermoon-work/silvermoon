@@ -1,4 +1,5 @@
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -8,8 +9,7 @@ import {
   writeFile,
   rename,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createElement } from "react";
@@ -23,6 +23,76 @@ import { describe, expect, it, vi } from "vitest";
 import { viewer } from "../src/shared/viewer.js";
 import definition from "../schemas/check.json" with { type: "json" };
 import { checkSpecDefinition } from "@ipab/check-spec/bundle";
+
+async function testDirectory(prefix: string): Promise<string> {
+  await mkdir(resolve(".test-work"), { recursive: true });
+  return realpath(await mkdtemp(join(resolve(".test-work"), prefix)));
+}
+
+async function startViewer(
+  cli: string,
+  work: string,
+  env: NodeJS.ProcessEnv,
+  app: string,
+  source: string,
+) {
+  const command = async (args: string[]) => {
+    const result = await promisify(execFile)(
+      process.execPath,
+      [cli, "--state-dir", join(work, "state"), "--json", ...args],
+      { env },
+    );
+    return JSON.parse(result.stdout) as {
+      runId: string;
+      sessionId: string;
+      session: { status: string };
+      run: { appExitCode: number };
+    };
+  };
+  const session = await command([
+    "exec",
+    "--no-open",
+    "--log",
+    app,
+    source,
+    "--no-open",
+  ]);
+  let url = "";
+  await vi.waitFor(
+    async () => {
+      const log = await readFile(
+        join(work, "state", "logs", session.runId, "stderr.log"),
+        "utf8",
+      );
+      url = /Web App URL: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(log)?.[1] ?? "";
+      expect(url, log).not.toBe("");
+    },
+    { timeout: 15_000, interval: 200 },
+  );
+  return {
+    url,
+    async closed(this: void) {
+      await vi.waitFor(
+        async () => {
+          const detail = await command(["session", "show", session.sessionId]);
+          expect(detail.session.status).toBe("finished");
+          expect(detail.run.appExitCode).toBe(0);
+        },
+        { timeout: 15_000, interval: 300 },
+      );
+      return 0;
+    },
+  };
+}
+
+async function stopDaemon(cli: string, work: string, env: NodeJS.ProcessEnv) {
+  if (existsSync(join(work, "state", "swarm-daemon", "endpoint.json")))
+    await promisify(execFile)(
+      process.execPath,
+      [cli, "--state-dir", join(work, "state"), "daemon", "stop"],
+      { env },
+    );
+}
 
 describe("shared Check component", { tags: ["unit"] }, () => {
   it("renders the shared Check component using real definition data", () => {
@@ -59,12 +129,10 @@ describe("shared Check component", { tags: ["unit"] }, () => {
 });
 
 describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
-  it.each(["cid", "folder", "pin"])(
+  it.each(["cid", "folder", "retained"])(
     "executes the actual App CAR and resolves Markdown from %s before SSR",
     async (mode) => {
-      const work = await realpath(
-        await mkdtemp(join(tmpdir(), "ipab-check-viewer-")),
-      );
+      const work = await testDirectory("ipab-check-viewer-");
       const cli = join(
         dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
         "dist",
@@ -77,6 +145,8 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       const env = {
         ...process.env,
         TASK_CONTENT_CONFIG: join(work, "store.json"),
+        IPAB_SWARM_SYNC_INTERVAL: "86400",
+        IPAB_DAEMON_AUTOSTART: "1",
       };
       await writeFile(
         env.TASK_CONTENT_CONFIG,
@@ -99,8 +169,6 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
           throw new Error("CLI did not return a content CID");
         return { cid: value.cid };
       }
-      let child: ReturnType<typeof spawn> | undefined;
-      let closed: Promise<number | null> | undefined;
       try {
         const manifest = parseBundleManifest(
           await readFile(join(example, ".bundle.yaml")),
@@ -154,54 +222,30 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
             join(work, "content.car"),
           ]);
           source = content.cid;
-          if (mode === "pin") {
+          if (mode === "retained") {
             await promisify(execFile)(
               process.execPath,
-              [cli, ...args, "pin", content.cid],
+              [
+                cli,
+                ...args,
+                "--swarm",
+                "local",
+                "fs",
+                "set",
+                "tests/check",
+                content.cid,
+              ],
               { env },
             );
           }
         }
-        child = spawn(
-          process.execPath,
-          [
-            cli,
-            "--state-dir",
-            join(work, "state"),
-            "exec",
-            appIdentity.cid,
-            source,
-            "--no-open",
-          ],
-          {
-            env,
-            stdio: ["ignore", "ignore", "pipe"],
-            shell: false,
-          },
+        const { url, closed } = await startViewer(
+          cli,
+          work,
+          env,
+          appIdentity.cid,
+          source,
         );
-        let log = "";
-        let readyResolve!: (url: string) => void;
-        let readyReject!: (error: Error) => void;
-        const ready = new Promise<string>((resolve, reject) => {
-          readyResolve = resolve;
-          readyReject = reject;
-        });
-        child.stderr!.on("data", (chunk: Buffer) => {
-          log += chunk.toString();
-          const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(log)?.[0];
-          if (url) readyResolve(url);
-        });
-        closed = new Promise((resolve, reject) => {
-          child!.once("error", (error) => {
-            readyReject(error);
-            reject(error);
-          });
-          child!.once("close", (code) => {
-            readyReject(new Error(`Check App exited: ${log}`));
-            resolve(code);
-          });
-        });
-        const url = await ready;
         const host = await fetch(url).then((response) => response.text());
         const secret = /nonce="([^"]+)"/.exec(host)![1]!;
         const post = (path: string, data: unknown) =>
@@ -219,7 +263,7 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
         );
         const response = await fetch(new URL("frame/index.html", url));
         const html = await response.text();
-        expect(response.status, log).toBe(200);
+        expect(response.status).toBe(200);
         expect(html).toContain("TypeScript 项目");
         expect(html).toContain("任务总览");
         expect(html).toContain("Workspace 配置");
@@ -248,33 +292,17 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
           );
         }
         await post("/disconnect", session);
-        expect(await closed, log).toBe(0);
+        expect(await closed()).toBe(0);
       } finally {
-        if (
-          child?.pid &&
-          child.exitCode === null &&
-          child.signalCode === null
-        ) {
-          if (process.platform === "win32")
-            await promisify(execFile)("taskkill.exe", [
-              "/PID",
-              String(child.pid),
-              "/T",
-              "/F",
-            ]);
-          else child.kill("SIGTERM");
-        }
-        if (closed) await closed;
+        await stopDaemon(cli, work, env);
         await rm(work, { recursive: true, force: true });
       }
     },
     60_000,
   );
 
-  it("executes an implemented Check Bundle in CLI run mode (--input and STDIN) and via Web bridge", async () => {
-    const work = await realpath(
-      await mkdtemp(join(tmpdir(), "ipab-check-app-run-")),
-    );
+  it("executes an implemented Check Bundle with session input and via Web bridge", async () => {
+    const work = await testDirectory("ipab-check-app-run-");
     const cli = join(
       dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
       "dist",
@@ -284,6 +312,8 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
     const env = {
       ...process.env,
       TASK_CONTENT_CONFIG: join(work, "store.json"),
+      IPAB_SWARM_SYNC_INTERVAL: "86400",
+      IPAB_DAEMON_AUTOSTART: "1",
     };
     await writeFile(
       env.TASK_CONTENT_CONFIG,
@@ -298,8 +328,6 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       );
       return JSON.parse(result.stdout) as { cid: string };
     };
-    let child: ReturnType<typeof spawn> | undefined;
-    let closed: Promise<number | null> | undefined;
     try {
       const appIdentity = await runJson(["bundle", "import", app]);
       const checkDir = join(work, "check-bundle");
@@ -369,13 +397,16 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       // 1. CLI `run` with --input file (business pass; result is in output bundle).
       const inputFile = join(work, "input.json");
       await writeFile(inputFile, JSON.stringify({ value: 7 }));
-      await promisify(execFile)(
+      const passExecution = await promisify(execFile)(
         process.execPath,
         [
           cli,
           "--state-dir",
           join(work, "state"),
+          "--json",
           "exec",
+          "--wait",
+          "--no-open",
           appIdentity.cid,
           "run",
           content.cid,
@@ -384,39 +415,27 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
         ],
         { env },
       );
-      const passHistory = await promisify(execFile)(
-        process.execPath,
-        [
-          cli,
-          "--state-dir",
-          join(work, "state"),
-          "--json",
-          "history",
-          "list",
-          "--limit",
-          "1",
-        ],
-        { env },
-      );
-      const passMeta = (
-        JSON.parse(passHistory.stdout) as {
-          items: { outputCid?: string | null }[];
-        }
-      ).items[0];
-      expect(passMeta?.outputCid).toBeTruthy();
+      const passMeta = JSON.parse(passExecution.stdout) as {
+        outputCid?: string | null;
+      };
+      expect(passMeta.outputCid).toBeTruthy();
       const passEntry = await promisify(execFile)(
         process.execPath,
         [
           cli,
           "--state-dir",
           join(work, "state"),
+          "fs",
           "get",
-          passMeta!.outputCid!,
+          passMeta.outputCid!,
           "--raw",
+          "--output",
+          join(work, "pass"),
         ],
         { env },
       );
-      const passDir = passEntry.stdout.trim();
+      expect(passEntry.stderr).toBe("");
+      const passDir = join(work, "pass");
       expect(
         JSON.parse(await readFile(join(passDir, "result.json"), "utf8")),
       ).toEqual({
@@ -425,74 +444,47 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
         pass: true,
       });
 
-      // 2. CLI `run` via STDIN (business failure -> exit 0; result is in output bundle).
-      const stdinResult = await new Promise<{
-        code: number | null;
-        stdout: string;
-        stderr: string;
-      }>((resolvePromise, rejectPromise) => {
-        const proc = spawn(
-          process.execPath,
-          [
-            cli,
-            "--state-dir",
-            join(work, "state"),
-            "exec",
-            appIdentity.cid,
-            "run",
-            content.cid,
-          ],
-          { env, stdio: ["pipe", "pipe", "pipe"], shell: false },
-        );
-        let stdout = "";
-        let stderr = "";
-        proc.stdout.on("data", (d: Buffer) => {
-          stdout += d.toString();
-        });
-        proc.stderr.on("data", (d: Buffer) => {
-          stderr += d.toString();
-        });
-        proc.once("error", rejectPromise);
-        proc.once("close", (code) => {
-          resolvePromise({ code, stdout, stderr });
-        });
-        proc.stdin.end(JSON.stringify({ value: -1 }));
-      });
-      expect(stdinResult.code, stdinResult.stderr).toBe(0);
-      expect(stdinResult.stdout).toBe("");
-      const failHistory = await promisify(execFile)(
+      // 2. Business failure exits 0 and commits its result in the exact session.
+      await writeFile(inputFile, JSON.stringify({ value: -1 }));
+      const failExecution = await promisify(execFile)(
         process.execPath,
         [
           cli,
           "--state-dir",
           join(work, "state"),
           "--json",
-          "history",
-          "list",
-          "--limit",
-          "1",
+          "exec",
+          "--wait",
+          "--no-open",
+          appIdentity.cid,
+          "run",
+          content.cid,
+          "--input",
+          inputFile,
         ],
         { env },
       );
-      const failMeta = (
-        JSON.parse(failHistory.stdout) as {
-          items: { outputCid?: string | null }[];
-        }
-      ).items[0];
-      expect(failMeta?.outputCid).toBeTruthy();
+      const failMeta = JSON.parse(failExecution.stdout) as {
+        outputCid?: string | null;
+      };
+      expect(failMeta.outputCid).toBeTruthy();
       const failEntry = await promisify(execFile)(
         process.execPath,
         [
           cli,
           "--state-dir",
           join(work, "state"),
+          "fs",
           "get",
-          failMeta!.outputCid!,
+          failMeta.outputCid!,
           "--raw",
+          "--output",
+          join(work, "fail"),
         ],
         { env },
       );
-      const failDir = failEntry.stdout.trim();
+      expect(failEntry.stderr).toBe("");
+      const failDir = join(work, "fail");
       expect(
         JSON.parse(await readFile(join(failDir, "result.json"), "utf8")),
       ).toEqual({
@@ -503,42 +495,13 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       });
 
       // 3. Web mode RPC `runCheck` over /call.
-      child = spawn(
-        process.execPath,
-        [
-          cli,
-          "--state-dir",
-          join(work, "state"),
-          "exec",
-          appIdentity.cid,
-          content.cid,
-          "--no-open",
-        ],
-        { env, stdio: ["ignore", "ignore", "pipe"], shell: false },
+      const { url, closed } = await startViewer(
+        cli,
+        work,
+        env,
+        appIdentity.cid,
+        content.cid,
       );
-      let log = "";
-      let readyResolve!: (url: string) => void;
-      let readyReject!: (error: Error) => void;
-      const ready = new Promise<string>((resolvePromise, rejectPromise) => {
-        readyResolve = resolvePromise;
-        readyReject = rejectPromise;
-      });
-      child.stderr!.on("data", (chunk: Buffer) => {
-        log += chunk.toString();
-        const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(log)?.[0];
-        if (url) readyResolve(url);
-      });
-      closed = new Promise((resolvePromise, rejectPromise) => {
-        child!.once("error", (error) => {
-          readyReject(error);
-          rejectPromise(error);
-        });
-        child!.once("close", (code) => {
-          readyReject(new Error(`Check App exited: ${log}`));
-          resolvePromise(code);
-        });
-      });
-      const url = await ready;
       const host = await fetch(url).then((r) => r.text());
       const secret = /nonce="([^"]+)"/.exec(host)![1]!;
       const post = (path: string, data: unknown) =>
@@ -569,19 +532,9 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       expect(callReply.value.checkpoint).toBe("step");
 
       await post("/disconnect", session);
-      expect(await closed, log).toBe(0);
+      expect(await closed()).toBe(0);
     } finally {
-      if (child?.pid && child.exitCode === null && child.signalCode === null) {
-        if (process.platform === "win32")
-          await promisify(execFile)("taskkill.exe", [
-            "/PID",
-            String(child.pid),
-            "/T",
-            "/F",
-          ]);
-        else child.kill("SIGTERM");
-      }
-      if (closed) await closed;
+      await stopDaemon(cli, work, env);
       await rm(work, { recursive: true, force: true });
     }
   }, 60_000);

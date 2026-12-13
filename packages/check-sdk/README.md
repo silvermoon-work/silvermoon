@@ -41,10 +41,13 @@ first failure stops later steps and preserves every problem in that step.
 
 ## Runtime
 
-`runCheck(check)` reads one UTF-8 JSON value from STDIN (at most 1 MiB).
-Duplicate keys, trailing documents, invalid UTF-8 and invalid global input fail
-execution. argv and stdio remain ordinary IPAB channels, not Task RPC. There is
-no automatic stdout report or input publication.
+`runCheck(check)` reads one UTF-8 JSON value from `--input <file>` (at most 1
+MiB). IPAB Daemon Sessions do not forward STDIN; pass an absolute input path
+after the App reference:
+`ipab --json exec --wait --no-open <app> --input <file>`. Direct non-session
+execution still supports STDIN when no arguments are given. Duplicate keys,
+trailing documents, invalid UTF-8 and invalid global input fail execution. Input
+is not Task RPC. There is no automatic stdout report or input publication.
 
 The App embeds a real Check Spec Bundle at `resources/check/` and its accurate
 CID at `resources/check-model.json`. Runtime verifies its type and resolved
@@ -103,7 +106,7 @@ Checks retains the user's filesystem, process, network and environment access.
 ## Validation
 
 Use `pnpm exec turbo run test typecheck --filter=@ipab/check-sdk`. Tests include
-real template creation, strict compilation, App CAR import, STDIN execution,
+real template creation, strict compilation, App CAR import, session file input,
 pass/fail commitment and exact model-DAG reuse. Root `pnpm check` runs daily
 unit/mock validation; `pnpm check-release` retains full E2E and all four
 existing 90% coverage thresholds.

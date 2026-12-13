@@ -11,7 +11,7 @@ CID:
 
 ```powershell
 $template = (Resolve-Path .\templates\check).Path
-ipab templates render $template my-check
+ipab template render $template my-check
 Set-Location .\my-check
 pnpm install
 ```
@@ -70,12 +70,15 @@ Development files (`/src/`, `/scripts/`, `/node_modules/`, `/package.json`,
 ## 5. Run the Check Bundle locally
 
 Execute the local folder (or built `dist/bundle.car` / imported CID) through the
-Check Runner App in `run` mode by passing JSON parameters on STDIN (or
-`--input <file>`):
+Check Runner App in `run` mode using an explicit JSON input file. Daemon
+Sessions do not forward STDIN; `--wait` waits for completion and returns that
+session's `outputCid` in JSON:
 
 ```powershell
-'{"text":"hello"}' | ipab exec <check-runner-cid> run .
-'{"text":"goodbye"}' | ipab exec <check-runner-cid> run .
+'{"text":"hello"}' | Set-Content -Encoding utf8 .\input.json
+ipab --json exec --wait --no-open <check-runner-cid> run . --input (Resolve-Path .\input.json).Path
+'{"text":"goodbye"}' | Set-Content -Encoding utf8 .\input.json
+ipab --json exec --wait --no-open <check-runner-cid> run . --input (Resolve-Path .\input.json).Path
 ```
 
 Both runs exit `0` and commit a structured Result Bundle; the second reports
