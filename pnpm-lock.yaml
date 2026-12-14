@@ -19,8 +19,8 @@ catalogs:
       specifier: 0.1.0-rc.0
       version: 0.1.0-rc.0
     '@ipab/cli':
-      specifier: 0.1.0-rc.22
-      version: 0.1.0-rc.22
+      specifier: 0.1.0-rc.23
+      version: 0.1.0-rc.23
     '@ipab/ipfs-store':
       specifier: 0.1.0-rc.9
       version: 0.1.0-rc.9
@@ -185,7 +185,7 @@ importers:
         version: 0.1.0-rc.13(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -234,7 +234,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@ipab/ipfs-store':
         specifier: 'catalog:'
         version: 0.1.0-rc.9(supports-color@10.2.2)
@@ -304,7 +304,7 @@ importers:
         version: link:../../packages/check-spec
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -337,7 +337,7 @@ importers:
         version: link:../../packages/check-spec
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -370,7 +370,7 @@ importers:
         version: link:../../packages/check-spec
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -403,7 +403,7 @@ importers:
         version: 0.1.0-rc.13(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.22(supports-color@10.2.2)
+        version: 0.1.0-rc.23(supports-color@10.2.2)
       '@ipab/ipfs-store':
         specifier: 'catalog:'
         version: 0.1.0-rc.9(supports-color@10.2.2)
@@ -817,8 +817,8 @@ packages:
     resolution: {integrity: sha512-+DH8iRJVXK+w0fzQOgrN9kCZSIXSjEK4scHz+n9V6+sFpxc90Icz+tvdFT+PnFQ74ochFusEyFKDT4e+qS+GBQ==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/cli@0.1.0-rc.22':
-    resolution: {integrity: sha512-Nr9qbeOgUrXbhs1AbwDNpXPOvEQbycyQMvDtrJ3vnBAoA+YteAODC4q4TlibjVuF7+vJr43oj7J5r3u9nN+/gw==}
+  '@ipab/cli@0.1.0-rc.23':
+    resolution: {integrity: sha512-N+nOPnQB2nOF3yOqhkoHGJtb39EeQD7OXwFrv/hd149h4S2mpobqQjilO7UkXeMpjum0apkMljNir+Lfg8uLNg==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -3574,7 +3574,7 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/cli@0.1.0-rc.22(supports-color@10.2.2)':
+  '@ipab/cli@0.1.0-rc.23(supports-color@10.2.2)':
     dependencies:
       '@ipab/app-sdk': 0.1.0-rc.0
       '@ipab/bundle': 0.1.0-rc.13(supports-color@10.2.2)
