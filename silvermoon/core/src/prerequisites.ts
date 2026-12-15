@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type {
   CheckpointHandler,
   CheckpointOutcome,
-} from "@ipab/check-spec/bundle";
+} from "@ipab/check-core/bundle";
 import { invariant, projectConfig, SilvermoonError, text } from "./domain.js";
 import { withGitContext } from "./git-context.js";
 import {

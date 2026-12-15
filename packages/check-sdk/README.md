@@ -3,7 +3,10 @@
 Typed, ordered Checkpoints for IPAB Node Apps. This borrows execution-local
 composition from OKR Agent, not its Task Protocol, worker, ContentRef or legacy
 graph interfaces. The SDK and [Check template](../../templates/check) are
-private workspace tooling, not npm delivery or a new installed builtin.
+private workspace tooling, not npm delivery or a new installed builtin. The SDK
+shares UI-free protocol and Result type definitions with
+[Check Core](../check-core); its typed definition execution remains distinct
+from running an arbitrary Check Bundle in the Runner or Viewer.
 
 ## Authoring
 

@@ -24,13 +24,20 @@
 
 Silvermoon requires Node.js `>=22.20.0` and Git access to the repository's
 primary branch. The `silvermoon` CLI is self-contained: it bundles IPAB, the
-Check Runner, all Silvermoon Check Bundles, the Idea template, and the Agent
-Skill, and works completely offline through IPAB's built-in `local` Swarm
-(`ipab://local/.silvermoon/...`) with no online Swarm required.
+independent Check Runner (not Check Viewer), all Silvermoon Check Bundles, the
+Idea template, and the Agent Skill, and works completely offline through IPAB's
+built-in `local` Swarm (`ipab://local/.silvermoon/...`) with no online Swarm
+required.
 
 Checks run in local IPAB Daemon Sessions. Silvermoon waits for the exact session
 result and removes its temporary JSON input file afterward; no browser is
 opened.
+
+The Runner remains at `ipab://local/.silvermoon/apps/check`. On upgrade,
+Silvermoon conditionally replaces a legacy Viewer mapping only when it still
+matches the ownership recorded in `silvermoon-injected.json`. User changes or
+missing ownership records preserve the existing mapping; checks still execute
+the bundled Runner's fixed CID offline.
 
 Install the release candidate globally:
 

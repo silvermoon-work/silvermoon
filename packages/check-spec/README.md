@@ -6,6 +6,11 @@ sidebar, overview, mobile modal and keyboard behavior are retained. This is a
 definition reader, not a checker or execution engine. The old repository is not
 modified.
 
+Pure protocol definitions, validation and resource conversion are implemented in
+[Check Core](../check-core). The existing root and `/bundle` exports remain
+compatible; UI-free consumers can depend directly on Core without installing
+this package's React or Markdown rendering dependencies.
+
 ## Content Bundle
 
 The [Check viewer App](../../bundles/check-viewer) declares the complete

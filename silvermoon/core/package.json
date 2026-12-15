@@ -22,7 +22,7 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "dependencies": {
-    "@ipab/check-spec": "workspace:*",
+    "@ipab/check-core": "workspace:*",
     "yaml": "catalog:"
   },
   "devDependencies": {

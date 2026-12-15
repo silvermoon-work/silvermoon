@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson } from "@ipab/bundle/data";
 import { memoryFile } from "@ipab/bundle-builder";
-import { checkSpecDefinition, splitCheckSpec } from "@ipab/check-spec/bundle";
+import { checkSpecDefinition, splitCheckSpec } from "@ipab/check-core/bundle";
 import {
   defineCheck,
   defineCheckpoint,

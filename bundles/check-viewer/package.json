@@ -16,6 +16,7 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "dependencies": {
+    "@ipab/check-core": "workspace:*",
     "@ipab/bundle-viewer-sdk": "catalog:",
     "@ipab/check-spec": "workspace:*",
     "react": "catalog:",

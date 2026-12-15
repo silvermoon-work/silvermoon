@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson } from "@ipab/bundle/data";
-import { checkSpecDefinition } from "@ipab/check-spec/bundle";
+import { checkSpecDefinition } from "../src/bundle.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertRunnableSpec,
@@ -10,12 +10,12 @@ import {
   executeLoadedCheck,
   toResultBundleData,
   writeResultBundle,
-} from "../src/server/runner.js";
+} from "../src/runner.js";
 import {
   bytesStream,
   loadCheckBundle,
   type CheckAppHostContext,
-} from "../src/server/source.js";
+} from "../src/source.js";
 
 const tempDirs: string[] = [];
 

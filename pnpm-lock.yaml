@@ -162,11 +162,42 @@ importers:
         specifier: 'catalog:'
         version: 2.9.1
 
+  bundles/check-runner:
+    dependencies:
+      '@ipab/check-core':
+        specifier: workspace:*
+        version: link:../../packages/check-core
+    devDependencies:
+      '@ipab/bundle':
+        specifier: 'catalog:'
+        version: 0.1.0-rc.13(supports-color@10.2.2)
+      '@ipab/cli':
+        specifier: 'catalog:'
+        version: 0.1.0-rc.23(supports-color@10.2.2)
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      '@vitest/coverage-v8':
+        specifier: 'catalog:'
+        version: 5.1.0(vitest@5.1.0)
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(jsdom@26.1.0(supports-color@10.2.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
+
   bundles/check-viewer:
     dependencies:
       '@ipab/bundle-viewer-sdk':
         specifier: 'catalog:'
         version: 0.1.0-rc.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      '@ipab/check-core':
+        specifier: workspace:*
+        version: link:../../packages/check-core
       '@ipab/check-spec':
         specifier: workspace:*
         version: link:../../packages/check-spec
@@ -211,6 +242,31 @@ importers:
         specifier: 'catalog:'
         version: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(jsdom@26.1.0(supports-color@10.2.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
 
+  packages/check-core:
+    dependencies:
+      '@ipab/bundle':
+        specifier: 'catalog:'
+        version: 0.1.0-rc.13(supports-color@10.2.2)
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      '@vitest/coverage-v8':
+        specifier: 'catalog:'
+        version: 5.1.0(vitest@5.1.0)
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(jsdom@26.1.0(supports-color@10.2.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/check-sdk:
     dependencies:
       '@ipab/bundle':
@@ -219,9 +275,9 @@ importers:
       '@ipab/bundle-builder':
         specifier: 'catalog:'
         version: 0.1.0-rc.13(supports-color@10.2.2)
-      '@ipab/check-spec':
+      '@ipab/check-core':
         specifier: workspace:*
-        version: link:../check-spec
+        version: link:../check-core
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -256,9 +312,9 @@ importers:
 
   packages/check-spec:
     dependencies:
-      ajv:
-        specifier: 'catalog:'
-        version: 8.20.0
+      '@ipab/check-core':
+        specifier: workspace:*
+        version: link:../check-core
       react-markdown:
         specifier: 'catalog:'
         version: 10.1.0(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2)
@@ -278,9 +334,6 @@ importers:
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
-      esbuild:
-        specifier: 'catalog:'
-        version: 0.28.2
       jsdom:
         specifier: 'catalog:'
         version: 26.1.0(supports-color@10.2.2)
@@ -299,9 +352,9 @@ importers:
 
   silvermoon/check-commit:
     devDependencies:
-      '@ipab/check-spec':
+      '@ipab/check-core':
         specifier: workspace:*
-        version: link:../../packages/check-spec
+        version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
         version: 0.1.0-rc.23(supports-color@10.2.2)
@@ -332,9 +385,9 @@ importers:
 
   silvermoon/check-idea:
     devDependencies:
-      '@ipab/check-spec':
+      '@ipab/check-core':
         specifier: workspace:*
-        version: link:../../packages/check-spec
+        version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
         version: 0.1.0-rc.23(supports-color@10.2.2)
@@ -365,9 +418,9 @@ importers:
 
   silvermoon/check-project:
     devDependencies:
-      '@ipab/check-spec':
+      '@ipab/check-core':
         specifier: workspace:*
-        version: link:../../packages/check-spec
+        version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
         version: 0.1.0-rc.23(supports-color@10.2.2)
@@ -414,9 +467,9 @@ importers:
         specifier: 'catalog:'
         version: 2.9.1
     devDependencies:
-      '@ipab/check-viewer':
+      '@ipab/check-runner':
         specifier: workspace:*
-        version: link:../../bundles/check-viewer
+        version: link:../../bundles/check-runner
       '@silvermoon-work/check.silvermoon-commit':
         specifier: workspace:*
         version: link:../check-commit
@@ -444,9 +497,9 @@ importers:
 
   silvermoon/core:
     dependencies:
-      '@ipab/check-spec':
+      '@ipab/check-core':
         specifier: workspace:*
-        version: link:../../packages/check-spec
+        version: link:../../packages/check-core
       yaml:
         specifier: 'catalog:'
         version: 2.9.1

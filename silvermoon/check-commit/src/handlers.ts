@@ -1,7 +1,7 @@
 import type {
   CheckpointHandler,
   CheckpointProblem,
-} from "@ipab/check-spec/bundle";
+} from "@ipab/check-core/bundle";
 import {
   failure,
   git,

@@ -8,7 +8,7 @@ import {
 import {
   checkSpecDefinition,
   resolveCheckInstructions,
-} from "@ipab/check-spec/bundle";
+} from "@ipab/check-core/bundle";
 import {
   executeCheck,
   modelOf,

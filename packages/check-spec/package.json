@@ -8,12 +8,6 @@
   "engines": {
     "node": ">=22.20.0"
   },
-  "imports": {
-    "#check-shape": {
-      "types": "./src/shape-validator.d.ts",
-      "default": "./dist/shape-validator.js"
-    }
-  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -33,7 +27,7 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "dependencies": {
-    "ajv": "catalog:",
+    "@ipab/check-core": "workspace:*",
     "react-markdown": "catalog:",
     "remark-gfm": "catalog:"
   },
@@ -41,7 +35,6 @@
     "react": "^19.3.1"
   },
   "devDependencies": {
-    "esbuild": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "@types/react": "catalog:",

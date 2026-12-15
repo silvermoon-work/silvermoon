@@ -15,13 +15,20 @@
 ### 安装与初始化
 
 Silvermoon 需要 Node.js `>=22.20.0`，并能通过 Git 访问仓库的 primary branch。
-`silvermoon` CLI 是自包含壳层：内置 IPAB 运行时、Check Runner、全部 Silvermoon
-Check Bundles、Idea 模板与 Agent Skill，基于本机内置 `local` Swarm
+`silvermoon` CLI 是自包含壳层：内置 IPAB 运行时、独立的 Check Runner（非 Check
+Viewer）、全部 Silvermoon Check Bundles、Idea 模板与 Agent Skill，基于本机内置
+`local` Swarm
 （`ipab://local/.silvermoon/...`）按需幂等运行，完全离线可用、不依赖任何在线
 Swarm。
 
 检查通过本机 IPAB Daemon Session 执行。Silvermoon 等待该次会话的准确结果，
 并在执行后删除临时 JSON 输入文件，不会打开浏览器。
+
+Runner 继续使用 `ipab://local/.silvermoon/apps/check`。升级时，仅当旧 Viewer
+映射仍匹配 `silvermoon-injected.json`
+中的所有权记录，Silvermoon 才会条件更新该映射。
+用户已修改映射或缺少所有权记录时，保留原映射；检查仍通过内置 Runner 的固定 CID
+离线执行。
 
 全局安装预发布版：
 

@@ -28,7 +28,7 @@
   "dependencies": {
     "@ipab/bundle": "catalog:",
     "@ipab/bundle-builder": "catalog:",
-    "@ipab/check-spec": "workspace:*",
+    "@ipab/check-core": "workspace:*",
     "ajv": "catalog:",
     "esbuild": "catalog:",
     "multiformats": "catalog:"

@@ -4,7 +4,6 @@ const body = {
   check: { const: "check" },
   checkpoint: { type: "string" },
 };
-
 export const resultDefinition: BundleType = {
   contentType: "application/json",
   schema: {

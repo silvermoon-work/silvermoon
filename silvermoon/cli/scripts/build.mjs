@@ -70,7 +70,7 @@ mkdirSync(builtinsDir, { recursive: true });
 const copiedCars = [
   {
     key: "checkRunner",
-    source: join(repoRoot, "bundles", "check-viewer", "dist", "app.car"),
+    source: join(repoRoot, "bundles", "check-runner", "dist", "app.car"),
     file: "app.check-runner.car",
     localName: ".silvermoon/apps/check",
   },

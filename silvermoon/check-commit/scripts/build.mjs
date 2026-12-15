@@ -6,7 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
+import { build } from "esbuild";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format } from "prettier";
@@ -23,22 +23,10 @@ const cliMain = join(
   "main.js",
 );
 
-function loadEsbuild() {
-  try {
-    return createRequire(import.meta.url)("esbuild");
-  } catch {
-    return createRequire(
-      new URL("../../../packages/check-spec/package.json", import.meta.url),
-    )("esbuild");
-  }
-}
-
-const esbuild = loadEsbuild();
-
 mkdirSync(implDir, { recursive: true });
 mkdirSync(distDir, { recursive: true });
 
-await esbuild.build({
+await build({
   entryPoints: [entryFile],
   outfile: implFile,
   bundle: true,

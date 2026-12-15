@@ -190,7 +190,7 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
 
 describe(
   "built Silvermoon offline asset injection",
-  { tags: ["release-e2e"], timeout: 180_000 },
+  { tags: ["release-e2e"], timeout: 420_000 },
   () => {
     it("D02: injects exact direct assets, preserves old raw baselines and user changes, and runs a real offline Check", () => {
       pendingSmoke = (async () => {
@@ -249,10 +249,14 @@ describe(
           expect(result.code, result.stderr).toBe(expected);
           return result;
         };
-        const check = async (verifyOutput = false) => {
+        const check = async (
+          verifyOutput = false,
+          command = ["check-project"],
+          checkCid = manifest.projectCheck.cid,
+        ) => {
           const outcome = await run(
             silvermoon,
-            ["check-project", "--repo", repo, "--json"],
+            [...command, "--repo", repo, "--json"],
             1,
           );
           expect(outcome.stdout, outcome.stderr).not.toBe("");
@@ -260,9 +264,12 @@ describe(
             outputCid: string;
             problems: Array<{ code: string }>;
           };
-          expect(report.problems.map((problem) => problem.code)).toContain(
-            "silvermoon-folder-config-file-valid",
-          );
+          expect(report.problems.length).toBeGreaterThan(0);
+          if (command[0] === "check-project") {
+            expect(report.problems.map((problem) => problem.code)).toContain(
+              "silvermoon-folder-config-file-valid",
+            );
+          }
           if (!verifyOutput) return;
           const result = JSON.parse(
             (
@@ -280,7 +287,7 @@ describe(
           ) as { entries: Array<{ name: string; cid: string }> };
           expect(
             rootEntry.entries.find((entry) => entry.name === "check")?.cid,
-          ).toBe(manifest.projectCheck.cid);
+          ).toBe(checkCid);
           const history = JSON.parse(
             (
               await run(ipab, [
@@ -305,11 +312,23 @@ describe(
                 history.sessions[0]!.sessionId,
               ])
             ).stdout,
-          ) as { run: { argv: string[] } };
-          expect(detail.run.argv.slice(0, 2)).toEqual([
-            "run",
-            manifest.projectCheck.cid,
-          ]);
+          ) as {
+            session: { appCid: string };
+            run: { argv: string[] };
+          };
+          const app = JSON.parse(
+            (
+              await run(ipab, [
+                "--json",
+                "bundle",
+                "inspect",
+                detail.session.appCid,
+              ])
+            ).stdout,
+          ) as { manifest: { title: string } };
+          expect(app.manifest.title).toBe("IPAB Check Runner");
+          expect(app.manifest.title).not.toBe("IPAB Check Viewer");
+          expect(detail.run.argv.slice(0, 2)).toEqual(["run", checkCid]);
           expect(detail.run.argv[2]).toBe("--input");
         };
         try {
@@ -320,6 +339,16 @@ describe(
             );
           }
           await check(true);
+          await check(
+            true,
+            ["check-idea", "202612031200abcd"],
+            manifest.ideaCheck.cid,
+          );
+          await check(
+            true,
+            ["check-changes", "--staged"],
+            manifest.commitCheck.cid,
+          );
           const assets = [
             manifest.checkRunner,
             manifest.projectCheck,
@@ -438,6 +467,46 @@ describe(
             injected: Record<string, string>;
           };
           expect(ledger.injected.projectCheck).toBe(manifest.ideaCheck.cid);
+          await writeFile(
+            join(hooks, "pre-commit"),
+            '#!/bin/sh\nnode "$SILVERMOON_CLI_MAIN" check-changes --staged || exit $?\n',
+            { mode: 0o755 },
+          );
+          const head = async () =>
+            (
+              await execFileAsync("git", ["rev-parse", "HEAD"], {
+                cwd: repo,
+                env,
+              })
+            ).stdout.trim();
+          const beforeCommit = await head();
+          const rejected = await execFileAsync(
+            "git",
+            [
+              "-c",
+              `core.hooksPath=${hooks}`,
+              "-c",
+              "user.name=Smoke",
+              "-c",
+              "user.email=smoke@example.invalid",
+              "commit",
+              "-q",
+              "--allow-empty",
+              "-m",
+              "Must fail closed",
+            ],
+            {
+              cwd: repo,
+              env: { ...env, SILVERMOON_CLI_MAIN: resolve("dist/main.js") },
+            },
+          ).then(
+            () => undefined,
+            (error: unknown) =>
+              error as { code: number; stdout: string; stderr: string },
+          );
+          expect(rejected).toMatchObject({ code: 1 });
+          expect(`${rejected?.stdout}${rejected?.stderr}`).toContain("[FAIL]");
+          expect(await head()).toBe(beforeCommit);
         } finally {
           const endpointPath = join(stateDir, "swarm-daemon", "endpoint.json");
           const readEndpoint = async () => {
@@ -485,6 +554,110 @@ describe(
 );
 
 describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
+  it.each([
+    { mapping: "bafylegacyviewer", ledger: true, updates: true },
+    { mapping: "art-bafylegacyviewer", ledger: true, updates: true },
+    { mapping: "bafycustomrunner", ledger: true, updates: false },
+    { mapping: "bafylegacyviewer", ledger: false, updates: false },
+  ])(
+    "migrates only owned Viewer mappings and executes the fixed Runner CID ($mapping, ledger=$ledger)",
+    { tags: ["mock"] },
+    async ({ mapping, ledger, updates }) => {
+      const stateDir = await makeTempDir();
+      const manifest = fakeManifest();
+      const { checkRunner, projectCheck } = manifest;
+      const localNames = new Map([[checkRunner.localName, mapping]]);
+      const { runner, calls } = createFakeIpabRunner(localNames);
+      const ledgerPath = join(stateDir, "silvermoon-injected.json");
+      if (ledger) {
+        await writeFile(
+          ledgerPath,
+          JSON.stringify({ injected: { checkRunner: "bafylegacyviewer" } }),
+        );
+      }
+      let stderr = "";
+      const code = await runCli(
+        ["check-project", "--state-dir", stateDir, "--json"],
+        {
+          manifest,
+          runner,
+          carPathOf: (asset) => asset.file,
+          io: {
+            out: () => {},
+            err: (text) => {
+              stderr += text;
+            },
+          },
+          inspectReader: (cid, path) => {
+            if (path !== "result.json")
+              return Promise.reject(new Error("no spec"));
+            return Promise.resolve({
+              kind: "file",
+              cid,
+              path,
+              bytes: new TextEncoder().encode(
+                JSON.stringify({
+                  check: "check",
+                  checkpoint: "branch",
+                  pass: true,
+                }),
+              ),
+            });
+          },
+        },
+      );
+      expect(code).toBe(0);
+      expect(localNames.get(checkRunner.localName)).toBe(
+        updates ? checkRunner.cid : mapping,
+      );
+      const writes = calls.filter(
+        (args) => args[4] === "set" && args[5] === checkRunner.localName,
+      );
+      if (updates) {
+        expect(writes).toEqual([
+          [
+            "--swarm",
+            "local",
+            "--json",
+            "fs",
+            "set",
+            checkRunner.localName,
+            "--source",
+            checkRunner.file,
+            "--expect",
+            mapping,
+          ],
+        ]);
+        expect(stderr).toBe("");
+      } else {
+        expect(writes).toEqual([]);
+        expect(calls).toContainEqual(["bundle", "import", checkRunner.file]);
+        expect(stderr).toContain("preserving it and running built-in");
+      }
+      const nextLedger = JSON.parse(await readFile(ledgerPath, "utf8")) as {
+        injected: { checkRunner?: string };
+      };
+      expect(nextLedger.injected.checkRunner).toBe(
+        updates ? checkRunner.cid : ledger ? "bafylegacyviewer" : undefined,
+      );
+      const execution = calls.find((args) => args[1] === "exec")!;
+      expect(execution.slice(0, 8)).toEqual([
+        "--json",
+        "exec",
+        "--wait",
+        "--no-open",
+        checkRunner.cid,
+        "run",
+        projectCheck.cid,
+        "--input",
+      ]);
+      expect(execution).toHaveLength(9);
+      await expect(readFile(execution[8]!)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+
   it(
     "I24: injects source FS lazily, upgrades exact raw/Artifact targets and preserves user conflicts",
     { tags: ["mock"] },

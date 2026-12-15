@@ -54,7 +54,7 @@
     "yaml": "catalog:"
   },
   "devDependencies": {
-    "@ipab/check-viewer": "workspace:*",
+    "@ipab/check-runner": "workspace:*",
     "@silvermoon-work/check.silvermoon-commit": "workspace:*",
     "@silvermoon-work/check.silvermoon-idea": "workspace:*",
     "@silvermoon-work/check.silvermoon-project": "workspace:*",

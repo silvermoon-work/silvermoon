@@ -1,6 +1,6 @@
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { canonicalJson, parseData } from "@ipab/bundle/data";
-import type { CheckBundleSpec } from "@ipab/check-spec/bundle";
+import type { CheckBundleSpec } from "@ipab/check-core/bundle";
 import {
   isCheckpoint,
   text,

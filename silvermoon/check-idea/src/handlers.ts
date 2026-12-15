@@ -1,4 +1,4 @@
-import type { CheckpointHandler } from "@ipab/check-spec/bundle";
+import type { CheckpointHandler } from "@ipab/check-core/bundle";
 import {
   checkBranch,
   checkRepository,

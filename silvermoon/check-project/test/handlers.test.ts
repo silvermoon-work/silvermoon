@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { CheckpointHandlerContext } from "@ipab/check-spec/bundle";
+import type { CheckpointHandlerContext } from "@ipab/check-core/bundle";
 import {
   checkBranch,
   checkPreCommit,

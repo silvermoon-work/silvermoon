@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { canonicalJson, safePath } from "@ipab/bundle/data";
 import { encodeBundleCar, memoryTree, readBytes } from "@ipab/bundle-builder";
 import { filesystemTree } from "@ipab/bundle-builder/node";
-import { checkSpecDefinition, splitCheckSpec } from "@ipab/check-spec/bundle";
+import { checkSpecDefinition, splitCheckSpec } from "@ipab/check-core/bundle";
 import { isCheckDefinition, modelOf } from "./check.js";
 
 export async function buildCheckApp(options: {

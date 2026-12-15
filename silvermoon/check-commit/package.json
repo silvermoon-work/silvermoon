@@ -16,7 +16,7 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "devDependencies": {
-    "@ipab/check-spec": "workspace:*",
+    "@ipab/check-core": "workspace:*",
     "@ipab/cli": "catalog:",
     "@silvermoon-work/silvermoon-core": "workspace:*",
     "@types/node": "catalog:",

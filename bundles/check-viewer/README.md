@@ -4,7 +4,11 @@ A private IPAB Web App created from the standard
 [Bundle Viewer template](../../templates/bundle-viewer). One shared React
 callback renders the existing Check definition UI. Node loads the selected
 Bundle and Markdown resources before SSR; the browser hydrates the same data. It
-only displays definitions, never executes instructions or checks.
+displays definitions and supports interactive Check execution. Execution and
+Result Bundle packaging are shared through
+[Check Core](../../packages/check-core); the [Check Runner](../check-runner) is
+the independent headless App embedded by Silvermoon. Viewer execution does not
+launch a second Runner Session.
 
 ## Local folder watch
 
@@ -71,8 +75,9 @@ one folder or content CID and checks the exact Check type before serving.
 durable retention.
 
 The Web App reports a JSON OpenDescriptor on stdout once it is listening so the
-Daemon can mark its Session ready. Execution mode uses an input file because
-Daemon Sessions do not forward STDIN:
+Daemon can mark its Session ready. Its compatible legacy `run` mode remains
+available. Execution mode uses an input file because Daemon Sessions do not
+forward STDIN:
 
 ```powershell
 node $ipab --json exec --wait --no-open /apps/check-viewer run <check-content-cid> --input <absolute-input.json>
