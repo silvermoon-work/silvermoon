@@ -30,10 +30,10 @@ Runner 继续使用 `ipab://local/.silvermoon/apps/check`。升级时，仅当�
 用户已修改映射或缺少所有权记录时，保留原映射；检查仍通过内置 Runner 的固定 CID
 离线执行。
 
-全局安装预发布版：
+全局安装 Silvermoon：
 
 ```sh
-npm install --global silvermoon@rc
+npm install --global silvermoon
 silvermoon --version
 ```
 

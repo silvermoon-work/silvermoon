@@ -39,10 +39,10 @@ matches the ownership recorded in `silvermoon-injected.json`. User changes or
 missing ownership records preserve the existing mapping; checks still execute
 the bundled Runner's fixed CID offline.
 
-Install the release candidate globally:
+Install Silvermoon globally:
 
 ```sh
-npm install --global silvermoon@rc
+npm install --global silvermoon
 silvermoon --version
 ```
 
