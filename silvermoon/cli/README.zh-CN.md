@@ -77,6 +77,7 @@ silvermoon check-idea <idea-id>
 # 校验暂存区、工作区或指定提交的变更合法性
 silvermoon check-changes --staged
 silvermoon check-changes --worktree
+silvermoon check-changes --snapshot HEAD
 
 # 按 UnixFS 相对路径无状态按需查看 Result Bundle 详情或阶段指引
 silvermoon inspect <output-cid>
@@ -94,6 +95,20 @@ Silvermoon Skill 将用户的创建／推进 Idea 请求视为任务范围内常
 推送及按既有流程集成 family branch／同步 `primary` 的授权，无需逐次确认；
 用户明确的只读、不提交或不推送限制优先。`create-idea` CLI 本身仍只生成文件，
 由 Agent 接续校验、提交与同步，不改变命令的写入边界。
+
+默认**创建 Idea** 包含编写 requirements、本地提交后用
+`git rev-parse HEAD:.silvermoon/i/<id>/requirements` 取真实 tree、追加并提交
+`submit`，再集中走一次项目同步流程；明确**仅草案**时不 `submit`。两者均不代表
+用户接受或推进后续阶段。`check-idea` 对未完成阶段同样退出 `1`，须看 `--json`
+诊断（草案停在 `submit-missing`，待评审停在 `consensus` 下的
+`accept-missing`），
+仅完整生命周期任务以最新 `check-idea` 退出 `0` 为完成判据。
+
+`check-changes --snapshot <rev>` 校验 `HEAD` 或完整 commit
+ID（相对其第一父提交；
+`--commit` 为 `--snapshot HEAD` 兼容别名；默认 `--worktree`，`--staged`
+仅读暂存区，
+模式互斥），不要求阶段接受或 `primary` 同步。
 
 主 Agent 负责 loop 巡检、委派、monitoring、review 与用户沟通，将调研、文档、
 实现、测试和修复的细节迭代交给 sub-agent，核查证据后继续推进，直到完成或真正阻塞。

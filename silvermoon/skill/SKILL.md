@@ -12,85 +12,63 @@ compatibility: >-
 
 # Silvermoon 工作流
 
-Silvermoon 通过自包含的 `silvermoon` CLI（自带 IPAB 运行时、内置 Check
-Runner、Check Bundles、Idea 模板与本 Skill，离线可用，按需幂等同步至本机
-`ipab://local/.silvermoon/...`，不依赖任何在线 Swarm），围绕
-`.silvermoon/i/<id>/` 下的 7 个平级目录与只追加 `events.jsonl` 事件日志，以
-Check 驱动 `submit → accept → synchronization` 推进工作。
+Silvermoon 通过自包含的 `silvermoon` CLI（自带 IPAB 运行时、Check Runner、Check
+Bundles、Idea 模板与本 Skill，离线可用，按需幂等同步至本机
+`ipab://local/.silvermoon/...`），围绕 `.silvermoon/i/<id>/`
+下的 7 个平级目录与只追加 `events.jsonl`，以 Check 驱动
+`submit → accept → synchronization` 推进工作。
 
-## 任务授权与自主推进
+## 任务范围与停止条件
 
-- 用户要求**创建 Idea**或**通过 `check-idea` 推进 Idea**，即授权 Agent
-  为该任务执行必要的常规 Git 操作：检查差异、暂存任务相关文件、提交、普通推送，
-  以及按项目既有流程将任务分支集成到既定 family branch、再同步到配置的
-  `primary`。无需在每次 stage、commit、push 或既定分支集成前重复询问；
-  用户明确限制为只读、仅讨论、不提交或不推送时，以该限制为准。
-- 先确认仓库、任务范围、目标分支及远端；遵守项目检查、分支保护与 PR
-  流程，不绕过门禁。family branch 是项目已有的协作约定，不是 Silvermoon
-  配置项；未采用时不额外创建。目标不明确、集成存在需用户裁决的冲突或权限不足时，
-  明确报告阻塞，不猜测目标、不擅自修改 `primary` 配置。
-- 仅暂存并提交本任务改动，保留无关修改，不为取得洁净状态夹带他人工作。
-  常规同步可获取远端事实并以保留历史的普通合并集成；不包含 reset、clean、
-  force-push、重写共享历史、删除分支或绕过宿主工具审批。
-- **Git 操作授权不等于阶段接受或运维授权**：`consensus` 接受、接受策略调整、
-  Schema 升级、恢复已放弃 Idea，以及生产变更、发布、付费、破坏性操作和工具安装，
-  仍遵循各自的明确授权要求。若推送会触发尚未授权的发布或生产变更，也须先取得对应授权。
-- 推进任务应持续执行“观察 → 委派 → 评审 → 校验 → 提交／同步 → 再观察”，
-  **以最新一次 `silvermoon check-idea <id>` 返回退出码 `0` 作为 Idea
-  完成的唯一判据**（该检查会自动校验全部 7 个阶段已接受且已同步至
-  `primary`），直到完全通过或遇到真正需要用户／外部决策的阻塞。仅追加
-  `deployment` 的 `accept`、完成本地提交或 `check-changes`
-  通过都不算完成；未以最新 `silvermoon check-idea <id>` 确认退出码为 `0`
-  前不得宣告完成。创建任务至少完成新 Idea 的校验、提交与同步，再报告完整 ID
-  和下一步；不因 CLI 只生成文件就停下来询问“是否提交”，也不将单次 Check
-  通过或子任务结束冒充全生命周期完成。
+先确认用户意图属于以下哪类任务，再按对应停止条件结束；不要把创建任务自动扩展为完整生命周期，也不要将候选快照通过或创建完成冒充生命周期完成。
 
-例如：用户要求“创建 Idea”后，应生成目录、预检、提交并按既有分支流程推送／同步；
-用户要求“继续推进 Idea”后，应修复当前首个阻塞、评审、提交／同步并复查。
-只有进入 `consensus`
-接受等真正的决策点，才请用户决定，而不是再次请求普通提交权限。
+**默认“创建 Idea”包含整理 `requirements` 并追加 `submit`，不包含
+`accept`，也不授权推进后续阶段。** 明确只要草案时不
+`submit`；需求信息不足以评审时保存草案并报告待补信息，不提交空模板。CLI
+`create-idea`
+本身只生成文件，Agent 按任务授权接续校验、提交并同步，不因 CLI 只生成文件而停下来询问“是否提交”。
 
-## 主 Agent 与 Sub-agent 分工
+| 任务                         | 做到哪一步                                                                                                                                        | 停止条件                                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 仅创建 Idea 草案             | 就绪检查 → 创建并写入已知材料 → 校验并本地提交 → 同步 `primary` → `check-idea <id> --json`                                                        | 前置检查通过，停在 `requirements` 的 `submit-missing`；报告完整 ID 与下一步，不要求退出 `0`                                                                                                     |
+| 提交需求等待评审（默认创建） | 就绪检查 → 创建并写好需求 → 校验并本地提交材料 → 取真实 `requirements` tree → 追加并提交 `submit` → 集中同步 `primary` → `check-idea <id> --json` | 默认 `consensus` 下前置检查通过，`requirements` 为已同步的 `accept-missing`；展示需求等待用户明确接受，不要求退出 `0`（若生效模式已是 `delegated`，仍在需求已提交并同步后停止，不假称等待用户） |
+| 推进完整生命周期             | 依次按“标准推进流程”清零首个归属阶段与阻塞                                                                                                        | **仅最新一次 `silvermoon check-idea <id>` 退出码为 `0` 时**才可宣告生命周期完成（自动校验全部 7 阶段已接受并同步 `primary`）；遇外部决策阻塞则报告并等待                                        |
 
-- **主 Agent 是协调者**：负责 loop 巡检、确定首个归属阶段与下一行动、拆分任务、
-  monitoring、review、检查证据与接受边界，并持续向用户沟通进展、风险和待决策事项。
-  保留上下文用于整体把控，不把大量实现、调研、测试与反复修复细节堆进主会话。
-- **细节迭代交给 sub-agent**：将有明确范围的调研、文档编写、实现、测试和修复交给
-  sub-agent；交代目标 Idea／阶段、相关 revision／upstream、可写路径、验收标准、
-  检查命令与 Git 操作边界。独立任务可并行；依赖任务按顺序进行，避免多个 Agent
-  同时修改同一文件、追加同一事件日志或操作共享 Git index／分支。
-- **主 Agent 保留最终把关责任**：要求 sub-agent 返回改动摘要、commit／路径、
-  实际执行的测试与结果、证据位置和阻塞；review 后决定返工或集成，并重新观察最新
-  Check 状态。子任务声称完成不等于接受，不替代真实验证或用户共识。
-  事件追加及共享分支上的提交／集成由主 Agent 串行协调，可交给指定 sub-agent 执行。
-- **loop 用于巡检与调度，不是亲自包办细节**：发现可执行工作就委派；等待执行时保持
-  对整体状态和用户沟通的关注，不重复接手同一细节任务。遇到用户接受、外部权限或不可用
-  的依赖时，报告当前阶段、阻塞、所需决策和恢复条件，等待新信号，不空转轮询未变化的结果。
-- 若宿主没有 sub-agent 能力或禁止委派，明确说明限制，与用户确认替代执行方式，
-  不悄悄把整个长流程改成主 Agent 单线程包办。
+## 授权与责任边界
 
-## 前置条件与 Onboarding
+- **任务级常规 Git 授权**：用户要求创建或推进 Idea，即授权在任务范围内执行差异检查、仅暂存任务相关改动、本地提交、普通推送及按项目既有流程集成（如 PR
+  / 既定 family branch）并同步
+  `primary`，无需逐次询问。用户明确的只读、不提交或不推送限制优先。
+- **严禁越界操作**：保留无关修改，不夹带他人工作；不绕过项目检查、hooks（不用
+  `--no-verify`）与分支保护；不执行
+  `reset`、`clean`、`force-push`、重写共享历史、删除分支或擅改 `primary`
+  配置。目标不明确、集成冲突需裁决或权限不足时，报告阻塞。
+- **独立授权边界**：Git 授权**不等于**阶段接受、策略调整或运维授权。`consensus`
+  接受、`setCheckpointAcceptance`（须逐项明确授权，提议 `mode: null`
+  前须预览清除后实际继承结果）、`upgradeEventSchema`、`resume`、以及生产变更、发布、付费、破坏性操作和工具安装，均须各自取得明确授权。若推送会间接触发未授权发布或生产变更，先取得授权。
+- **Check 的验证边界**：Check 只验证事件状态、真实 Git 目录 tree（`revision`
+  / 直接
+  `upstream`）、接受策略、历史与协议规范及同步状态；**不判断**测试、CI、报告、受测代码、部署或自然语言授权的真实性。`delegated`
+  接受前须完成真实评审／测试／部署验证并保留证据；绝不将沉默、一般反馈、演示、未验证结果或 Git 提交推断为接受。
+- **不轮询等待**：需要用户接受或外部决策时，报告当前阶段、阻塞、所需决策与恢复条件后停止，不重复轮询未变化的 Check 结果。
 
-1. **环境检查**：需要 Node.js `>=22.20.0`、Git（可访问仓库 primary
-   branch）与已安装的 `silvermoon` CLI。先运行 `silvermoon --version`
-   确认可用；若未安装，提示用户安装后再继续，不要擅自全局安装。
-2. **项目配置**：项目根目录存在 `.silvermoon/config.yaml`：
+## 协作分工
 
-```yaml
-version: 2
-primaryRepository: owner/repo
-primaryBranch: main
-# preferredLanguage: zh-CN
-# checkpointAcceptance:
-#   test-spec: delegated
-#   implementation: delegated
-```
+- **主 Agent 协调与把关**：负责巡检 Check 状态、拆解任务、审核证据与接受边界，并向用户沟通进展与待决策事项；子任务声称完成不等于接受或真实验证。
+- **按需委派 sub-agent**：可将有明确范围的调研、文档、实现、测试或修复委派给 sub-agent（交代目标 Idea／阶段、可写路径、验收标准与 Git 边界）；简单单步任务（如创建 Idea）可直接完成，无需强行委派。
+- **共享状态串行**：避免多个 Agent 同时修改同一文件、追加同一 `events.jsonl`
+  或操作共享 Git index／分支；事件追加与共享分支集成由主 Agent 串行协调。
 
-3. **配置 `pre-commit` hook**：通过
-   `git rev-parse --path-format=absolute --git-path hooks` 定位实际 hooks
-   目录（尊重 `core.hooksPath` 与 linked worktree），在用户授权后写入或前置
-   `pre-commit`（保留原有 hook 逻辑；非 Windows
-   需赋执行权限；失败必须返回非零，不能用 `|| true` 掩盖）：
+## 前置条件与命令速查
+
+1. **环境与配置**：需 Node.js `>=22.20.0`、Git 及已安装的 `silvermoon`（先查
+   `silvermoon --version`；未安装则提示用户，不擅自全局安装）。项目根存在
+   `.silvermoon/config.yaml`（`version: 2`、`primaryRepository`、`primaryBranch`，可选
+   `preferredLanguage`、`checkpointAcceptance`）。
+2. **`pre-commit` hook**：用
+   `git rev-parse --path-format=absolute --git-path hooks` 定位 hooks 目录（尊重
+   `core.hooksPath` 与 linked
+   worktree），经授权写入或前置 fail-closed 片段（保留原有逻辑；非 Windows 赋执行权限）：
 
 ```sh
 #!/bin/sh
@@ -99,229 +77,112 @@ silvermoon check-changes --staged || exit $?
 # END Silvermoon check-changes
 ```
 
-4. **就绪校验**：运行 `silvermoon check-project` 校验仓库根、`.silvermoon`
-   容器与配置、`pre-commit` hook、工作区洁净度及 primary 同步状态。Onboarding
-   提交前可先用 `silvermoon check-project` 预检本地配置与 hook，并用
-   `silvermoon check-changes --worktree` 与 `--staged` 校验候选改动。
-
-## 命令速查
+3. **就绪与分支硬约束**：运行
+   `silvermoon check-project`。检查要求：**当前为洁净 attached
+   branch、upstream 指向配置 `primaryRepository` 的 `primaryBranch`、且 `HEAD`
+   与观察到的 primary tip 完全相同**（topic branch 与 linked
+   worktree 同理；仅推 topic 或跟踪同名远端 topic 不满足门禁）。若未满足，按
+   `silvermoon inspect <outputCid> check/instructions/branch.md`
+   的指引安全对齐，不绕过项目 PR／分支流程或重置历史。
 
 ```sh
-# 校验项目就绪度
 silvermoon check-project [--repo <path>] [--state-dir <dir>] [--json]
-
-# CLI 只创建新 Idea 目录；Agent 随后按任务授权校验、提交并同步
 silvermoon create-idea [<idea-id>] [--repo <path>] [--language <BCP-47>] [--at <iso>] [--state-dir <dir>]
-
-# 只读发现本地 Idea（无需配置、Git 历史或 IPAB 状态）
 silvermoon list-ideas [--repo <path>] [--json]
-
-# 推进并检查指定 Idea（支持目录 ID 或最新 setAlias）
 silvermoon check-idea <idea-id-or-alias> [--repo <path>] [--state-dir <dir>] [--json]
-
-# 校验候选变更快照（默认 --worktree；指定提交用 --snapshot <rev>）
-silvermoon check-changes [--worktree|--staged|--snapshot <rev>] [--allow-delete <id>...] [--repo <path>] [--state-dir <dir>] [--json]
-
-# 无状态按需查看 Result Bundle 目录、result.json 或阶段指引
+# <rev> 为 HEAD 或完整 commit ID；--commit 为 --snapshot HEAD 兼容别名；模式互斥
+silvermoon check-changes [--worktree|--staged|--snapshot <rev>|--commit] [--allow-delete <id>...] [--repo <path>] [--state-dir <dir>] [--json]
 silvermoon inspect <outputCid> [relativePath] [--state-dir <dir>] [--json]
 ```
 
-- **退出码**：`0` 表示通过，`1` 表示检查未通过或运行错误，`2` 表示 CLI
-  参数错误。
-- **发现 Idea**：优先运行 `silvermoon list-ideas --json`，读取
-  `{"ideas":[{"id":"…","alias":null,"abandoned":false}]}`
-  中的完整 `id` 后传给 `check-idea`。默认当前目录，`--repo`
-  指定项目根目录，不向父目录搜索；按 ID 升序，包含已放弃的 Idea。
-  缺少 `.silvermoon/i` 返回成功空数组；异常条目、无效日志与读取错误返回非零，
-  不输出部分结果。命令不写文件、不初始化 IPAB、不检查阶段内容或接受／同步状态；
-  不将列表结果误认为 Check 通过。发现操作不要求先完成 Onboarding。
-- **渐进式查看详情**：每次检查返回紧凑摘要、`Output CID` 与精确的
-  `Inspect details:` 命令。需要阅读完整机器结果时运行
-  `silvermoon inspect <outputCid> result.json`（或在检查时加
-  `--json`）；需要查看当前阶段指引或规则时，直接执行终端输出的
-  `silvermoon inspect <outputCid> <relativePath>`，省略 `relativePath`
-  可列出 Bundle 根目录。
+- **发现与钻取**：用 `silvermoon list-ideas --json` 只读获取完整
+  `id`（不代表 Check 通过，不要求先 Onboarding）。每次检查返回紧凑摘要、`Output CID`
+  与精确的 `silvermoon inspect` 命令；需机器结果用 `--json` 或
+  `inspect <cid> result.json`，需阶段指引按输出的 `inspect` 路径展开。
+- **退出码与诊断分流**：`0` 通过，`1` 检查未通过或运行错误，`2`
+  参数错误。`check-idea` 退出 `1`
+  仅表示“生命周期未完全通过”，须看首个失败 checkpoint、Problem code 与
+  `problems[].context.diagnostic`：
+  - **非法／异常状态**（参数、Schema／格式／历史前缀、I/O、引擎、并发或权威不可用错误）：须修复或报告，绝不当作正常等待。
+  - **正常未完成**（`submit-missing`、`submit-stale`、`synchronization-pending`
+    或 branch 未同步）：按任务范围准备材料、重新提交或完成同步，不反复探测。
+  - **接受边界**（`accept-missing` /
+    `accept-insufficient-authority`）：仅在前置检查通过且无异常时判断——`consensus`
+    下的 `accept-missing` 展示确切 revision 材料并等待用户；`delegated`
+    需完成真实评审／验证；`accept-insufficient-authority`
+    须按当前策略取得新的合法接受，不靠重试或擅改策略解除。
 
-## 端到端推进闭环
+## 标准推进流程（单阶段通用）
 
-**关键前提**：`check-idea` 校验的是**已提交的 `HEAD` 与 `primary`
-同步状态**（而非工作区未提交文件）。新建的 Idea 也需先提交并同步到
-`primary`，才能通过 `idea-folder` 检查；归档的 `.silvermoon/ideas`
-不会被读取。
+`check-idea` 只校验**已提交的 `HEAD` 与 `primary`
+同步状态**，按 7 阶段顺序推进：`requirements` → `research-scope` →
+`technical-spec` → `test-scope` → `test-spec` → `implementation` →
+`deployment`。归档的 `.silvermoon/ideas` 不会被读取；已 `abandon`
+的 Idea 须经授权追加 `resume` 后继续。
 
-`silvermoon-idea` 先校验标准化前提，再严格按 7 个阶段顺序推进：
-`requirements` → `research-scope` → `technical-spec` → `test-scope` →
-`test-spec` → `implementation` → `deployment`。
+每个阶段（含创建 Idea 时的 `requirements`）按以下顺序执行：
 
-单个阶段的标准推进循环如下：
+1. **编写材料**：在当前归属阶段目录更新主入口文档（前 5 阶段
+   `Spec.md`／`Supplemental.md`，后 2 阶段 `Ledger.md`）及支撑文档。
+2. **校验并本地提交材料**：运行 `silvermoon check-changes --worktree`
+   校验工作区，暂存任务改动并本地提交（若 `pre-commit`
+   hook 已校验同一暂存快照，无需手动重复 `--staged`）。此时无需单独推送或运行
+   `check-idea`。
+3. **读取真实 Git tree ID**：执行
+   `git rev-parse HEAD:.silvermoon/i/<id>/<stage>` 获取目录完整真实
+   `revision`；同法读取直接前置目录 tree 作为 `upstream`（`requirements` 为
+   `null`）。绝不用 commit ID、缩写或手编哈希冒充。
+4. **追加并提交 `submit`**：向 `.silvermoon/i/<id>/events.jsonl`
+   末尾追加 canonical JCS `submit`
+   事件，校验并本地提交。事件在阶段目录之外，不改变该目录 tree；若材料后续再改，须重取元组。
+   - 推荐**两次本地提交、一次集中同步批次**（先提交材料取 tree，再提交事件）；这是清晰取证路径而非协议强制分 commit。若某
+     `delegated` 阶段已完成真实评审或已取得明确用户接受，也可依次追加 `submit`
+     与 `accept` 一并校验提交；需要用户决策时必须停下，绝不提前写 `accept`。
+5. **集中同步至 `primary`**：将本批已授权本地提交按项目既有流程（如 PR / family
+   branch）集成并同步至 `primary`；所有 hooks 与检查照常执行。
+6. **观察与推进**：运行 `silvermoon check-idea <id> --json` 复查最新状态：
+   - 达到任务停止条件或遇 `consensus` 等待时停止并报告；
+   - 否则在获得有效接受后，向 `events.jsonl` 追加同元组 `accept`
+     事件，校验、提交、同步并再次运行 `silvermoon check-idea <id>`，直至退出码为
+     `0` 或遇外部决策阻塞。
 
-1. **编写材料**：在当前归属阶段目录更新主入口模板（前 5 阶段为
-   `Spec.md`／`Supplemental.md`，后 2 阶段为 `Ledger.md`）及支撑文档。
-2. **暂存前预检**：运行 `silvermoon check-changes --worktree`
-   校验工作区相对 `HEAD` 的变更。
-3. **提交与同步**：按上述任务授权暂存相关改动、运行
-   `silvermoon check-changes --staged`
-   校验暂存区，再提交并同步到 `primary`（快照合法不代表 Idea 生命周期已完成）。
-4. **运行 Idea 检查并获取真实 Git tree ID**：执行
-   `silvermoon check-idea <id> --json`（或
-   `inspect <outputCid> result.json`），完整阅读每一条 Problem
-   与阶段指引，从中读取当前阶段目录的完整真实 `revision` 与直接前置
-   `upstream`（也可在提交后运行
-   `git rev-parse HEAD:.silvermoon/i/<idea-id>/<stage>` 读取目录真实 tree
-   ID，绝不用 commit ID 冒充）。
-5. **记录 `submit`**：直接向 `.silvermoon/i/<id>/events.jsonl` 末尾追加
-   `submit` 事件，然后重复步骤 2–3 校验、提交并同步。
-6. **取得并记录 `accept`**：按阶段生效策略完成接受（`consensus`
-   需向用户展示内容并获明确同意；`delegated`
-   需由 Agent 完成真实评审或验证测试），向 `events.jsonl` 追加同元组
-   `accept` 事件，再校验、提交并同步。
-7. **复查并推进至完全通过**：重新运行 `silvermoon check-idea <id>`
-   获取最新报告，在授权范围内继续清零剩余阻塞（含同步至
-   `primary`），直到退出码为
-   `0` 或遇到真正的用户／外部决策阻塞。即使最后一个阶段 `deployment`
-   已完成 `accept` 与本地提交，也必须再次运行 `silvermoon check-idea <id>`
-   确认完全通过；不以“接下来可以提交／推送／检查”作为结束语代替实际执行。
+## 7 阶段交付物与默认接受
 
-始终只在首个归属阶段与步骤采取行动；任何内容、引擎、I/O、取消、并发或权威不可用错误都不能视作通过。若
-Idea 已被 `abandon`，需经授权追加 `resume` 事件后再继续。
+每个 Idea 位于 `.silvermoon/i/<id>/`，含 `events.jsonl`
+与 7 个平级目录；模板仅作主入口提示，标识符、字段名与目录路径保持原样。
 
-## 数据结构、各阶段交付物与事件日志
+| 阶段目录         | 名词标题   | 默认接受    | 交付物与验收要点                                                                                                                                                                                                   |
+| ---------------- | ---------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `requirements`   | 需求规格   | `consensus` | `Spec.md`：背景、目标、范围与非目标、验收标准；对齐“做什么、不做什么、怎样算完成”。                                                                                                                                |
+| `research-scope` | 调研范围   | `consensus` | `Spec.md`：**只列待调研关键问题表格**（含「用户关注」勾选列与问题，不写技术风险或结论）；请用户确认并补充关注问题。                                                                                                |
+| `technical-spec` | 技术规格   | `consensus` | 拆为两篇：核心设计 `Spec.md`（用户关注问题）与补充设计 `Supplemental.md`（Agent 补充调研的其他必要问题）。                                                                                                         |
+| `test-scope`     | 测试范围   | `consensus` | `Spec.md`：以「实现测试（自动化）」与「部署测试（端到端／手工）」为顶层标题，下用 BDD 树形分组，叶子**只列用例名和简短描述**。                                                                                     |
+| `test-spec`      | 测试规格   | `delegated` | `Spec.md` 为索引，**每个用例单独建文件**（如 `cases/<case-id>.md`）写明前置条件、步骤与预期结果；默认由 Agent 真实评审后接受。                                                                                     |
+| `implementation` | 实现交付物 | `delegated` | `Ledger.md`（台账）：实现改动、增删改测试用例清单及对应 commit、真实通过的本地测试或 CI 事实（不把说明塞进事件体）；验证含该 commit 的测试／CI 通过后方可 `delegate` 接受。                                        |
+| `deployment`     | 部署交付物 | `consensus` | `Ledger.md`（台账）：部署版本、环境、自测结果与可核查证据。默认由用户亲手验证后 `user` 接受；经显式授权改为 `delegated` 后，Agent 可在真实验证实际部署并留证后以 `delegate` 接受（不自动授予生产／发布运维权限）。 |
 
-每个 Idea 位于 `.silvermoon/i/<id>/`，包含 `events.jsonl` 与 7
-个平级目录。`silvermoon create-idea`
-会在每个目录下生成带推荐标题骨架与写作说明的主入口模板（前 5 个规格阶段为
-`Spec.md`，其中 `technical-spec` 配套 `Supplemental.md`；后 2
-个交付记录阶段为
-`Ledger.md`；仅作为主入口提示，非机器强制模板，可按需调整或增设支撑文档）。标识符、事件字段名、目录路径与机器契约保持原样，不翻译。
+## 事件日志与接受策略速查
 
-| 阶段目录         | 名词标题   | 默认接受    | 交付物要写什么／共识重点                                                                                                                                                                                                                                                                 |
-| ---------------- | ---------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requirements`   | 需求规格   | `consensus` | 问题背景、目标与预期结果、范围与非目标、验收标准；与用户对齐“做什么、不做什么、怎样算完成”。                                                                                                                                                                                             |
-| `research-scope` | 调研范围   | `consensus` | **只列待调研的关键问题表格**（含「用户关注」勾选列与调研问题，不写技术风险、不确定点或结论）；请用户确认哪些是用户关注的，并补充其他关注的问题。                                                                                                                                         |
-| `technical-spec` | 技术规格   | `consensus` | 针对 `research-scope` 记录的问题给出调研结果，**拆成两篇文档**：核心设计 `Spec.md`（用户关注的问题）与补充设计 `Supplemental.md`（Agent 认为有必要调研但不在用户关注范围内的其他问题）。                                                                                                 |
-| `test-scope`     | 测试范围   | `consensus` | 以「实现测试（自动化）」与「部署测试（端到端／手工）」为顶层主标题，其下用类似 BDD（`describe` / `test`）的树形结构逐层分组，叶子节点列出测试用例（**只列用例名称和简短描述，不列具体内容**；细节留到 `test-spec`），对齐“测什么”。                                                      |
-| `test-spec`      | 测试规格   | `delegated` | `Spec.md` 作为测试用例索引，**每个测试用例单独一个文件**（如 `cases/<case-id>.md`），在各自文件内写明前置条件、操作步骤与预期结果；默认由 Agent 真实评审后接受。                                                                                                                         |
-| `implementation` | 实现交付物 | `delegated` | 记录在 `Ledger.md`（台账而非 Spec）：做了哪些实现改动、增删改的测试用例清单及对应 commit、验了哪些本地测试或 CI 真实通过事实。                                                                                                                                                           |
-| `deployment`     | 部署交付物 | `consensus` | 记录在 `Ledger.md`（台账而非 Spec）：部署了哪些版本与环境、Agent 自测验了哪些实际部署结果及验收证据。默认 `consensus`（由用户亲手操作验证并明确接受），支持按项目或单 Idea 覆盖为 `delegated`（经用户显式授权后，Agent 真实验证部署结果并保留证据后可以 `authority: "delegate"` 接受）。 |
+CLI 不提供写事件子命令，须以只追加（append-only）方式直接编辑 `events.jsonl`：
 
-CLI **不提供**写入事件的子命令，Agent 须直接以只追加（append-only）方式编辑
-`events.jsonl`：
+- 首行唯一 `created` 由 `create-idea` 生成，严禁改写、删除、重排或截断历史字节。
+- 后续事件须为 **canonical JCS UTF-8
+  JSON**（严格 UTF-16 键序、无多余空格、单行、单个 LF `\n`
+  结尾、无 BOM、`additionalProperties: false`），`at` 为严格毫秒级 UTC
+  ISO-8601（`YYYY-MM-DDTHH:mm:ss.sssZ`）。写入后用 `check-changes` 校验。
 
-- 首行且唯一一条事件为 `created`（由 `silvermoon create-idea`
-  生成，勿手写覆盖），声明不可变的 `idea`、`at`、`eventSchemaCid` 以及可选的
-  `language`。
-- 后续事件必须以完整 **canonical JCS UTF-8 JSON**（**严格 UTF-16
-  字典序、冒号/逗号后无多余空格、单行、单个 LF `\n` 结尾、无
-  BOM**）直接追加在原文件末尾，完整保留原有 UTF-8 字节前缀。
-- `at` 必须为严格毫秒级 UTC ISO-8601 字符串（`YYYY-MM-DDTHH:mm:ss.sssZ`，与
-  `new Date().toISOString()` 一致；不可省略毫秒或使用非 `Z` 时区偏移）。
-- 严禁改写、删除、重排或截断历史事件；所有事件均
-  `additionalProperties: false`（不包含 `id` 或 `version` 字段）。当前 v2
-  Schema 允许 9 种类型：`created`、`submit`、`accept`、`setAlias`、
-  `setLanguage`、`abandon`、`resume`、`setCheckpointAcceptance`、
-  `upgradeEventSchema`（冻结的旧版 v1 Schema 仅允许前 7 种，不含后 2 种）。
-- **旧 v1 Idea 显式升级协议（D1）**：若既有 Idea 首行 `created.eventSchemaCid`
-  为旧版 v1
-  CID（`bafkreifsmqusgnamugmhqv3punjof5qmgdtz6bz26pp6ahzl25sijeukd4`），
-  在保持只读或仅追加 v1 事件时无需升级；如需为其启用 `setCheckpointAcceptance`，
-  必须在**非废弃态**经用户明确授权后，先向 `events.jsonl` 末尾显式追加一条单向
-  `v1 -> v2` 的 `upgradeEventSchema` 事件，再追加策略事件。绝不改写首行
-  `created.eventSchemaCid`
-  或任何既有历史字节，也不允许降级、重复升级或跳过升级。
-  若旧版 `silvermoon` CLI 因尚未内置 v2 Schema 而对新 Idea 或升级后的 Idea 报
-  `schema-trust`／未知 `eventSchemaCid` 失败，应提示用户升级 `silvermoon` CLI
-  至支持 v2 Schema 的版本，绝不尝试改写或降级事件日志。
-- 追加前须核对当前前缀与 `primary` 状态，遇并发冲突按正常 Git
-  流程整合；单日志受 1 MiB / 4096 行上限约束；写入后须运行
-  `silvermoon check-changes --worktree` / `--staged` 验证格式与前缀合法性。
-
-8 种可追加事件的 canonical JCS 单行示例（严格键序、可直接按同格式构造）：
+常用 `submit` / `accept` 单行示例：
 
 ```jsonl
 {"at":"2026-12-03T10:30:00.000Z","object":"requirements","revision":"<40-or-64-hex-tree-id>","type":"submit","upstream":null}
 {"at":"2026-12-03T10:35:00.000Z","authority":"user","object":"requirements","revision":"<40-or-64-hex-tree-id>","type":"accept","upstream":null}
 {"at":"2026-12-03T10:40:00.000Z","object":"research-scope","revision":"<40-or-64-hex-tree-id>","type":"submit","upstream":"<requirements-tree-id>"}
-{"alias":"my-idea","at":"2026-12-03T10:41:00.000Z","type":"setAlias"}
-{"at":"2026-12-03T10:42:00.000Z","language":"zh-CN","type":"setLanguage"}
-{"at":"2026-12-03T10:43:00.000Z","reason":"Superseded by new plan","type":"abandon"}
-{"at":"2026-12-03T10:44:00.000Z","type":"resume"}
-{"at":"2026-12-03T10:45:00.000Z","eventSchemaCid":"bafkreigevpzjuqsea7flnod4thcpkazyq26uzjurq6dxpj6jsotxpgw46e","fromEventSchemaCid":"bafkreifsmqusgnamugmhqv3punjof5qmgdtz6bz26pp6ahzl25sijeukd4","type":"upgradeEventSchema"}
-{"at":"2026-12-03T10:46:00.000Z","mode":"delegated","object":"technical-spec","type":"setCheckpointAcceptance"}
-{"at":"2026-12-03T10:47:00.000Z","mode":null,"object":"technical-spec","type":"setCheckpointAcceptance"}
 ```
 
-- `setAlias.alias` 须匹配 `^[a-z][a-z0-9-]{0,63}$`，或填 `null` 清除别名。
-- `setLanguage.language` 须为非空 BCP-47 标签，或填 `null` 清除覆盖。
-- `abandon.reason` 须为非空字符串。
-- `setCheckpointAcceptance` 必填 `at`、`mode`（`"consensus"`、`"delegated"`
-  或 `null` 清除覆盖）、`object`（7 个合法阶段 ID 之一）、`type`。
-- `upgradeEventSchema` 必填 `at`、`eventSchemaCid`（目标受信任 CID）、
-  `fromEventSchemaCid`（当前活跃 Schema CID）、`type`；仅允许合法单向升级
-  （`v1 -> v2`），废弃态下禁止追加。
-
-## 真实 Git Tree 元组与接受策略
-
-- `submit` 字段为 `at`、`object`、`revision`、`type: "submit"`、`upstream`。
-- `accept` 必须携带与目标 `submit` 相同的 `object`、`revision`、`upstream`
-  元组，并附带 `authority`（`user` 或 `delegate`）。
-- `revision` 必须是当前归属目录的完整真实 Git tree ID；`upstream`
-  必须是直接前置目录的完整真实 Git tree ID（`requirements` 阶段为 `null`）。从
-  Check 报告中读取完整 ID，绝不编造复合哈希、递归依赖树、用 commit 冒充
-  tree、缩写 ID 或虚拟 Git 引用。
-- 相同元组重复提交是幂等的，不会重置匹配的接受记录；目录内容变化、直接前置变化或上游失效时，旧接受自然失效，不会在新上下文中被复用（放宽策略不能恢复已失效的元组）。
-- **三级优先级与项目配置快照基线**：每个阶段的生效接受模式按
-  **Idea 级覆盖（`setCheckpointAcceptance`） > 项目配置基线（`.silvermoon/config.yaml`
-  的 `checkpointAcceptance`） > 内置默认**
-  求值。项目配置 `checkpointAcceptance` 仅接受 7 个阶段 ID，取值为
-  `consensus` 或 `delegated`（**项目配置不支持 `null`**）；默认 `test-spec`
-  与 `implementation` 为 `delegated`，其余 5 个阶段（含 `deployment`）为
-  `consensus`。单 Idea 中 `mode: null` 清除该阶段覆盖并回退继承项目配置或默认。
-- **D2 逐事件时序归约（不追溯）**：`consensus` 仅认可 `authority: "user"`；
-  `delegated` 认可 `user` 或 `delegate`。状态机严格按 `events.jsonl` 追加行序
-  逐事件求值，每条 `accept` 在其发生位置按当时生效策略固化授权资格且**不追溯**：
-  - **先放宽后收紧（场景 A）**：旧的合法 `delegate` 接受仍保持有效，收紧仅约束
-    后续新提交／新接受；
-  - **先拒绝后放宽（场景 B）**：在 `consensus` 下权限不足的旧 `delegate` 接受
-    **不会**因后续放宽而自动复活，必须在真实评审后追加一条新的 `accept`；
-  - **项目配置快照基线交互**：若某条历史 `accept` 发生时不存在 Idea 级覆盖而依赖
-    项目配置基线，则随当前检查快照中的 `.silvermoon/config.yaml` 重新求值；若该
-    `accept` 发生位置存在显式 Idea 覆盖，则不受后续项目配置变化影响。
-- **策略调整授权纪律**：
-  - **逐项显式授权**：追加任何 `setCheckpointAcceptance`（放宽、收紧或 `null`
-    清除覆盖）或 `upgradeEventSchema`
-    之前，必须取得用户对**目标 Idea、目标阶段、
-    目标值**的明确授权。
-  - **清除覆盖前置预览**：提议 `mode: null` 之前，Agent 必须先向用户展示清除后按
-    当前所检查快照继承的实际生效结果（例如“清除后将继承项目配置／内置默认成为
-    `delegated`”），绝不能把 `null` 描述为必然收紧。
-  - **严格防越权**：绝不从一般工作授权、沉默、已有委托接受或卡在等待审批的状态推断
-    策略调整授权；严禁为解除阻塞自行将阶段改为 `delegated`、改写历史 `authority`
-    或伪造用户信号。
-
-## 真实测试与部署的责任边界
-
-**Check 只验证事件状态、当前目录 revision 与直接 upstream、接受策略、历史与协议规范、标准化及同步状态。Check 不判断测试、CI、报告真实性、用例完整性、受测代码、自然语言授权真实性或声明的提交／路径绑定；新事件不构成身份认证或密码学用户证明。**
-绝不能将机器检查通过等同于语义批准。
-
-- **需求、调研、技术与测试范围（`requirements`、`research-scope`、`technical-spec`、`test-scope`）**：整理材料、提交准确元组、向用户展示当前内容；在
-  `consensus` 策略下获得用户明确接受，若经用户显式授权覆盖为 `delegated`
-  则须完成真实评审后记录 `delegate` 接受。
-- **测试规格（`test-spec`）**：默认 `delegated`
-  允许 Agent 在真实评审后完成接受，但仍须依次记录 `submit` 与
-  `accept`；若项目配置或 Idea 覆盖为 `consensus`，仍须由用户接受。
-- **实现交付物（`implementation`）**：在本目录的支撑文档中明确记录新增、删除或修改了哪些测试用例以及提交到了哪个 commit（不要把这些说明塞进事件体）。在记录
-  `delegated`
-  接受之前，Agent 必须实际验证包含该 commit 的本地测试或 CI 通过；未运行或失败的测试绝不授权 Agent 声称通过。
-- **部署交付物（`deployment`，D3 委托边界）**：在既有运维授权下先由 Agent 自测实际部署结果并准备部署支撑材料（`Ledger.md`）。`deployment`
-  默认采用
-  `consensus`，提交准确元组后须请用户亲手操作验证真实部署结果并明确接受，再记录
-  `accept`（`authority: "user"`）；仅在用户显式授权将该 Idea 的 `deployment`
-  调整为 `delegated` 后，Agent 方可在真实验证实际部署结果并保留可核查证据后记录
-  `accept`（`authority: "delegate"`），不存在独立的 user-acceptance 阶段。绝不将沉默、一般反馈、演示、未验证部署或 Git 提交推断为接受。
-- **独立运维授权边界保持不变**：即使 `deployment` 被授权设为
-  `delegated`，也仅授权 Agent 在真实验证部署结果并保留证据后记录
-  `accept`（`authority: "delegate"`），**不自动授予**生产环境变更、版本发布、付费操作、 破坏性操作、Git 强制操作或工具安装权限；这些操作仍须各自取得独立明确授权。
-  任务范围内的常规提交／推送适用上述任务授权，不由 `delegated` 策略授予或撤销。
-- **同步与授权边界**：按任务授权主动提交并正常同步材料与事件，重新观察同一 Idea；
-  不重复索取常规 Git 操作许可，不静默执行 reset、clean、force-push 或提交无关改动。
-  需要人类或外部决策时应停止等待，不要轮询未变化的 Check 结果。
+- **接受策略优先级**：Idea 级覆盖（`setCheckpointAcceptance`）> 项目配置基线（`.silvermoon/config.yaml`
+  的 `checkpointAcceptance`，不支持 `null`）> 内置默认。`consensus` 仅认可
+  `authority: "user"`，`delegated` 认可 `user` 或
+  `delegate`，按日志行序逐事件判定且**不追溯**。
+- **扩展参考**：其余事件（`setAlias`、`setLanguage`、`abandon`、`resume`、`setCheckpointAcceptance`、`upgradeEventSchema`）的完整 JCS 示例、字段约束、旧版 v1
+  Idea 显式升级协议（D1）与逐事件策略归约细节（D2），按需阅读
+  [references/events-and-policy.md](./references/events-and-policy.md)。

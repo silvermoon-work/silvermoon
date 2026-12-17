@@ -924,9 +924,15 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     expect(parseArgs(["--help"]).flags.get("--help")).toBe(true);
     expect(parseArgs(["-h"]).flags.get("--help")).toBe(true);
     expect(parseArgs(["-v"]).flags.get("--version")).toBe(true);
-    expect(parseArgs(["check-changes", "--commit", "--worktree"]).command).toBe(
-      "check-changes",
-    );
+    for (const modes of [
+      ["--commit", "--worktree"],
+      ["--snapshot", "HEAD", "--staged"],
+      ["--worktree", "--staged"],
+    ]) {
+      expect(() => parseArgs(["check-changes", ...modes])).toThrow(
+        /only one.*snapshot mode/,
+      );
+    }
     expect(() => parseArgs(["check-project", "--repo"])).toThrow(/requires/);
     expect(() => parseArgs(["check-project", "--unknown"])).toThrow(/Unknown/);
     expect(normalizeInspectPath(undefined)).toBe("");
@@ -936,6 +942,76 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     );
     expect(() => normalizeInspectPath("../secret")).toThrow();
   });
+
+  it.each([
+    { flags: [], snapshot: "worktree" },
+    { flags: ["--worktree"], snapshot: "worktree" },
+    { flags: ["--staged"], snapshot: "staged" },
+    { flags: ["--snapshot", "HEAD"], snapshot: "HEAD" },
+    { flags: ["--snapshot", "a".repeat(40)], snapshot: "a".repeat(40) },
+    { flags: ["--commit"], snapshot: "HEAD" },
+  ])(
+    "routes check-changes $flags to snapshot $snapshot",
+    async ({ flags, snapshot }) => {
+      const stateDir = await makeTempDir();
+      const { runner } = createFakeIpabRunner(new Map());
+      const inputs: unknown[] = [];
+      const code = await runCli(
+        ["check-changes", ...flags, "--state-dir", stateDir],
+        {
+          manifest: fakeManifest(),
+          carPathOf: (asset) => asset.file,
+          io: { out: () => {}, err: () => {} },
+          runner: {
+            async run(args, options) {
+              if (args[1] === "exec") {
+                const inputFile = args[args.indexOf("--input") + 1]!;
+                inputs.push(JSON.parse(await readFile(inputFile, "utf8")));
+              }
+              return runner.run(args, options);
+            },
+          },
+          inspectReader: (cid, path) =>
+            path === "result.json"
+              ? Promise.resolve({
+                  kind: "file",
+                  cid,
+                  path,
+                  bytes: new TextEncoder().encode(
+                    JSON.stringify({
+                      check: "check",
+                      checkpoint: "commit-history",
+                      pass: true,
+                    }),
+                  ),
+                })
+              : Promise.reject(new Error("No linked spec")),
+        },
+      );
+      expect(code).toBe(0);
+      expect(inputs).toEqual([{ repoRoot: process.cwd(), snapshot }]);
+    },
+  );
+
+  it.each(["--help", "-h"])(
+    "documents snapshot selection via %s",
+    async (flag) => {
+      let out = "";
+      expect(
+        await runCli(["check-changes", flag], {
+          io: {
+            out: (text) => {
+              out += text;
+            },
+            err: () => {},
+          },
+        }),
+      ).toBe(0);
+      expect(out).toContain("--snapshot <rev>");
+      expect(out).toContain("first parent");
+      expect(out).toContain("Compatibility alias for --snapshot HEAD");
+    },
+  );
 
   it("loads built-in manifest, resolves paths, and handles bridge error paths", async () => {
     const dir = await makeTempDir();

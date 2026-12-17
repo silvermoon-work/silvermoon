@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -397,6 +397,80 @@ describe(
       expect(
         (rootSnap.output as CommitSnapshotOutput).previous,
       ).toBeUndefined();
+    });
+
+    it("selects HEAD or an exact historical commit independently of the index and worktree", async () => {
+      const fixture = await createCommitFixture();
+      const eventsPath = join(
+        fixture.repoRoot,
+        ".silvermoon",
+        "i",
+        fixture.ideaId,
+        "events.jsonl",
+      );
+      const original = await readFile(eventsPath, "utf8");
+      const committed =
+        original +
+        jcs({
+          at: "2026-05-01T10:00:02.000Z",
+          type: "setAlias",
+          alias: "committed",
+        }) +
+        "\n";
+      await writeFile(eventsPath, committed);
+      await runGit(fixture.repoRoot, ["add", "."]);
+      await runGit(fixture.repoRoot, ["commit", "-m", "set committed alias"]);
+      await writeFile(
+        eventsPath,
+        committed +
+          jcs({
+            at: "2026-05-01T10:00:03.000Z",
+            type: "setAlias",
+            alias: "staged",
+          }) +
+          "\n",
+      );
+      await runGit(fixture.repoRoot, ["add", "."]);
+      await writeFile(eventsPath, "not-json\n");
+
+      for (const [snapshot, alias, previousAlias] of [
+        ["HEAD", "committed", undefined],
+        [fixture.initialCommit, undefined, undefined],
+        ["staged", "staged", "committed"],
+      ] as const) {
+        const input = { repoRoot: fixture.repoRoot, snapshot };
+        const result = await checkCommitSnapshot(
+          input,
+          makeContext("commit-snapshot"),
+        );
+        expect(result.pass).toBe(true);
+        if (!result.pass) throw new Error("expected valid Git snapshot");
+        const output = result.output as CommitSnapshotOutput;
+        expect(
+          output.project.ideas
+            .get(fixture.ideaId)
+            ?.events.filter((event) => event.type === "setAlias")
+            .at(-1)?.alias,
+        ).toBe(alias);
+        expect(
+          output.previous?.ideas
+            .get(fixture.ideaId)
+            ?.events.filter((event) => event.type === "setAlias")
+            .at(-1)?.alias,
+        ).toBe(previousAlias);
+        expect(
+          await checkCommitHistory(
+            input,
+            makeContext("commit-history", { "commit-snapshot": output }),
+          ),
+        ).toEqual({ pass: true, output: undefined });
+      }
+
+      const worktree = await checkCommitSnapshot(
+        { repoRoot: fixture.repoRoot, snapshot: "worktree" },
+        makeContext("commit-snapshot"),
+      );
+      expect(worktree.pass).toBe(false);
     });
 
     it("enforces allowDelete rules for whole-Idea deletion and rejects invalid snapshots", async () => {

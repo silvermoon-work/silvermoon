@@ -87,6 +87,7 @@ silvermoon check-idea <idea-id>
 # Validate staged, worktree, or committed changes
 silvermoon check-changes --staged
 silvermoon check-changes --worktree
+silvermoon check-changes --snapshot HEAD
 
 # Progressively inspect Result Bundle details or stage instructions by relative path
 silvermoon inspect <output-cid>
@@ -106,6 +107,22 @@ through the project's existing family branch and configured `primary` workflow,
 without repeated permission prompts. Explicit read-only, no-commit, or no-push
 limits take precedence. The `create-idea` CLI itself still only generates files;
 the Agent follows through with validation, commits, and synchronization.
+
+By default, an Agent request to **create an Idea** includes writing requirements
+and appending `submit`, then batching the local commits into one
+project-approved synchronization cycle (obtain the real tree via
+`git rev-parse HEAD:.silvermoon/i/<id>/requirements` before appending `submit`);
+explicit **draft-only** requests stop without `submit`. Neither implies
+acceptance or further stages. `check-idea` exits `1` for unfinished stages as
+well as errors—inspect `--json` diagnostics (`submit-missing` for drafts;
+`accept-missing` under `consensus` to wait for user review). Only a
+full-lifecycle task requires the latest `check-idea` exit `0`.
+
+`check-changes --snapshot <rev>` validates `HEAD` or a full commit ID against
+its first parent (`--commit` is a compatibility alias for `--snapshot HEAD`;
+defaults to `--worktree`, and `--staged` reads only the Git index; modes are
+mutually exclusive). Candidate checks do not require stage acceptance or primary
+synchronization.
 
 The main Agent owns loop monitoring, delegation, review, and user communication.
 Sub-agents handle bounded research, documentation, implementation, testing, and

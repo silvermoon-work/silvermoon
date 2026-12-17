@@ -49,11 +49,36 @@ const HELP_TEXT = `silvermoon — Self-contained Silvermoon CLI backed by IPAB l
 Usage:
   silvermoon check-project [--repo <path>] [--state-dir <dir>] [--json]
   silvermoon check-idea <idea> [--repo <path>] [--state-dir <dir>] [--json]
-  silvermoon check-changes [--staged|--worktree|--commit] [--allow-delete] [--repo <path>] [--state-dir <dir>] [--json]
+  silvermoon check-changes [--worktree|--staged|--snapshot <rev>|--commit] [--allow-delete <id>...] [--repo <path>] [--state-dir <dir>] [--json]
   silvermoon create-idea [<id>] [--repo <path>] [--language <tag>] [--at <iso>] [--state-dir <dir>]
   silvermoon list-ideas [--repo <path>] [--json]
   silvermoon inspect <cid> [relativePath] [--state-dir <dir>]
   silvermoon --help | --version
+
+check-changes defaults to --worktree; --snapshot accepts HEAD or a full commit ID.
+--commit is a compatibility alias for --snapshot HEAD.
+Checks exit 0 only when passing; exit 1 also includes unfinished stages and
+waiting for acceptance, not just errors. Use --json to inspect diagnostics.
+`;
+
+const CHECK_CHANGES_HELP = `Validate a candidate snapshot without requiring stage acceptance or primary synchronization.
+
+Usage:
+  silvermoon check-changes [--worktree|--staged|--snapshot <rev>|--commit] [--allow-delete <id>...] [--repo <path>] [--state-dir <dir>] [--json]
+
+Snapshot modes (choose one):
+  --worktree        Working files relative to HEAD (default)
+  --staged          Git index relative to HEAD
+  --snapshot <rev>  HEAD or a full 40/64-hex commit ID, relative to its first parent
+  --commit          Compatibility alias for --snapshot HEAD
+
+Examples:
+  silvermoon check-changes --staged
+  silvermoon check-changes --snapshot HEAD --json
+
+--allow-delete <id>... permits only whole-Idea deletion for the listed IDs.
+Existing identity and append-only history checks still apply.
+Exit codes: 0 pass, 1 check failure or runtime error, 2 invalid arguments.
 `;
 
 const LIST_IDEAS_HELP = `List local Ideas without modifying files or checking stage acceptance.
@@ -116,6 +141,14 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     } else {
       positional.push(arg);
     }
+  }
+  if (
+    positional[0] === "check-changes" &&
+    ["--worktree", "--staged", "--snapshot", "--commit"].filter((flag) =>
+      flags.has(flag),
+    ).length > 1
+  ) {
+    throw new UsageError("Choose only one check-changes snapshot mode.");
   }
   const command = positional[0] ?? "";
   return { command, positional: positional.slice(1), flags };
@@ -256,7 +289,13 @@ export async function runCli(
     return 0;
   }
   if (parsed.flags.get("--help") || !parsed.command) {
-    io.out(parsed.command === "list-ideas" ? LIST_IDEAS_HELP : HELP_TEXT);
+    io.out(
+      parsed.command === "list-ideas"
+        ? LIST_IDEAS_HELP
+        : parsed.command === "check-changes"
+          ? CHECK_CHANGES_HELP
+          : HELP_TEXT,
+    );
     return 0;
   }
 
@@ -383,7 +422,7 @@ export async function runCli(
           : parsed.flags.get("--staged")
             ? "staged"
             : parsed.flags.get("--commit")
-              ? "commit"
+              ? "HEAD"
               : "worktree";
       const allowDelete = Boolean(parsed.flags.get("--allow-delete"));
       return await runCheckCommand({
