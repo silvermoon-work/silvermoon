@@ -39,7 +39,7 @@ async function startViewer(
   const command = async (args: string[]) => {
     const result = await promisify(execFile)(
       process.execPath,
-      [cli, "--state-dir", join(work, "state"), "--json", ...args],
+      [cli, "--state-dir", join(work, "state"), ...args],
       { env },
     );
     return JSON.parse(result.stdout) as {
@@ -51,7 +51,8 @@ async function startViewer(
   };
   const session = await command([
     "exec",
-    "--no-open",
+    "--json",
+    "--no-browser",
     "--log",
     app,
     source,
@@ -74,7 +75,12 @@ async function startViewer(
     async closed(this: void) {
       await vi.waitFor(
         async () => {
-          const detail = await command(["session", "show", session.sessionId]);
+          const detail = await command([
+            "session",
+            "show",
+            session.sessionId,
+            "--json",
+          ]);
           expect(detail.session.status).toBe("finished");
           expect(detail.run.appExitCode).toBe(0);
         },
@@ -152,11 +158,11 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
         env.TASK_CONTENT_CONFIG,
         JSON.stringify({ backend: "local", dataDir: join(work, "blocks") }),
       );
-      const args = ["--state-dir", join(work, "state"), "--json"];
+      const args = ["--state-dir", join(work, "state")];
       async function command(values: string[]): Promise<{ cid: string }> {
         const result = await promisify(execFile)(
           process.execPath,
-          [cli, ...args, ...values],
+          [cli, ...args, ...values, "--json"],
           { env },
         );
         const value: unknown = JSON.parse(result.stdout);
@@ -228,12 +234,13 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
               [
                 cli,
                 ...args,
-                "--swarm",
-                "local",
                 "fs",
                 "set",
                 "tests/check",
                 content.cid,
+                "--swarm",
+                "local",
+                "--json",
               ],
               { env },
             );
@@ -319,11 +326,11 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
       env.TASK_CONTENT_CONFIG,
       JSON.stringify({ backend: "local", dataDir: join(work, "blocks") }),
     );
-    const baseArgs = ["--state-dir", join(work, "state"), "--json"];
+    const baseArgs = ["--state-dir", join(work, "state")];
     const runJson = async (values: string[]): Promise<{ cid: string }> => {
       const result = await promisify(execFile)(
         process.execPath,
-        [cli, ...baseArgs, ...values],
+        [cli, ...baseArgs, ...values, "--json"],
         { env },
       );
       return JSON.parse(result.stdout) as { cid: string };
@@ -403,10 +410,10 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
           cli,
           "--state-dir",
           join(work, "state"),
-          "--json",
           "exec",
+          "--json",
           "--wait",
-          "--no-open",
+          "--no-browser",
           appIdentity.cid,
           "run",
           content.cid,
@@ -452,10 +459,10 @@ describe("built Check viewer App", { tags: ["release-e2e"] }, () => {
           cli,
           "--state-dir",
           join(work, "state"),
-          "--json",
           "exec",
+          "--json",
           "--wait",
-          "--no-open",
+          "--no-browser",
           appIdentity.cid,
           "run",
           content.cid,

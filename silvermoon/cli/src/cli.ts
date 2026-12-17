@@ -220,10 +220,10 @@ async function runCheckCommand(options: {
     });
     execRes = await options.runner.run(
       [
-        "--json",
         "exec",
+        "--json",
         "--wait",
-        "--no-open",
+        "--no-browser",
         options.manifest.checkRunner.cid,
         "run",
         options.manifest[options.checkKey].cid,
@@ -461,13 +461,14 @@ export async function runCli(
       const languageFlag = parsed.flags.get("--language");
       const targetDir = join(repoRoot, ".silvermoon", "i", ideaId);
       const renderArgs = [
-        "--swarm",
-        "local",
         "template",
         "render",
         manifest.ideaTemplate.cid,
         ideaId,
+        "-o",
         targetDir,
+        "--swarm",
+        "local",
         "--param",
         `at=${at}`,
         ...(typeof languageFlag === "string"

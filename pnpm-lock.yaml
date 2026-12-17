@@ -10,20 +10,20 @@ catalogs:
       specifier: 10.0.1
       version: 10.0.1
     '@ipab/bundle':
-      specifier: 0.1.0-rc.13
-      version: 0.1.0-rc.13
+      specifier: 0.1.0
+      version: 0.1.0
     '@ipab/bundle-builder':
-      specifier: 0.1.0-rc.13
-      version: 0.1.0-rc.13
+      specifier: 0.1.0
+      version: 0.1.0
     '@ipab/bundle-viewer-sdk':
       specifier: 0.1.0-rc.0
       version: 0.1.0-rc.0
     '@ipab/cli':
-      specifier: 0.1.0-rc.23
-      version: 0.1.0-rc.23
+      specifier: 0.1.0
+      version: 0.1.0
     '@ipab/ipfs-store':
-      specifier: 0.1.0-rc.9
-      version: 0.1.0-rc.9
+      specifier: 0.1.0
+      version: 0.1.0
     '@ipld/car':
       specifier: 5.4.6
       version: 5.4.6
@@ -170,10 +170,10 @@ importers:
     devDependencies:
       '@ipab/bundle':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -210,13 +210,13 @@ importers:
     devDependencies:
       '@ipab/bundle':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/bundle-builder':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -246,7 +246,7 @@ importers:
     dependencies:
       '@ipab/bundle':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -271,10 +271,10 @@ importers:
     dependencies:
       '@ipab/bundle':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/bundle-builder':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/check-core':
         specifier: workspace:*
         version: link:../check-core
@@ -290,10 +290,10 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/ipfs-store':
         specifier: 'catalog:'
-        version: 0.1.0-rc.9(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipld/car':
         specifier: 'catalog:'
         version: 5.4.6
@@ -357,7 +357,7 @@ importers:
         version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -390,7 +390,7 @@ importers:
         version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -423,7 +423,7 @@ importers:
         version: link:../../packages/check-core
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@silvermoon-work/silvermoon-core':
         specifier: workspace:*
         version: link:../core
@@ -453,13 +453,13 @@ importers:
     dependencies:
       '@ipab/bundle':
         specifier: 'catalog:'
-        version: 0.1.0-rc.13(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0-rc.23(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       '@ipab/ipfs-store':
         specifier: 'catalog:'
-        version: 0.1.0-rc.9(supports-color@10.2.2)
+        version: 0.1.0(supports-color@10.2.2)
       multiformats:
         specifier: 'catalog:'
         version: 14.0.5
@@ -847,12 +847,12 @@ packages:
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
 
-  '@ipab/app-sdk@0.1.0-rc.0':
-    resolution: {integrity: sha512-+LjVtOwMBgo16KU6RugbibJpGLob4J83YFNximyAD247yu7SmLJpMoamIZJDPWuvwKLeon+KNdTobuq2g+Z03Q==}
+  '@ipab/app-protocol@0.1.0':
+    resolution: {integrity: sha512-Rd2845fVIEGiRDkffzoC2Dwf7d5Doa7fSMmQ8nnhBs1viJmvZUETBDRs4Sb9Gda46Zpn5zQD6FZJyG/fOSmxdQ==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/bundle-builder@0.1.0-rc.13':
-    resolution: {integrity: sha512-bLZaeKkskihFIb5A16JH4V+KgcN/CicOKv1ldfDRghrJgFkuwiisTjJ8BEyEw75+dbcma1NpakKDDAGmmjpnOw==}
+  '@ipab/bundle-builder@0.1.0':
+    resolution: {integrity: sha512-09aAjtDOnvUAFZv/v1lnDi3+QvYN5D/DhxC2t4GWgRNh/dDJPJdnbcA669pPnJx/b5ekBfSmjAYsFE5VtgVj3Q==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/bundle-viewer-sdk@0.1.0-rc.0':
@@ -862,37 +862,33 @@ packages:
       react: ^19.3.1
       react-dom: ^19.3.1
 
+  '@ipab/bundle@0.1.0':
+    resolution: {integrity: sha512-4cbkrW/1CsA7ycvcXrsw3EB9w4GJJysSmZBOg0KaeMet+RhvTtqPrYrqQLbOPjnMCnr22KMb7tjobfAzVmhacA==}
+    engines: {node: '>=22.20.0'}
+
   '@ipab/bundle@0.1.0-rc.11':
     resolution: {integrity: sha512-ocJ5Di4AklcK0t/k3neEVEj62fM1z+3i9X68k3q6VnJ+OKgnV6w10LtJaLACy9uHl1nwpAV3ZFJ5bq0gFuGNoA==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/bundle@0.1.0-rc.13':
-    resolution: {integrity: sha512-+DH8iRJVXK+w0fzQOgrN9kCZSIXSjEK4scHz+n9V6+sFpxc90Icz+tvdFT+PnFQ74ochFusEyFKDT4e+qS+GBQ==}
-    engines: {node: '>=22.20.0'}
-
-  '@ipab/cli@0.1.0-rc.23':
-    resolution: {integrity: sha512-N+nOPnQB2nOF3yOqhkoHGJtb39EeQD7OXwFrv/hd149h4S2mpobqQjilO7UkXeMpjum0apkMljNir+Lfg8uLNg==}
+  '@ipab/cli@0.1.0':
+    resolution: {integrity: sha512-XlVKM2FMWgt24mio74b6zYckU/YN7fb+hi2RqulmUfLelJxxqrZk/zw/IeVjv62DPCz99mgSYv/LbDjUiYgJVA==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
-  '@ipab/hub-protocol@0.1.0-rc.1':
-    resolution: {integrity: sha512-CE/SJg/xMrlKw7Hvf2f7UjWDrizpXShKYnu7czMFKx1CU0z1EZfVRMKdnLpol3naZ0IJGBB0Ui0jDu3MsGqHCA==}
+  '@ipab/hub-protocol@0.1.0':
+    resolution: {integrity: sha512-Bzv1NKjaBNyPU9b2+OUk6EXr3nSZFxKS1D8+H4mskMM1P3xqxxsyre29HWrrVcNxWwSTIWBc5pniAC3c6V4DZQ==}
+    engines: {node: '>=22.20.0'}
+
+  '@ipab/ipfs-store@0.1.0':
+    resolution: {integrity: sha512-7d9lTYgqg2Uzc6jMXSu2fRZc7OxicxnNqZSZnpSRSN5ENysYZDVACNskyMEgiJcAbH2qnUFfEIKwFKhVmwYNRw==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/ipfs-store@0.1.0-rc.7':
     resolution: {integrity: sha512-jmFhYVoa4C7/7VDePF0Qdq8/78UsHJ7810H1Ht+sHcaOTic6esQACbVG2ESaKrGcs79Ym0DCkFl0zWraCXvEAA==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/ipfs-store@0.1.0-rc.9':
-    resolution: {integrity: sha512-I1w6yTQUarNebgvpLn6hNDYDtrwQ0IAk+O6E/AwvuNOllRfv19LP7Pq8pOXRSESPO/Nzq4+Mlb0jiREUP9DpZA==}
-    engines: {node: '>=22.20.0'}
-
   '@ipab/web-app-sdk@0.1.0-rc.0':
     resolution: {integrity: sha512-M7jc3h7z+h6fqFYm5UjSiW+lAl52lRXIS/IS4Boml5AEB1pS9/BZdOimb2uS9PfHdCvk5a0WdiZtoDV+55fmwQ==}
-    engines: {node: '>=22.20.0'}
-
-  '@ipab/web-app-sdk@0.1.0-rc.1':
-    resolution: {integrity: sha512-QxQeiZBJd8lquHQuVQ1xYyaBP/hOWjZxdIQkx3CK8kwyL4/PDRUP8M7cKfZiXkzunuudfDh4b+Q28lQUshObew==}
     engines: {node: '>=22.20.0'}
 
   '@ipld/car@5.4.6':
@@ -3578,11 +3574,11 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@ipab/app-sdk@0.1.0-rc.0': {}
+  '@ipab/app-protocol@0.1.0': {}
 
-  '@ipab/bundle-builder@0.1.0-rc.13(supports-color@10.2.2)':
+  '@ipab/bundle-builder@0.1.0(supports-color@10.2.2)':
     dependencies:
-      '@ipab/bundle': 0.1.0-rc.13(supports-color@10.2.2)
+      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
       '@ipld/car': 5.4.6
       '@ipld/dag-pb': 4.2.0
       ipfs-unixfs: 13.1.2
@@ -3603,6 +3599,18 @@ snapshots:
       - encoding
       - supports-color
 
+  '@ipab/bundle@0.1.0(supports-color@10.2.2)':
+    dependencies:
+      '@ipab/ipfs-store': 0.1.0(supports-color@10.2.2)
+      '@ipld/dag-cbor': 10.0.2
+      ajv: 8.20.0
+      multiformats: 14.0.5
+      typebox: 1.4.7
+      yaml: 2.9.1
+    transitivePeerDependencies:
+      - encoding
+      - supports-color
+
   '@ipab/bundle@0.1.0-rc.11(supports-color@10.2.2)':
     dependencies:
       '@ipab/ipfs-store': 0.1.0-rc.7(supports-color@10.2.2)
@@ -3615,26 +3623,13 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/bundle@0.1.0-rc.13(supports-color@10.2.2)':
+  '@ipab/cli@0.1.0(supports-color@10.2.2)':
     dependencies:
-      '@ipab/ipfs-store': 0.1.0-rc.9(supports-color@10.2.2)
-      '@ipld/dag-cbor': 10.0.2
-      ajv: 8.20.0
-      multiformats: 14.0.5
-      typebox: 1.4.7
-      yaml: 2.9.1
-    transitivePeerDependencies:
-      - encoding
-      - supports-color
-
-  '@ipab/cli@0.1.0-rc.23(supports-color@10.2.2)':
-    dependencies:
-      '@ipab/app-sdk': 0.1.0-rc.0
-      '@ipab/bundle': 0.1.0-rc.13(supports-color@10.2.2)
-      '@ipab/bundle-builder': 0.1.0-rc.13(supports-color@10.2.2)
-      '@ipab/hub-protocol': 0.1.0-rc.1(supports-color@10.2.2)
-      '@ipab/ipfs-store': 0.1.0-rc.9(supports-color@10.2.2)
-      '@ipab/web-app-sdk': 0.1.0-rc.1
+      '@ipab/app-protocol': 0.1.0
+      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
+      '@ipab/bundle-builder': 0.1.0(supports-color@10.2.2)
+      '@ipab/hub-protocol': 0.1.0(supports-color@10.2.2)
+      '@ipab/ipfs-store': 0.1.0(supports-color@10.2.2)
       '@ipld/car': 5.4.6
       '@ipld/dag-cbor': 10.0.2
       '@ipld/dag-pb': 4.2.0
@@ -3655,14 +3650,31 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/hub-protocol@0.1.0-rc.1(supports-color@10.2.2)':
+  '@ipab/hub-protocol@0.1.0(supports-color@10.2.2)':
     dependencies:
-      '@ipab/bundle': 0.1.0-rc.13(supports-color@10.2.2)
-      '@ipab/ipfs-store': 0.1.0-rc.9(supports-color@10.2.2)
+      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
+      '@ipab/ipfs-store': 0.1.0(supports-color@10.2.2)
       '@ipld/car': 5.4.6
       '@ipld/dag-cbor': 10.0.2
       '@ipld/dag-pb': 4.2.0
       ipfs-unixfs: 13.1.2
+      multiformats: 14.0.5
+    transitivePeerDependencies:
+      - encoding
+      - supports-color
+
+  '@ipab/ipfs-store@0.1.0(supports-color@10.2.2)':
+    dependencies:
+      '@helia/block-brokers': 5.2.4
+      '@helia/http': 3.0.4
+      '@helia/routers': 4.0.6
+      '@helia/unixfs': 8.0.9(supports-color@10.2.2)
+      '@ipld/dag-cbor': 10.0.2
+      '@ipld/dag-pb': 4.2.0
+      '@silvermoon-work/ipfs-access': 0.1.0
+      '@silvermoon-work/ipfs-payload': 0.1.0
+      blockstore-core: 7.0.1
+      ipfs-unixfs-exporter: 16.2.3
       multiformats: 14.0.5
     transitivePeerDependencies:
       - encoding
@@ -3685,28 +3697,7 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/ipfs-store@0.1.0-rc.9(supports-color@10.2.2)':
-    dependencies:
-      '@helia/block-brokers': 5.2.4
-      '@helia/http': 3.0.4
-      '@helia/routers': 4.0.6
-      '@helia/unixfs': 8.0.9(supports-color@10.2.2)
-      '@ipld/dag-cbor': 10.0.2
-      '@ipld/dag-pb': 4.2.0
-      '@silvermoon-work/ipfs-access': 0.1.0
-      '@silvermoon-work/ipfs-payload': 0.1.0
-      blockstore-core: 7.0.1
-      ipfs-unixfs-exporter: 16.2.3
-      multiformats: 14.0.5
-    transitivePeerDependencies:
-      - encoding
-      - supports-color
-
   '@ipab/web-app-sdk@0.1.0-rc.0': {}
-
-  '@ipab/web-app-sdk@0.1.0-rc.1':
-    dependencies:
-      '@ipab/app-sdk': 0.1.0-rc.0
 
   '@ipld/car@5.4.6':
     dependencies:

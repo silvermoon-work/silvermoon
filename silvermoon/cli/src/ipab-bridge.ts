@@ -174,14 +174,14 @@ async function currentLocalEntry(
   try {
     const res = await runner.run(
       [
-        "--swarm",
-        "local",
-        "--json",
         "fs",
         "get",
         `ipab://local/${localName}`,
         "--output",
         destination,
+        "--swarm",
+        "local",
+        "--json",
       ],
       { stateDir },
     );
@@ -204,7 +204,7 @@ async function currentLocalFsCid(
   stateDir: string,
 ): Promise<string | undefined> {
   const res = await runner.run(
-    ["--swarm", "local", "--json", "fs", "stat", localName],
+    ["fs", "stat", localName, "--swarm", "local", "--json"],
     { stateDir },
   );
   if (res.code !== 0) return undefined;
@@ -293,14 +293,14 @@ export async function ensureBuiltins(options: {
     if (existing === undefined) {
       const pubRes = await runner.run(
         [
-          "--swarm",
-          "local",
-          "--json",
           "fs",
           "set",
           asset.localName,
           "--source",
           carPathOf(asset),
+          "--swarm",
+          "local",
+          "--json",
         ],
         { stateDir },
       );
@@ -318,9 +318,6 @@ export async function ensureBuiltins(options: {
     if (lastOwned && existing.cid === lastOwned) {
       const pubRes = await runner.run(
         [
-          "--swarm",
-          "local",
-          "--json",
           "fs",
           "set",
           asset.localName,
@@ -328,6 +325,9 @@ export async function ensureBuiltins(options: {
           carPathOf(asset),
           "--expect",
           existing.expectCid,
+          "--swarm",
+          "local",
+          "--json",
         ],
         { stateDir },
       );
@@ -397,7 +397,7 @@ export async function ensureBuiltins(options: {
 
       if (existingCid === undefined) {
         const setRes = await runner.run(
-          ["--swarm", "local", "fs", "set", binding.localName, binding.cid],
+          ["fs", "set", binding.localName, binding.cid, "--swarm", "local"],
           { stateDir },
         );
         if (setRes.code !== 0) {
@@ -414,14 +414,14 @@ export async function ensureBuiltins(options: {
       if (priorOwnedCid && existingCid === priorOwnedCid) {
         const setRes = await runner.run(
           [
-            "--swarm",
-            "local",
             "fs",
             "set",
             binding.localName,
             binding.cid,
             "--expect",
             existingCid,
+            "--swarm",
+            "local",
           ],
           { stateDir },
         );

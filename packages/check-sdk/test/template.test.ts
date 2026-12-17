@@ -30,8 +30,8 @@ async function runCliJson(stateDir: string, args: string[]): Promise<unknown> {
     cli,
     "--state-dir",
     stateDir,
-    "--json",
     ...args,
+    "--json",
   ]);
   return JSON.parse(result.stdout) as unknown;
 }
@@ -479,10 +479,10 @@ async function command(
       cli,
       "--state-dir",
       state,
-      "--json",
       "exec",
+      "--json",
       "--wait",
-      "--no-open",
+      "--no-browser",
       app,
       "--input",
       inputFile,

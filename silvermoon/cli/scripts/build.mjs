@@ -121,10 +121,10 @@ try {
       runOrThrow([
         ipabCliMain,
         ...stateArgs,
-        "--json",
         "bundle",
         "inspect",
         dest,
+        "--json",
       ]),
     );
     manifest[item.key] = {
@@ -151,10 +151,10 @@ try {
       runOrThrow([
         ipabCliMain,
         ...stateArgs,
-        "--json",
         "bundle",
         "inspect",
         dest,
+        "--json",
       ]),
     );
     manifest[item.key] = {

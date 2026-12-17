@@ -11,12 +11,12 @@ allowBuilds:
   esbuild: true
 
 catalog:
-  "@ipab/bundle": 0.1.0-rc.13
-  "@ipab/bundle-builder": 0.1.0-rc.13
+  "@ipab/bundle": 0.1.0
+  "@ipab/bundle-builder": 0.1.0
   "@ipab/bundle-viewer-sdk": 0.1.0-rc.0
-  "@ipab/cli": 0.1.0-rc.23
-  "@ipab/ipfs-store": 0.1.0-rc.9
-  "@ipab/web-app-sdk": 0.1.0-rc.1
+  "@ipab/cli": 0.1.0
+  "@ipab/ipfs-store": 0.1.0
+  "@ipab/web-app-sdk": 0.1.0
   "@ipld/car": 5.4.6
   zod: 4.6.7
   react: 19.3.1
@@ -50,6 +50,9 @@ minimumReleaseAgeExclude:
   - eslint@10.15.0
   - "@silvermoon-work/devtool.publish-gate@0.2.0"
   - "@ipab/bundle-viewer-sdk@0.1.0-rc.0"
-  - "@ipab/cli@0.1.0-rc.23"
-  - "@ipab/web-app-sdk@0.1.0-rc.1"
-  - "@ipab/hub-protocol@0.1.0-rc.1"
+  - "@ipab/app-protocol@0.1.0"
+  - "@ipab/bundle@0.1.0"
+  - "@ipab/bundle-builder@0.1.0"
+  - "@ipab/cli@0.1.0"
+  - "@ipab/hub-protocol@0.1.0"
+  - "@ipab/ipfs-store@0.1.0"

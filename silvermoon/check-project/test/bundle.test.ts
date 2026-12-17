@@ -70,7 +70,7 @@ describe(
       let code: number;
       try {
         code = await runCli(
-          ["--state-dir", tempStateDir, "--json", "bundle", "inspect", carPath],
+          ["--state-dir", tempStateDir, "bundle", "inspect", carPath, "--json"],
           {
             out: (text) => {
               out.push(text);

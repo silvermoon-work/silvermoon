@@ -60,7 +60,7 @@ describe(
       const command = async (args: string[]) =>
         promisify(execFile)(
           process.execPath,
-          [cli, "--state-dir", state, "--json", ...args],
+          [cli, "--state-dir", state, ...args, "--json"],
           {
             env: {
               ...process.env,

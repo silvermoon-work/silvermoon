@@ -114,8 +114,8 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
   const runner: IpabRunner = {
     run(args) {
       calls.push([...args]);
-      if (args[0] === "--swarm" && args[3] === "fs" && args[4] === "get") {
-        const uri = args[5]!;
+      if (args[0] === "fs" && args[1] === "get") {
+        const uri = args[2]!;
         const name = uri.replace(/^ipab:\/\/local\//, "");
         const cid = localNames.get(name);
         if (!cid)
@@ -132,17 +132,17 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
       if (args[0] === "bundle" && args[1] === "import") {
         return Promise.resolve({ code: 0, stdout: "", stderr: "" });
       }
-      if (args[3] === "fs" && args[4] === "stat") {
-        const cid = localNames.get(args[5]!);
+      if (args[0] === "fs" && args[1] === "stat") {
+        const cid = localNames.get(args[2]!);
         return Promise.resolve(
           cid
             ? { code: 0, stdout: JSON.stringify({ cid }), stderr: "" }
             : { code: 1, stdout: "", stderr: "Not found" },
         );
       }
-      if (args[3] === "fs" && args[4] === "set") {
-        const name = args[5]!;
-        const source = args[7]!;
+      if (args[0] === "fs" && args[1] === "set") {
+        const name = args[2]!;
+        const source = args[4]!;
         const suffix = /\.(v\d+)\.car$/.exec(source)?.[1] ?? "v1";
         const manifest = fakeManifest(suffix);
         const asset = [
@@ -175,7 +175,7 @@ function createFakeIpabRunner(localNames: Map<string, string>): {
         localNames.set(name, cid);
         return Promise.resolve({ code: 0, stdout: "", stderr: "" });
       }
-      if (args[0] === "--json" && args[1] === "exec") {
+      if (args[0] === "exec") {
         return Promise.resolve({
           code: 0,
           stdout: JSON.stringify({ outputCid: "bafyoutput123" }),
@@ -291,12 +291,12 @@ describe(
           const history = JSON.parse(
             (
               await run(ipab, [
-                "--json",
                 "session",
                 "list",
                 "--all",
                 "--limit",
                 "1",
+                "--json",
               ])
             ).stdout,
           ) as { sessions: Array<{ appCid: string; sessionId: string }> };
@@ -306,10 +306,10 @@ describe(
           const detail = JSON.parse(
             (
               await run(ipab, [
-                "--json",
                 "session",
                 "show",
                 history.sessions[0]!.sessionId,
+                "--json",
               ])
             ).stdout,
           ) as {
@@ -319,10 +319,10 @@ describe(
           const app = JSON.parse(
             (
               await run(ipab, [
-                "--json",
                 "bundle",
                 "inspect",
                 detail.session.appCid,
+                "--json",
               ])
             ).stdout,
           ) as { manifest: { title: string } };
@@ -361,12 +361,12 @@ describe(
             const raw = JSON.parse(
               (
                 await run(ipab, [
-                  "--swarm",
-                  "local",
-                  "--json",
                   "fs",
                   "stat",
                   asset.localName,
+                  "--swarm",
+                  "local",
+                  "--json",
                 ])
               ).stdout,
             ) as { cid: string };
@@ -384,9 +384,6 @@ describe(
             await writeFile(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`);
           };
           await run(ipab, [
-            "--swarm",
-            "local",
-            "--json",
             "fs",
             "set",
             manifest.projectCheck.localName,
@@ -394,52 +391,52 @@ describe(
             join(builtinDir, manifest.ideaCheck.file),
             "--expect",
             manifest.projectCheck.cid,
+            "--swarm",
+            "local",
+            "--json",
           ]);
           await setPrior();
           await check();
           const direct = JSON.parse(
             (
               await run(ipab, [
-                "--swarm",
-                "local",
-                "--json",
                 "fs",
                 "stat",
                 manifest.projectCheck.localName,
+                "--swarm",
+                "local",
+                "--json",
               ])
             ).stdout,
           ) as { cid: string };
           expect(direct.cid).toBe(manifest.projectCheck.cid);
           await run(ipab, [
-            "--swarm",
-            "local",
-            "--json",
             "fs",
             "publish",
             manifest.projectCheck.localName,
             join(builtinDir, manifest.ideaCheck.file),
             "--expect",
             manifest.projectCheck.cid,
+            "--swarm",
+            "local",
+            "--json",
           ]);
           await setPrior();
           await check();
           const adopted = JSON.parse(
             (
               await run(ipab, [
-                "--swarm",
-                "local",
-                "--json",
                 "fs",
                 "stat",
                 manifest.projectCheck.localName,
+                "--swarm",
+                "local",
+                "--json",
               ])
             ).stdout,
           ) as { cid: string };
           expect(adopted.cid).toBe(manifest.projectCheck.cid);
           await run(ipab, [
-            "--swarm",
-            "local",
-            "--json",
             "fs",
             "set",
             manifest.projectCheck.localName,
@@ -447,18 +444,21 @@ describe(
             join(builtinDir, manifest.commitCheck.file),
             "--expect",
             manifest.projectCheck.cid,
+            "--swarm",
+            "local",
+            "--json",
           ]);
           await setPrior();
           await check(true);
           const user = JSON.parse(
             (
               await run(ipab, [
-                "--swarm",
-                "local",
-                "--json",
                 "fs",
                 "stat",
                 manifest.projectCheck.localName,
+                "--swarm",
+                "local",
+                "--json",
               ])
             ).stdout,
           ) as { cid: string };
@@ -611,14 +611,11 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         updates ? checkRunner.cid : mapping,
       );
       const writes = calls.filter(
-        (args) => args[4] === "set" && args[5] === checkRunner.localName,
+        (args) => args[1] === "set" && args[2] === checkRunner.localName,
       );
       if (updates) {
         expect(writes).toEqual([
           [
-            "--swarm",
-            "local",
-            "--json",
             "fs",
             "set",
             checkRunner.localName,
@@ -626,6 +623,9 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
             checkRunner.file,
             "--expect",
             mapping,
+            "--swarm",
+            "local",
+            "--json",
           ],
         ]);
         expect(stderr).toBe("");
@@ -640,12 +640,12 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
       expect(nextLedger.injected.checkRunner).toBe(
         updates ? checkRunner.cid : ledger ? "bafylegacyviewer" : undefined,
       );
-      const execution = calls.find((args) => args[1] === "exec")!;
+      const execution = calls.find((args) => args[0] === "exec")!;
       expect(execution.slice(0, 8)).toEqual([
-        "--json",
         "exec",
+        "--json",
         "--wait",
-        "--no-open",
+        "--no-browser",
         checkRunner.cid,
         "run",
         projectCheck.cid,
@@ -748,11 +748,11 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
       const concurrent: IpabRunner = {
         run(args, options) {
           if (
-            args[3] === "fs" &&
-            args[4] === "set" &&
-            args[5] === ".silvermoon/checks/project"
+            args[0] === "fs" &&
+            args[1] === "set" &&
+            args[2] === ".silvermoon/checks/project"
           )
-            names.set(args[5], "bafy-user-race");
+            names.set(args[2], "bafy-user-race");
           return runner.run(args, options);
         },
       };
@@ -870,12 +870,12 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         manifest: fakeManifest("v1"),
         runner: {
           async run(args, options) {
-            if (args[1] === "exec") {
+            if (args[0] === "exec") {
               expect(args.slice(0, 4)).toEqual([
-                "--json",
                 "exec",
+                "--json",
                 "--wait",
-                "--no-open",
+                "--no-browser",
               ]);
               inputFile = args[args.indexOf("--input") + 1]!;
               expect(JSON.parse(await readFile(inputFile, "utf8"))).toEqual({
@@ -964,7 +964,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
           io: { out: () => {}, err: () => {} },
           runner: {
             async run(args, options) {
-              if (args[1] === "exec") {
+              if (args[0] === "exec") {
                 const inputFile = args[args.indexOf("--input") + 1]!;
                 inputs.push(JSON.parse(await readFile(inputFile, "utf8")));
               }
@@ -1049,7 +1049,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         runner: {
           run: (args) =>
             Promise.resolve(
-              args[3] === "fs" && args[4] === "set"
+              args[0] === "fs" && args[1] === "set"
                 ? { code: 1, stdout: "", stderr: "import boom" }
                 : { code: 1, stdout: "", stderr: "missing" },
             ),
@@ -1068,7 +1068,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
             Promise.resolve(
               args[0] === "bundle"
                 ? { code: 0, stdout: "", stderr: "" }
-                : args[3] === "fs" && args[4] === "set"
+                : args[0] === "fs" && args[1] === "set"
                   ? { code: 1, stdout: "", stderr: "publish boom" }
                   : { code: 1, stdout: "", stderr: "missing" },
             ),
@@ -1092,7 +1092,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         carPathOf: (a) => a.file,
         runner: {
           run: (args) => {
-            if (args[3] === "fs" && args[4] === "set")
+            if (args[0] === "fs" && args[1] === "set")
               return Promise.resolve({
                 code: 1,
                 stdout: "",
@@ -1303,7 +1303,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     const execFail = await run(["check-project", "--state-dir", stateDir], {
       runner: {
         run: (args) =>
-          args[1] === "exec"
+          args[0] === "exec"
             ? Promise.resolve({ code: 1, stdout: "", stderr: "exec fail" })
             : runner.run(args),
       },
@@ -1315,7 +1315,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
       {
         runner: {
           run: (args) =>
-            args[1] === "exec"
+            args[0] === "exec"
               ? Promise.resolve({ code: 0, stdout: "not-json", stderr: "" })
               : runner.run(args),
         },
@@ -1326,7 +1326,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
     const noOutput = await run(["check-project", "--state-dir", stateDir], {
       runner: {
         run: (args) =>
-          args[1] === "exec"
+          args[0] === "exec"
             ? Promise.resolve({
                 code: 0,
                 stdout: JSON.stringify({}),
@@ -1390,7 +1390,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         await run(["check-project", "--state-dir", stateDir], {
           runner: {
             run: (args) =>
-              args[1] === "exec"
+              args[0] === "exec"
                 ? Promise.resolve({ code: 1, stdout: "", stderr: "" })
                 : runner.run(args),
           },
@@ -1402,7 +1402,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         await run(["check-project", "--state-dir", stateDir], {
           runner: {
             run: (args) =>
-              args[1] === "exec"
+              args[0] === "exec"
                 ? Promise.resolve({ code: 1, stdout: "out err", stderr: "" })
                 : runner.run(args),
           },
@@ -1427,10 +1427,10 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
       stateDir: emptyStateDir,
       runner: {
         run: (args) => {
-          if (args[4] === "get")
+          if (args[1] === "get")
             return Promise.resolve({
               code: 0,
-              stdout: args[5]?.includes("project") ? "{}" : "not-json",
+              stdout: args[2]?.includes("project") ? "{}" : "not-json",
               stderr: "",
             });
           return Promise.resolve({ code: 0, stdout: "", stderr: "" });
@@ -1463,7 +1463,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         runner: {
           run: (args) =>
             Promise.resolve(
-              args[3] === "fs" && args[4] === "set"
+              args[0] === "fs" && args[1] === "set"
                 ? { code: 1, stdout: "stdout detail", stderr: "" }
                 : { code: 1, stdout: "", stderr: "" },
             ),
@@ -1590,13 +1590,8 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         badStat?: boolean;
       }): IpabRunner => ({
         run(args) {
-          if (
-            args[0] === "--swarm" &&
-            args[2] === "--json" &&
-            args[3] === "fs" &&
-            args[4] === "get"
-          ) {
-            const name = args[5]!.replace(/^ipab:\/\/local\//, "");
+          if (args[0] === "fs" && args[1] === "get") {
+            const name = args[2]!.replace(/^ipab:\/\/local\//, "");
             const cid = localNames.get(name);
             return Promise.resolve(
               cid
@@ -1607,16 +1602,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
           if (args[0] === "bundle" && args[1] === "import") {
             return Promise.resolve({ code: 0, stdout: "", stderr: "" });
           }
-          if (args[0] === "--swarm" && args[2] === "publish") {
-            localNames.set(args[3]!, args[4]!);
-            return Promise.resolve({ code: 0, stdout: "", stderr: "" });
-          }
-          if (
-            args[0] === "--swarm" &&
-            args[2] === "--json" &&
-            args[3] === "fs" &&
-            args[4] === "stat"
-          ) {
+          if (args[0] === "fs" && args[1] === "stat") {
             if (failOn?.badStat) {
               return Promise.resolve({
                 code: 0,
@@ -1624,7 +1610,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
                 stderr: "",
               });
             }
-            const path = args[5]!;
+            const path = args[2]!;
             const cid = fsPaths.get(path);
             return Promise.resolve(
               cid
@@ -1632,9 +1618,9 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
                 : { code: 1, stdout: "", stderr: "Not found" },
             );
           }
-          if (args[0] === "--swarm" && args[2] === "fs" && args[3] === "set") {
-            const path = args[4]!;
-            const cid = args[5]!;
+          if (args[0] === "fs" && args[1] === "set" && args[3] !== "--source") {
+            const path = args[2]!;
+            const cid = args[3]!;
             if (failOn?.fsSetPath === path) {
               return Promise.resolve({
                 code: 1,
@@ -1871,7 +1857,7 @@ describe("silvermoon CLI shell", { tags: ["unit"], timeout: 30_000 }, () => {
         },
         runner: {
           run: (args) => {
-            if (args[1] === "exec") {
+            if (args[0] === "exec") {
               return Promise.resolve({
                 code: 0,
                 stdout: JSON.stringify({ outputCid: "bafypass" }),
