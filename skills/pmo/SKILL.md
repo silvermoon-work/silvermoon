@@ -63,16 +63,19 @@ or resuming a project:
      - `arch`: Flagship reasoning model.
      - `dev`: Strong, cost-effective coding model.
      - `qa`: Cost-effective multimodal model skilled in computer use.
-3. **Mandatory user confirmation before pinning**: Whenever a new project has
-   roles not yet pinned in `events.jsonl` — **whether candidates come from
-   `~/.pmo/config.json` or from provider inference** — you MUST present the
-   proposed 4-role model matrix (model ID, source, and brief rationale) to the
-   user and obtain explicit confirmation (or overrides) BEFORE calling
-   `set-role-model` and BEFORE dispatching any subagent. Likewise, if a model
-   must be changed mid-project, confirm the replacement with the user first.
-   When resuming an existing project whose models are already pinned in
-   `events.jsonl`, keep them without re-asking.
-4. After user confirmation, record each pinned/updated role via:
+3. **Tiered user confirmation before pinning**:
+   - **All 4 roles configured in `~/.pmo/config.json` and available**: Treat as
+     explicit user preference — pin them directly via `set-role-model` without
+     an extra confirmation round, and briefly report the active model matrix in
+     your first message to the user.
+   - **Any role unconfigured or unavailable (requiring provider inference)**, or
+     **when changing a model mid-project**: You MUST present the proposed model
+     matrix (model ID, source, and brief rationale) to the user and obtain
+     explicit confirmation (or overrides) BEFORE calling `set-role-model` and
+     BEFORE dispatching any subagent.
+   - **Resuming an existing project** whose models are already pinned in
+     `events.jsonl`: Keep them without re-asking.
+4. After resolving/confirming, record each pinned/updated role via:
    ```sh
    node <pmo-skill-dir>/bin/pmo.mjs set-role-model --ledger <ledger> --role <pm|arch|dev|qa> --model <model-id> --reason "<why>"
    ```
@@ -138,9 +141,10 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
    - Existing project:
      `node <pmo-skill-dir>/bin/pmo.mjs show-status --ledger <path>`
 2. **Confirm & pin role models**: Resolve candidate models for `pm`, `arch`,
-   `dev`, `qa` (from `~/.pmo/config.json` or provider inference), present them
-   to the user for explicit confirmation regardless of source, and record the
-   confirmed selections via `set-role-model` before dispatching any subagent.
+   `dev`, `qa`. If all 4 come from `~/.pmo/config.json` and are available, pin
+   them via `set-role-model` directly and report them in your first message; if
+   any role requires provider inference (or mid-project replacement), confirm
+   with the user first before pinning and dispatching subagents.
 3. **Create work items & configure towers**: Use `create-work-item` /
    `file-bug`, `configure-tower`, and `set-stage-approvers`.
 4. **Orchestrate stage-by-stage**:
