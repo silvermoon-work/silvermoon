@@ -13,6 +13,7 @@ export default tseslint.config(
       "**/.cache/**",
       "**/.content-*/**",
       ".turbo/**",
+      "skills/pmo/lib/core.mjs",
     ],
   },
   eslint.configs.recommended,

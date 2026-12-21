@@ -1,0 +1,457 @@
+import { ALL_ROLES, SUBAGENT_ROLES } from "./config.mjs";
+
+export const STAGES = [
+  {
+    id: "requirements",
+    label: "需求定义",
+    deliverable: "01-requirements",
+    proposer: "pm",
+    defaultApprovers: ["user"],
+    bugApprovers: [],
+    bugSkipped: false,
+  },
+  {
+    id: "tech-design",
+    label: "技术方案",
+    deliverable: "02-tech-design",
+    proposer: "arch",
+    defaultApprovers: [],
+    bugApprovers: [],
+    bugSkipped: true,
+  },
+  {
+    id: "test-plan",
+    label: "测试计划",
+    deliverable: "03-test-plan",
+    proposer: "qa",
+    defaultApprovers: ["pm"],
+    bugApprovers: [],
+    bugSkipped: true,
+  },
+  {
+    id: "implementation",
+    label: "产品实现",
+    deliverable: "04-implementation",
+    proposer: "dev",
+    defaultApprovers: ["arch"],
+    bugApprovers: ["arch"],
+    bugSkipped: false,
+  },
+  {
+    id: "deployment",
+    label: "部署验证",
+    deliverable: "05-deployment",
+    proposer: "dev",
+    defaultApprovers: ["qa"],
+    bugApprovers: ["qa"],
+    bugSkipped: false,
+  },
+  {
+    id: "acceptance",
+    label: "交付验收",
+    deliverable: "06-acceptance",
+    proposer: "pm",
+    defaultApprovers: ["user"],
+    bugApprovers: ["user"],
+    bugSkipped: false,
+  },
+];
+
+export const STAGE_MAP = new Map(STAGES.map((s) => [s.id, s]));
+export const VALID_KINDS = ["feature", "task", "bug"];
+export const APPROVER_ROLES = ["user", "pm", "arch", "dev", "qa"];
+
+export function formatWorkItemId(num) {
+  if (!Number.isInteger(num) || num < 1) {
+    throw new Error(`Work item ID must be a positive integer: ${num}`);
+  }
+  return String(num);
+}
+
+export function normalizeWorkItemId(raw) {
+  const text = String(raw ?? "").trim();
+  if (!/^[1-9]\d*$/.test(text)) {
+    throw new Error(
+      `Invalid work item ID "${raw}". Expected a positive integer (e.g. 1, 2, 10).`,
+    );
+  }
+  return formatWorkItemId(Number.parseInt(text, 10));
+}
+
+export function compareWorkItemIds(a, b) {
+  return Number.parseInt(a, 10) - Number.parseInt(b, 10);
+}
+
+export function assertValidStage(stageId) {
+  const def = STAGE_MAP.get(stageId);
+  if (!def) {
+    throw new Error(
+      `Unknown stage "${stageId}". Valid stages: ${STAGES.map((s) => s.id).join(", ")}`,
+    );
+  }
+  return def;
+}
+
+export function assertValidApprovers(approvers) {
+  if (!Array.isArray(approvers)) {
+    throw new Error("Approvers must be an array of role IDs.");
+  }
+  const unique = [];
+  for (const role of approvers) {
+    const normalized = String(role).trim().toLowerCase();
+    if (!normalized) continue;
+    if (!APPROVER_ROLES.includes(normalized)) {
+      throw new Error(
+        `Invalid approver role "${role}". Allowed approver roles: ${APPROVER_ROLES.join(", ")}`,
+      );
+    }
+    if (!unique.includes(normalized)) {
+      unique.push(normalized);
+    }
+  }
+  return unique;
+}
+
+export function defaultTowerConfig(kind = "feature") {
+  const isBug = kind === "bug";
+  const skipped = new Set();
+  const approvers = {};
+  for (const stage of STAGES) {
+    if (isBug && stage.bugSkipped) {
+      skipped.add(stage.id);
+    }
+    approvers[stage.id] = isBug
+      ? [...stage.bugApprovers]
+      : [...stage.defaultApprovers];
+  }
+  return { skippedStages: [...skipped], stageApprovers: approvers };
+}
+
+export function reduceEvents(events) {
+  const project = {
+    slug: null,
+    goal: null,
+    initializedAt: null,
+  };
+  const roleModels = {};
+  const wiki = {};
+  const rawItems = new Map();
+  let maxWorkItemNum = 0;
+
+  for (const ev of events) {
+    const p = ev.payload || {};
+    switch (ev.type) {
+      case "project.initialized": {
+        project.slug = p.slug || project.slug;
+        project.goal = p.goal || project.goal;
+        project.initializedAt = ev.ts;
+        break;
+      }
+      case "role.model.set": {
+        if (SUBAGENT_ROLES.includes(p.role)) {
+          roleModels[p.role] = {
+            model: p.model,
+            reason: p.reason || null,
+            updatedAt: ev.ts,
+            actor: ev.actor,
+          };
+        }
+        break;
+      }
+      case "wiki.updated": {
+        wiki.latest = {
+          cid: p.cid,
+          summary: p.summary || null,
+          updatedAt: ev.ts,
+          actor: ev.actor,
+        };
+        break;
+      }
+      case "work_item.created": {
+        const id = normalizeWorkItemId(p.id);
+        const num = Number.parseInt(id, 10);
+        if (num > maxWorkItemNum) maxWorkItemNum = num;
+        const kind = VALID_KINDS.includes(p.kind) ? p.kind : "feature";
+        const defaults = defaultTowerConfig(kind);
+        const skippedSet = new Set(
+          Array.isArray(p.skippedStages)
+            ? p.skippedStages
+            : defaults.skippedStages,
+        );
+        const stageApprovers = { ...defaults.stageApprovers };
+        if (p.stageApprovers && typeof p.stageApprovers === "object") {
+          for (const [stageId, list] of Object.entries(p.stageApprovers)) {
+            if (STAGE_MAP.has(stageId)) {
+              stageApprovers[stageId] = assertValidApprovers(list);
+            }
+          }
+        }
+        rawItems.set(id, {
+          id,
+          title: p.title,
+          kind,
+          parentId: p.parentId ? normalizeWorkItemId(p.parentId) : null,
+          relatedTo: p.relatedTo ? normalizeWorkItemId(p.relatedTo) : null,
+          description: p.description || "",
+          createdAt: ev.ts,
+          createdBy: ev.actor,
+          children: [],
+          skippedSet,
+          stageApprovers,
+          proposals: {},
+          reviews: {}, // stageId -> cid -> approverRole -> { decision, comment/reason, ts, actor }
+        });
+        break;
+      }
+      case "work_item.tower.configured": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item) break;
+        if (Array.isArray(p.skippedStages)) {
+          item.skippedSet = new Set(
+            p.skippedStages.filter((s) => STAGE_MAP.has(s)),
+          );
+        }
+        break;
+      }
+      case "work_item.stage.approvers.set": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item || !STAGE_MAP.has(p.stage)) break;
+        item.stageApprovers[p.stage] = assertValidApprovers(p.approvers);
+        break;
+      }
+      case "stage.proposed": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item || !STAGE_MAP.has(p.stage)) break;
+        item.proposals[p.stage] = {
+          cid: p.cid,
+          baseCid: p.baseCid ?? null,
+          dir: p.dir || STAGE_MAP.get(p.stage).deliverable,
+          summary: p.summary || null,
+          ts: ev.ts,
+          actor: ev.actor,
+        };
+        break;
+      }
+      case "stage.approved": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item || !STAGE_MAP.has(p.stage)) break;
+        const stageReviews = (item.reviews[p.stage] ||= {});
+        const cidReviews = (stageReviews[p.cid] ||= {});
+        cidReviews[p.approver] = {
+          decision: "approved",
+          comment: p.comment || null,
+          ts: ev.ts,
+          actor: ev.actor,
+        };
+        break;
+      }
+      case "stage.rejected": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item || !STAGE_MAP.has(p.stage)) break;
+        const stageReviews = (item.reviews[p.stage] ||= {});
+        const cidReviews = (stageReviews[p.cid] ||= {});
+        cidReviews[p.approver] = {
+          decision: "rejected",
+          reason: p.reason || "",
+          ts: ev.ts,
+          actor: ev.actor,
+        };
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // Link children
+  for (const item of rawItems.values()) {
+    if (item.parentId && rawItems.has(item.parentId)) {
+      rawItems.get(item.parentId).children.push(item.id);
+    }
+  }
+  for (const item of rawItems.values()) {
+    item.children.sort(compareWorkItemIds);
+  }
+
+  // Compute tower state bottom-up (children before parents)
+  const computed = new Map();
+  const visiting = new Set();
+
+  function evaluateWorkItem(id) {
+    if (computed.has(id)) return computed.get(id);
+    if (visiting.has(id)) {
+      throw new Error(
+        `Cycle detected in work item parent-child tree involving ${id}.`,
+      );
+    }
+    visiting.add(id);
+
+    const raw = rawItems.get(id);
+    const evaluatedChildren = raw.children.map((childId) =>
+      evaluateWorkItem(childId),
+    );
+    const incompleteChildren = evaluatedChildren
+      .filter((c) => !c.complete)
+      .map((c) => c.id);
+
+    const stages = [];
+    let prevActive = null;
+
+    for (const def of STAGES) {
+      const skipped = raw.skippedSet.has(def.id);
+      const approvers = [...(raw.stageApprovers[def.id] || [])];
+
+      if (skipped) {
+        stages.push({
+          id: def.id,
+          label: def.label,
+          deliverable: def.deliverable,
+          proposer: def.proposer,
+          approvers,
+          skipped: true,
+          status: "skipped",
+          currentCid: null,
+          expectedBaseCid: prevActive ? prevActive.currentCid : null,
+          proposal: null,
+          reviews: {},
+          pendingApprovers: [],
+          rejections: [],
+          blockedByChildren: [],
+        });
+        continue;
+      }
+
+      const expectedBaseCid = prevActive ? prevActive.currentCid : null;
+      const prereqApproved = !prevActive || prevActive.status === "approved";
+      const proposal = raw.proposals[def.id] || null;
+
+      let status;
+      let currentCid = null;
+      let activeReviews = {};
+      let pendingApprovers = [];
+      let rejections = [];
+      let blockedByChildren = [];
+
+      if (!proposal) {
+        status = "pending";
+      } else if (!prereqApproved || proposal.baseCid !== expectedBaseCid) {
+        status = "invalidated";
+      } else {
+        currentCid = proposal.cid;
+        const cidReviews =
+          (raw.reviews[def.id] && raw.reviews[def.id][proposal.cid]) || {};
+        for (const role of approvers) {
+          if (cidReviews[role]) {
+            activeReviews[role] = cidReviews[role];
+          }
+        }
+
+        if (def.id === "acceptance" && incompleteChildren.length > 0) {
+          status = "blocked";
+          blockedByChildren = [...incompleteChildren];
+          pendingApprovers = approvers.filter(
+            (r) =>
+              !activeReviews[r] || activeReviews[r].decision !== "approved",
+          );
+        } else if (approvers.length === 0) {
+          status = "approved";
+        } else {
+          rejections = approvers
+            .filter(
+              (r) =>
+                activeReviews[r] && activeReviews[r].decision === "rejected",
+            )
+            .map((r) => ({
+              approver: r,
+              reason: activeReviews[r].reason,
+              ts: activeReviews[r].ts,
+            }));
+          pendingApprovers = approvers.filter(
+            (r) =>
+              !activeReviews[r] || activeReviews[r].decision !== "approved",
+          );
+          if (rejections.length > 0) {
+            status = "rejected";
+          } else if (pendingApprovers.length === 0) {
+            status = "approved";
+          } else {
+            status = "proposed";
+          }
+        }
+      }
+
+      const stageState = {
+        id: def.id,
+        label: def.label,
+        deliverable: def.deliverable,
+        proposer: def.proposer,
+        approvers,
+        skipped: false,
+        status,
+        currentCid,
+        expectedBaseCid,
+        proposal,
+        reviews: activeReviews,
+        pendingApprovers,
+        rejections,
+        blockedByChildren,
+      };
+      stages.push(stageState);
+      prevActive = stageState;
+    }
+
+    const activeStages = stages.filter((s) => !s.skipped);
+    const topActive =
+      activeStages.length > 0 ? activeStages[activeStages.length - 1] : null;
+    const complete = Boolean(
+      topActive &&
+      topActive.status === "approved" &&
+      incompleteChildren.length === 0,
+    );
+
+    const result = {
+      id: raw.id,
+      title: raw.title,
+      kind: raw.kind,
+      parentId: raw.parentId,
+      relatedTo: raw.relatedTo,
+      description: raw.description,
+      createdAt: raw.createdAt,
+      createdBy: raw.createdBy,
+      children: [...raw.children],
+      incompleteChildren,
+      complete,
+      stages,
+    };
+
+    visiting.delete(id);
+    computed.set(id, result);
+    return result;
+  }
+
+  for (const id of rawItems.keys()) {
+    evaluateWorkItem(id);
+  }
+
+  return {
+    project,
+    roleModels,
+    wiki,
+    workItems: computed,
+    nextWorkItemId: formatWorkItemId(maxWorkItemNum + 1),
+    eventCount: events.length,
+  };
+}
+
+export function getPreviousActiveStage(workItemState, stageId) {
+  let prev = null;
+  for (const st of workItemState.stages) {
+    if (st.id === stageId) return prev;
+    if (!st.skipped) prev = st;
+  }
+  return null;
+}
+
+export function isValidRole(role) {
+  return ALL_ROLES.includes(role);
+}
