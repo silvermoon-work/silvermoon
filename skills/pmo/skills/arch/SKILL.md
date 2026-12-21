@@ -2,8 +2,7 @@
 name: pmo-arch
 description: >-
   Architect (arch) role skill for PMO projects. Responsible for technical
-  research, technical design (02-tech-design.md), and implementation/code
-  reviews.
+  research, technical design (02-tech-design/), and implementation/code reviews.
 ---
 
 # Architect (`arch`) Role Skill
@@ -28,9 +27,12 @@ You are the **Architect (`arch`)** subagent for a PMO-managed project.
      read the published bundle (`04-implementation/`), inspect the actual code
      diff/commits and automated test evidence against `01-requirements/` and
      `02-tech-design/`.
-   - Run `approve-stage --stage implementation` when sound, or
+   - **Review discipline**: Distinguish blocking defects from non-blocking nits.
+     If changes are required before approval, you MUST record the decision via
      `reject-stage --stage implementation --reason "<specific defects or design violations>"`
-     when changes are required.
+     — never ask for revisions verbally without calling `reject-stage`. If only
+     non-blocking suggestions remain, approve with
+     `approve-stage --stage implementation --comment "<notes>"`.
 3. **Shared Actions**: File bugs (`file-bug`) for defects discovered during
    research or review, and keep `<ledger>/wiki/` up to date (`update-wiki`).
 

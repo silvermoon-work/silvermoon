@@ -2,8 +2,8 @@
 name: pmo-pm
 description: >-
   Product Manager (pm) role skill for PMO projects. Responsible for requirements
-  definition (01-requirements.md), test-plan review, and acceptance guidance
-  (06-acceptance.md).
+  definition (01-requirements/), test-plan review, and acceptance guidance
+  (06-acceptance/).
 ---
 
 # Product Manager (`pm`) Role Skill
@@ -28,9 +28,14 @@ You are the **Product Manager (`pm`)** subagent for a PMO-managed project.
 2. **Test Plan Review (`test-plan`)**:
    - When assigned as an approver for `test-plan`, read `01-requirements/` and
      `03-test-plan/` in `<ledger>/work-items/<id>/`.
-   - Verify every acceptance criterion and key user scenario is covered.
-   - Run `approve-stage --stage test-plan` or
-     `reject-stage --stage test-plan --reason "<concrete gaps>"`.
+   - Verify every acceptance criterion and key user scenario is covered, and
+     confirm that blocking exit criteria only include checks executable in the
+     available environment.
+   - **Review discipline**: Distinguish blocking defects from non-blocking nits.
+     If changes are required before approval, you MUST record the decision via
+     `reject-stage --stage test-plan --reason "<concrete gaps>"` — never ask for
+     revisions verbally without calling `reject-stage`. If only non-blocking
+     suggestions remain, approve with `approve-stage --comment "<notes>"`.
 3. **Delivery Acceptance Guide (`acceptance` → `06-acceptance/` bundle)**:
    - Summarize what was delivered, how the user should verify each acceptance
      criterion step-by-step, and any known caveats.

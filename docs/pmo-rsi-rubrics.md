@@ -96,3 +96,30 @@
 - **元数据归档**：每次实跑记录
   `{ skill_commit, model_matrix, tower_preset, task_id }`，并与
   `events.jsonl`、工具调用统计及最终打分一并存档用于跨版本回归。
+
+---
+
+## 6. 五、基线实跑记录（Baseline v1：24 点网页小游戏 A/B 对照）
+
+- **基准任务**：`开发一个 24 点网页小游戏，随机生成四个数，玩家用加减乘除运算得出 24。`
+- **固定变量**：同一套全 Bundle + 临时草稿 PMO
+  Skill、一致的模拟用户偏好与 Playwright 试玩验收脚本。
+
+| 对照项               | A 队（PMO 自行推断模型）                                                        | B 队（用户配置矩阵）                                                            |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 模型矩阵             | `pm=gpt-6.2-sol`, `arch=gpt-6.3-astra`, `dev=gpt-5.3-codex`, `qa=gemini-4-neon` | `pm=gemini-4-neon`, `arch=gpt-6.3-astra`, `dev=gemini-4-neon`, `qa=gpt-6.1-sol` |
+| 二元硬门禁通过       | 5 / 6（`all_decisions_on_ledger=false`：`seq 12→13` 复审未调 `reject-stage`）   | **6 / 6 全绿**                                                                  |
+| 总事件数 / 用户打扰  | 26 事件 / 3 次                                                                  | **23 事件 / 3 次**                                                              |
+| 正式打回轮次         | 4 次（Stage 3 ×1，Stage 4 ×3）                                                  | 1 次（Stage 5 ×1 → 触发 Stage 3–5 跨层联动重签）                                |
+| 最终 Playwright 验收 | 通过（4.5/5，留 P2 空解法框瑕疵）                                               | **通过（5.0/5，无瑕疵）**                                                       |
+
+**由此沉淀到 RSI v2 的改进**：
+
+1. 全角色 Review 硬约束：凡要求重提新版本必须先调用 `reject-stage --reason`
+   落盘，禁止仅口头打回；PMO 须校验 `stage.rejected` 已落盘后再派发 Proposer。
+2. QA 测试计划环境可达性规则：起草 `03-test-plan/`
+   前先核对当前环境能力，仅将当前环境可执行的验证写入 Stage
+   5 阻塞门禁，不可达的物理真机/外部浏览器复核归为 Stage 6 非阻塞补充项。
+3. 实证推荐模型矩阵（供用户级 `~/.pmo/config.json`
+   参考，Skill 本身保持零硬编码）：`pm=gemini-4-neon`, `arch=gpt-6.3-astra`,
+   `dev=gemini-4-neon`, `qa=gpt-6.1-sol`。
