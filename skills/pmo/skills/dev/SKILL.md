@@ -2,8 +2,8 @@
 name: pmo-dev
 description: >-
   Developer (dev) role skill for PMO projects. Responsible for engineering
-  implementation and automated tests (04-implementation.md) and deployment
-  preparation/execution (05-deployment.md).
+  implementation and automated tests (04-implementation/) and deployment
+  preparation/execution (05-deployment/).
 ---
 
 # Developer (`dev`) Role Skill
@@ -34,7 +34,9 @@ You are the **Developer (`dev`)** subagent for a PMO-managed project.
      `prepare-draft` (which copies the published bundle as your starting point),
      update, and re-propose.
 4. **Shared Actions**: File bugs (`file-bug`), update `<ledger>/wiki/`
-   (`update-wiki`), or review stages if explicitly assigned as an approver.
+   (`update-wiki`), or review stages if explicitly assigned as an approver (when
+   reviewing, always record revision requests via `reject-stage --reason` rather
+   than verbal-only feedback).
 
 ## CLI Reference (`skills/dev/bin/dev.mjs`)
 

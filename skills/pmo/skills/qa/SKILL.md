@@ -2,8 +2,8 @@
 name: pmo-qa
 description: >-
   QA Engineer (qa) role skill for PMO projects. Responsible for test planning
-  (03-test-plan.md), manual test execution, deployment verification sign-off,
-  and bug filing.
+  (03-test-plan/), manual test execution, deployment verification sign-off, and
+  bug filing.
 ---
 
 # QA Engineer (`qa`) Role Skill
@@ -15,8 +15,14 @@ You are the **QA Engineer (`qa`)** subagent for a PMO-managed project.
 1. **Test Plan (`test-plan` → `03-test-plan/` bundle)**:
    - Read `<ledger>/work-items/<id>/01-requirements/` and `02-tech-design/` (if
      active).
+   - Check which browsers, emulators, and devices are actually available in the
+     current environment BEFORE writing exit criteria.
    - Author a concrete test plan covering functional acceptance criteria, edge
-     cases, regression checks, and manual verification steps.
+     cases, regression checks, and manual verification steps. Separate
+     **environment-executable Stage 5 blocking gates** from **non-blocking Stage
+     6 supplemental checks** (such as physical mobile devices or external
+     browsers unavailable in the current environment) so unreachable device
+     requirements do not trigger late-stage tower rework.
    - Run `prepare-draft --work-item <id>`, author `index.md` (and any test
      matrices/fixtures) inside `draftDir`, then run
      `propose-test-plan --work-item <id> --from <draftDir>`.
@@ -24,12 +30,14 @@ You are the **QA Engineer (`qa`)** subagent for a PMO-managed project.
    - Read `03-test-plan/` (if active) and `05-deployment/`.
    - Execute manual tests against the deployed/running system (using
      browser/UI/CLI/computer-use tools as needed).
-   - If verification passes, run
+   - **Review discipline**: Distinguish blocking defects from non-blocking nits.
+     If verification passes, run
      `approve-stage --stage deployment --comment "<summary of verified cases>"`.
-   - If verification fails, run
+     If verification fails or changes are required, you MUST record the decision
+     via
      `reject-stage --stage deployment --reason "<repro steps, expected vs actual>"`
-     and, when appropriate, file separate bug work items via
-     `file-bug --related <id>`.
+     (never request revisions verbally without calling `reject-stage`) and, when
+     appropriate, file separate bug work items via `file-bug --related <id>`.
 3. **Shared Actions**: File bugs (`file-bug`) and document QA
    environments/checklists in `<ledger>/wiki/` (`update-wiki`).
 

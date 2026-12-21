@@ -138,8 +138,11 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
      the user and relay answers back to `pm` → once proposed, dispatch assigned
      approver subagent(s) (or present to user and record `pmo approve-stage` /
      `pmo reject-stage`).
-   - On rejection, dispatch the proposer subagent with the rejection reason to
-     revise and re-propose.
+   - On rejection, verify that the approver has recorded a `stage.rejected`
+     event on the ledger before dispatching the proposer to revise and
+     re-propose. Never relay verbal revision requests from an approver without
+     first having that approver run
+     `reject-stage --reason "<concrete defects>"`.
    - Repeat until the top active stage is `approved` and all children are
      complete.
 
