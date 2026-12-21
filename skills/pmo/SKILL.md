@@ -63,8 +63,19 @@ or resuming a project:
      - `arch`: Flagship reasoning model.
      - `dev`: Strong, cost-effective coding model.
      - `qa`: Cost-effective multimodal model skilled in computer use.
-3. For every role not yet pinned in `events.jsonl` (or when switching models
-   intentionally), record the choice via:
+3. **Tiered user confirmation before pinning**:
+   - **All 4 roles configured in `~/.pmo/config.json` and available**: Treat as
+     explicit user preference — pin them directly via `set-role-model` without
+     an extra confirmation round, and briefly report the active model matrix in
+     your first message to the user.
+   - **Any role unconfigured or unavailable (requiring provider inference)**, or
+     **when changing a model mid-project**: You MUST present the proposed model
+     matrix (model ID, source, and brief rationale) to the user and obtain
+     explicit confirmation (or overrides) BEFORE calling `set-role-model` and
+     BEFORE dispatching any subagent.
+   - **Resuming an existing project** whose models are already pinned in
+     `events.jsonl`: Keep them without re-asking.
+4. After resolving/confirming, record each pinned/updated role via:
    ```sh
    node <pmo-skill-dir>/bin/pmo.mjs set-role-model --ledger <ledger> --role <pm|arch|dev|qa> --model <model-id> --reason "<why>"
    ```
@@ -129,8 +140,11 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
      `node <pmo-skill-dir>/bin/pmo.mjs init-project --goal "<one-sentence goal>" [--project <slug>] [--ledger <path>]`
    - Existing project:
      `node <pmo-skill-dir>/bin/pmo.mjs show-status --ledger <path>`
-2. **Pin role models**: Resolve and record models for `pm`, `arch`, `dev`, `qa`
-   via `set-role-model`.
+2. **Confirm & pin role models**: Resolve candidate models for `pm`, `arch`,
+   `dev`, `qa`. If all 4 come from `~/.pmo/config.json` and are available, pin
+   them via `set-role-model` directly and report them in your first message; if
+   any role requires provider inference (or mid-project replacement), confirm
+   with the user first before pinning and dispatching subagents.
 3. **Create work items & configure towers**: Use `create-work-item` /
    `file-bug`, `configure-tower`, and `set-stage-approvers`.
 4. **Orchestrate stage-by-stage**:
