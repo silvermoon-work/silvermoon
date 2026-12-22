@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 import {
+  actionAddDirective,
   actionConfigureTower,
   actionCreateWorkItem,
   actionInitProject,
   actionListRoleModels,
   actionListWorkItems,
+  actionNextAction,
+  actionPauseRunner,
+  actionResumeRunner,
   actionReviewStage,
   actionSetRoleModel,
   actionSetStageApprovers,
   actionShowStatus,
   actionShowWorkItem,
   actionUpdateWiki,
+  actionWaitEvent,
   runRoleCli,
 } from "../lib/core.mjs";
 
@@ -89,6 +94,29 @@ const commands = {
     summary:
       "Show detailed Consensus Tower state for a work item (--work-item <id>)",
     run: ({ flags }) => actionShowWorkItem({ flags }),
+  },
+  "add-directive": {
+    summary:
+      "Post a steering directive for a role (--text <text> [--work-item <id>] [--role all|pm|arch|dev|qa])",
+    run: ({ flags }) => actionAddDirective({ flags, actor: "pmo" }),
+  },
+  "pause-runner": {
+    summary: "Pause the deterministic Runner loop ([--reason <text>])",
+    run: ({ flags }) => actionPauseRunner({ flags, actor: "pmo" }),
+  },
+  "resume-runner": {
+    summary: "Resume the deterministic Runner loop ([--reason <text>])",
+    run: ({ flags }) => actionResumeRunner({ flags, actor: "pmo" }),
+  },
+  "next-action": {
+    summary:
+      "Deterministically compute the next dispatch/need-user/paused/escalate/done action ([--max-rejections <n>])",
+    run: ({ flags }) => actionNextAction({ flags }),
+  },
+  "wait-event": {
+    summary:
+      "Block like OS select() until a matching ledger event occurs ([--after-seq <n>] [--filter <csv>] [--timeout <sec>])",
+    run: ({ flags }) => actionWaitEvent({ flags }),
   },
 };
 

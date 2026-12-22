@@ -40,10 +40,12 @@ import {
   assertValidStage,
   compareWorkItemIds,
   defaultTowerConfig,
+  getPendingDirectives,
   getPreviousActiveStage,
   normalizeWorkItemId,
   reduceEvents,
 } from "./tower.mjs";
+import { enforceDirectivesPiggyback } from "./dual-loop.mjs";
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -515,6 +517,13 @@ export async function actionPrepareDraft({ flags, actor, defaultStageId }) {
     }
   }
 
+  const pendingDirectives = getPendingDirectives(state, id, actor).map((d) => ({
+    seq: d.seq,
+    id: d.id,
+    text: d.text,
+    ts: d.ts,
+  }));
+
   printResult(
     flags,
     {
@@ -526,6 +535,7 @@ export async function actionPrepareDraft({ flags, actor, defaultStageId }) {
       deliverable: stageDef ? stageDef.deliverable : null,
       stageDir,
       copiedFromPublished,
+      pendingDirectives,
     },
     (r) => {
       const lines = [
@@ -537,6 +547,12 @@ export async function actionPrepareDraft({ flags, actor, defaultStageId }) {
         lines.push(
           `  stageDir:  ${r.stageDir} (${r.copiedFromPublished ? "copied from published" : "new scaffold"})`,
         );
+      }
+      if (r.pendingDirectives.length > 0) {
+        lines.push(`  pendingDirectives (${r.pendingDirectives.length}):`);
+        for (const d of r.pendingDirectives) {
+          lines.push(`    - [seq=${d.seq} ${d.id}] ${d.text}`);
+        }
       }
       return lines.join("\n");
     },
@@ -572,6 +588,15 @@ export async function actionProposeStage({ flags, actor, stageId }) {
       `Cannot propose "${stageDef.id}" for work item ${id}: prerequisite stage "${prevActive.id}" is "${prevActive.status}" (must be "approved").`,
     );
   }
+
+  const guard = enforceDirectivesPiggyback({
+    ledgerDir,
+    state,
+    workItemId: id,
+    role: actor,
+    flags,
+  });
+  if (guard.blocked) return;
 
   const rawFrom = resolve(
     requireString(
@@ -656,14 +681,38 @@ export async function actionReadContext({ flags, actor }) {
   const exists = existsSync(filePath);
   const content = exists ? readFileSync(filePath, "utf8") : "";
   const cid = exists ? await computeFileCid(filePath) : null;
+  const pendingDirectives = getPendingDirectives(state, id, actor).map((d) => ({
+    seq: d.seq,
+    id: d.id,
+    text: d.text,
+    ts: d.ts,
+  }));
   printResult(
     flags,
-    { id, role: actor, path: filePath, exists, cid, content },
+    {
+      id,
+      role: actor,
+      path: filePath,
+      exists,
+      cid,
+      content,
+      pendingDirectives,
+    },
     (r) => {
+      const dirLines =
+        r.pendingDirectives.length > 0
+          ? [
+              "",
+              `Pending directives (${r.pendingDirectives.length}):`,
+              ...r.pendingDirectives.map(
+                (d) => `  - [seq=${d.seq} ${d.id}] ${d.text}`,
+              ),
+            ].join("\n")
+          : "";
       if (!r.exists) {
-        return `Context note for ${r.id}/${r.role} does not exist yet (${r.path}).`;
+        return `Context note for ${r.id}/${r.role} does not exist yet (${r.path}).${dirLines}`;
       }
-      return `# Context ${r.id}/${r.role} (cid=${r.cid})\n# Path: ${r.path}\n\n${r.content}`;
+      return `# Context ${r.id}/${r.role} (cid=${r.cid})\n# Path: ${r.path}\n\n${r.content}${dirLines}`;
     },
   );
 }
@@ -844,6 +893,14 @@ export async function actionReviewStage({
       `Stage "${stageDef.id}" for work item ${id} is blocked by incomplete children: ${stageState.blockedByChildren.join(", ")}.`,
     );
   }
+  const guard = enforceDirectivesPiggyback({
+    ledgerDir,
+    state,
+    workItemId: id,
+    role: actor,
+    flags,
+  });
+  if (guard.blocked) return;
   if (
     !stageState.currentCid ||
     stageState.status === "pending" ||

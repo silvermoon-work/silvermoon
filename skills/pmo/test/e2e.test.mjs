@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -940,6 +940,231 @@ test("Context note CAS optimistic locking, concurrent CONFLICT with theirs/base 
     assert.equal(finalRead.cid, merged.cid);
     assert.ok(finalRead.content.includes("Plan X -> Plan Y"));
     assert.ok(finalRead.content.includes("Verify timeout boundary for Plan Y"));
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("Dual-loop control plane: next-action, pause/resume, piggyback directives guard, wait-event select(), and deterministic runner.mjs", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-dualloop-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  const runnerBin = join(rootDir, "bin", "runner.mjs");
+  try {
+    const init = runCli(
+      "pmo",
+      ["init-project", "--goal", "Dual-loop test", "--project", "dl-demo"],
+      env,
+    );
+    const ledger = init.ledgerDir;
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI1"],
+      env,
+    );
+
+    // 1. next-action starts at pm proposing requirements
+    const na1 = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(na1.kind, "dispatch");
+    assert.equal(na1.role, "pm");
+    assert.equal(na1.stage, "requirements");
+    assert.equal(na1.action, "propose");
+
+    // 2. pause-runner & resume-runner
+    runCli(
+      "pmo",
+      ["pause-runner", "--ledger", ledger, "--reason", "Human review"],
+      env,
+    );
+    const naPaused = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(naPaused.kind, "paused");
+    runCli("pmo", ["resume-runner", "--ledger", ledger], env);
+
+    // Propose & approve requirements so Stage 2 (tech-design) becomes active
+    draftAndPropose("pm", "propose-requirements", {
+      ledger,
+      workItem: "1",
+      stage: "requirements",
+      content: "# Req v1",
+      env,
+    });
+    const naNeedUser = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(naNeedUser.kind, "need-user");
+    assert.equal(naNeedUser.stage, "requirements");
+
+    // 3. wait-event (OS select()) wakes immediately when stage.approved is appended concurrently
+    const waitChild = spawn(
+      process.execPath,
+      [
+        CLI.pmo,
+        "wait-event",
+        "--ledger",
+        ledger,
+        "--after-seq",
+        String(naNeedUser.latestSeq),
+        "--filter",
+        "stage.approved",
+        "--timeout",
+        "10",
+        "--json",
+      ],
+      { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let waitStdout = "";
+    waitChild.stdout.on("data", (chunk) => {
+      waitStdout += String(chunk);
+    });
+    const waitExit = new Promise((res) => waitChild.on("close", res));
+
+    await new Promise((r) => setTimeout(r, 250));
+    runCli(
+      "pmo",
+      [
+        "approve-stage",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--stage",
+        "requirements",
+      ],
+      env,
+    );
+    const waitCode = await waitExit;
+    assert.equal(waitCode, 0);
+    const waitRes = JSON.parse(waitStdout);
+    assert.equal(waitRes.matched, true);
+    assert.equal(waitRes.timedOut, false);
+    assert.ok(
+      waitRes.reasons.some((r) => r.startsWith("event:stage.approved@")),
+    );
+
+    // 4. Piggyback directive guard: add directive for arch -> prepare-draft shows it -> propose without --ack-directives is BLOCKED!
+    const dirEv = runCli(
+      "pmo",
+      [
+        "add-directive",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--role",
+        "arch",
+        "--text",
+        "Use pure ESM without build step",
+      ],
+      env,
+    );
+    const archDraft = runCli(
+      "arch",
+      [
+        "prepare-draft",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--stage",
+        "tech-design",
+      ],
+      env,
+    );
+    assert.equal(archDraft.pendingDirectives.length, 1);
+    assert.equal(archDraft.pendingDirectives[0].seq, dirEv.seq);
+    writeFileSync(
+      join(archDraft.stageDir, "index.md"),
+      "# Tech Design v1",
+      "utf8",
+    );
+
+    let blockedErr = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          CLI.arch,
+          "propose-tech-design",
+          "--ledger",
+          ledger,
+          "--work-item",
+          "1",
+          "--from",
+          archDraft.draftDir,
+          "--json",
+        ],
+        {
+          env: { ...process.env, ...env },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (err) {
+      blockedErr = err;
+    }
+    assert.ok(
+      blockedErr && blockedErr.status === 1,
+      "Expected NEW_DIRECTIVES exit 1",
+    );
+    const blockedJson = JSON.parse(blockedErr.stdout);
+    assert.equal(blockedJson.status, "NEW_DIRECTIVES");
+    assert.equal(blockedJson.latestDirectiveSeq, dirEv.seq);
+
+    // Retry with --ack-directives <seq> -> succeeds!
+    const tdOk = runCli(
+      "arch",
+      [
+        "propose-tech-design",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--from",
+        archDraft.draftDir,
+        "--ack-directives",
+        String(dirEv.seq),
+      ],
+      env,
+    );
+    assert.equal(tdOk.status, "approved"); // tech-design has 0 approvers -> auto-approved
+    runCli("arch", ["cleanup-draft", "--from", archDraft.draftDir], env);
+
+    // 5. Deterministic runner.mjs executes Stages 3..6 automatically with a mock adapter and stops cleanly at need-user (acceptance)
+    const mockAdapterPath = join(tempHome, "mock-adapter.mjs");
+    writeFileSync(
+      mockAdapterPath,
+      `import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+let raw = "";
+for await (const c of process.stdin) raw += c;
+const pkt = JSON.parse(raw);
+const run = (args) => JSON.parse(execFileSync(process.execPath, [pkt.cliPath, ...args, "--ledger", pkt.ledgerDir, "--json"], { encoding: "utf8" }));
+if (pkt.action === "propose") {
+  const d = run(["prepare-draft", "--work-item", pkt.workItemId, "--stage", pkt.stage]);
+  writeFileSync(join(d.stageDir, "index.md"), "# Auto " + pkt.stage, "utf8");
+  run(["propose-" + pkt.stage, "--work-item", pkt.workItemId, "--from", d.draftDir]);
+  run(["cleanup-draft", "--from", d.draftDir]);
+} else if (pkt.action === "review") {
+  run(["approve-stage", "--work-item", pkt.workItemId, "--stage", pkt.stage]);
+}
+`,
+      "utf8",
+    );
+
+    const runnerOut = execFileSync(
+      process.execPath,
+      [
+        runnerBin,
+        "--ledger",
+        ledger,
+        "--adapter",
+        `node "${mockAdapterPath}"`,
+        "--json",
+      ],
+      { env: { ...process.env, ...env }, encoding: "utf8" },
+    );
+    const runnerRes = JSON.parse(runnerOut);
+    assert.equal(runnerRes.status, "need-user");
+    assert.equal(runnerRes.action.stage, "acceptance");
+    assert.equal(runnerRes.stepsExecuted, 7); // test-plan(propose+review), impl(propose+review), deploy(propose+review), acceptance(propose)
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }

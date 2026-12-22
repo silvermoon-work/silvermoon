@@ -261,3 +261,13 @@ env var) and `--json`:
 - `show-status`
 - `list-work-items [--kind feature|task|bug] [--parent <id>] [--incomplete]`
 - `show-work-item --work-item <id>`
+- `next-action [--max-rejections <n>]` _(deterministic scheduler returning
+  `dispatch` / `need-user` / `paused` / `escalate` / `done`)_
+- `add-directive --text <text> [--work-item <id>] [--role all|pm|arch|dev|qa]`
+  _(post steering instructions piggybacked on role CLI calls; write commands
+  enforce `--ack-directives <seq>`)_
+- `pause-runner [--reason <text>]` / `resume-runner [--reason <text>]`
+- `wait-event [--after-seq <n>] [--filter <csv>] [--timeout <sec>]` _(OS
+  `select()`-style blocker over `events.jsonl` for reactive status updates)_
+- Deterministic Runner:
+  `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter "<cmd>" [--repo <path>] [--max-steps <n>] [--dry-run]`

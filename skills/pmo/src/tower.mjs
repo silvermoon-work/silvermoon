@@ -135,6 +135,9 @@ export function reduceEvents(events) {
   };
   const roleModels = {};
   const wiki = {};
+  const runner = { paused: false, reason: null, updatedAt: null, seq: 0 };
+  const directives = [];
+  const directiveMap = new Map();
   const rawItems = new Map();
   let maxWorkItemNum = 0;
 
@@ -200,6 +203,7 @@ export function reduceEvents(events) {
           stageApprovers,
           proposals: {},
           reviews: {}, // stageId -> cid -> approverRole -> { decision, comment/reason, ts, actor }
+          rejectionCounts: {},
         });
         break;
       }
@@ -256,6 +260,61 @@ export function reduceEvents(events) {
           ts: ev.ts,
           actor: ev.actor,
         };
+        item.rejectionCounts[p.stage] =
+          (item.rejectionCounts[p.stage] || 0) + 1;
+        break;
+      }
+      case "directive.added": {
+        const workItemId = p.workItemId
+          ? normalizeWorkItemId(p.workItemId)
+          : null;
+        const dirId = String(p.id || `dir-${ev.seq}`);
+        const entry = {
+          seq: ev.seq,
+          id: dirId,
+          workItemId,
+          role: String(p.role || "all").toLowerCase(),
+          text: String(p.text || ""),
+          ts: ev.ts,
+          actor: ev.actor,
+          ackedBy: {},
+        };
+        directives.push(entry);
+        directiveMap.set(dirId, entry);
+        break;
+      }
+      case "directive.acked": {
+        const role = String(p.role || ev.actor || "").toLowerCase();
+        const upToSeq = Number.isInteger(p.upToSeq) ? p.upToSeq : null;
+        if (p.directiveId && directiveMap.has(p.directiveId)) {
+          directiveMap.get(p.directiveId).ackedBy[role] = {
+            seq: ev.seq,
+            ts: ev.ts,
+            actor: ev.actor,
+          };
+        } else if (upToSeq !== null) {
+          const wi = p.workItemId ? normalizeWorkItemId(p.workItemId) : null;
+          for (const d of directives) {
+            if (d.seq > upToSeq) continue;
+            if (wi && d.workItemId && d.workItemId !== wi) continue;
+            if (d.role !== "all" && d.role !== role) continue;
+            d.ackedBy[role] = { seq: ev.seq, ts: ev.ts, actor: ev.actor };
+          }
+        }
+        break;
+      }
+      case "runner.paused": {
+        runner.paused = true;
+        runner.reason = p.reason || null;
+        runner.updatedAt = ev.ts;
+        runner.seq = ev.seq;
+        break;
+      }
+      case "runner.resumed": {
+        runner.paused = false;
+        runner.reason = p.reason || null;
+        runner.updatedAt = ev.ts;
+        runner.seq = ev.seq;
         break;
       }
       default:
@@ -394,6 +453,7 @@ export function reduceEvents(events) {
         reviews: activeReviews,
         pendingApprovers,
         rejections,
+        rejectionCount: raw.rejectionCounts[def.id] || 0,
         blockedByChildren,
       };
       stages.push(stageState);
@@ -437,10 +497,23 @@ export function reduceEvents(events) {
     project,
     roleModels,
     wiki,
+    runner,
+    directives,
     workItems: computed,
     nextWorkItemId: formatWorkItemId(maxWorkItemNum + 1),
     eventCount: events.length,
+    latestSeq: events.length > 0 ? events[events.length - 1].seq : 0,
   };
+}
+
+export function getPendingDirectives(state, workItemId, role) {
+  const wi = workItemId ? normalizeWorkItemId(workItemId) : null;
+  const r = String(role || "").toLowerCase();
+  return (state.directives || []).filter((d) => {
+    if (wi && d.workItemId && d.workItemId !== wi) return false;
+    if (d.role !== "all" && d.role !== r) return false;
+    return !d.ackedBy[r];
+  });
 }
 
 export function getPreviousActiveStage(workItemState, stageId) {
