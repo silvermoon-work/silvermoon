@@ -116,6 +116,13 @@ export function computeNextAction(
   const escalations = [];
 
   for (const wi of ordered) {
+    const towerSummary = wi.stages.map((s) => ({
+      stage: s.id,
+      status: s.status,
+      skipped: s.skipped,
+      proposer: s.proposer,
+      approvers: s.approvers,
+    }));
     const activeStages = wi.stages.filter((s) => !s.skipped);
     const nextStage = activeStages.find((s) => s.status !== "approved");
     if (!nextStage) continue;
@@ -138,6 +145,7 @@ export function computeNextAction(
         stage: nextStage.id,
         rejectionCount: nextStage.rejectionCount,
         latestReason: latestRej ? latestRej.reason : null,
+        towerSummary,
         latestSeq,
       });
       continue;
@@ -169,6 +177,7 @@ export function computeNextAction(
           : null,
         pendingDirectives,
         rejectionReason: latestRej ? latestRej.reason : null,
+        towerSummary,
         latestSeq,
       });
       continue;
@@ -200,6 +209,7 @@ export function computeNextAction(
             ? getContextFilePath(ledgerDir, wi.id, role)
             : null,
           pendingDirectives,
+          towerSummary,
           latestSeq,
         });
       } else if (nextStage.pendingApprovers.includes("user")) {

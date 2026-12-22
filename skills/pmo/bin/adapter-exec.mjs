@@ -30,18 +30,30 @@ const directiveBlock =
       ].join("\n")
     : "";
 
+const towerBlock =
+  Array.isArray(pkt.towerSummary) && pkt.towerSummary.length > 0
+    ? [
+        "### Work Item Consensus Tower Roadmap (check active vs skipped stages)",
+        ...pkt.towerSummary.map(
+          (s) =>
+            `- ${s.stage}: ${s.skipped ? "SKIPPED" : s.status} (proposer=${s.proposer}, approvers=[${(s.approvers || []).join(",") || "none"}])`,
+        ),
+      ].join("\n")
+    : "";
+
 const prompt = [
   `You are the "${pkt.role}" subagent for PMO Work Item #${pkt.workItemId} (${pkt.workItemTitle || ""}).`,
   `1. First read your role skill file: ${pkt.skillPath}`,
   `2. Use ONLY your role CLI: ${pkt.cliPath} with --ledger "${pkt.ledgerDir}"`,
   `3. Target repo: ${pkt.repoDir}`,
-  `4. Role context note: ${pkt.contextPath} (manage via read-context / prepare-draft -> commit-context --cleanup).`,
+  `4. Role context note: ${pkt.contextPath} (manage via read-context / prepare-draft -> commit-context).`,
   `5. Required action: ${pkt.action} stage "${pkt.stage}"${pkt.cid ? ` (cid=${pkt.cid})` : ""}.`,
+  towerBlock,
   pkt.rejectionReason
     ? `Previous rejection reason to address: ${pkt.rejectionReason}`
     : "",
   directiveBlock,
-  "Record the resulting transition on the ledger via your role CLI before finishing, and always clean up your temporary draftDir (commit-context --cleanup or cleanup-draft --from <draftDir>).",
+  "Record the resulting transition on the ledger via your role CLI before finishing, and commit/clean up your temporary draftDir.",
 ]
   .filter(Boolean)
   .join("\n\n");

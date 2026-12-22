@@ -220,8 +220,14 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
        architectural trade-offs.
      - `test-plan`: skip when automated unit tests suffice; keep when manual,
        end-to-end, or cross-environment verification is needed.
-     - `deployment`: skip for libraries, docs, or config changes with no
-       deployed runtime environment.
+     - `deployment`: **do NOT skip for interactive web UIs or running services**
+       that require independent QA verification (Stage 5 is QA's verification
+       gate). Skip only for pure libraries, scripts, or docs — or follow QA's
+       explicit deployment recommendation in `03-test-plan`. If `arch` flags
+       missing runtime verification during `implementation` review while
+       `deployment` is skipped, re-enable `deployment`
+       (`configure-tower --enable deployment`) or add `qa` to `implementation`
+       approvers.
      - `acceptance`: propose whether the user wants to sign off directly, or
        **delegate `acceptance`** (e.g. to `qa` / `pm` / `--none`, or roll child
        acceptance up to a parent milestone) for simple or internal items.

@@ -798,13 +798,16 @@ test("Context note CAS optimistic locking, concurrent CONFLICT with theirs/base 
         "1",
         "--from",
         d0.draftDir,
-        "--cleanup",
       ],
       env,
     );
     assert.equal(c0.status, "OK");
     assert.match(c0.cid, /^bafy/);
-    assert.equal(c0.draftCleaned, true);
+    assert.equal(
+      c0.draftCleaned,
+      true,
+      "commit-context should auto-clean draftDir by default",
+    );
     assert.equal(existsSync(d0.draftDir), false);
 
     // Two concurrent subagents A and B both start from baseCid = c0.cid
@@ -968,6 +971,8 @@ test("Dual-loop control plane: next-action, pause/resume, piggyback directives g
     assert.equal(na1.role, "pm");
     assert.equal(na1.stage, "requirements");
     assert.equal(na1.action, "propose");
+    assert.equal(Array.isArray(na1.towerSummary), true);
+    assert.equal(na1.towerSummary.length, 6);
 
     // 2. pause-runner & resume-runner
     runCli(

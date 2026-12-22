@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -830,9 +831,16 @@ export async function actionCommitContext({ flags, actor }) {
   }
 
   let draftCleaned = false;
-  if (flags.cleanup === true && isInsideManagedDrafts(draftDir)) {
-    rmSync(draftDir, { recursive: true, force: true });
-    draftCleaned = true;
+  if (flags["keep-draft"] !== true && isInsideManagedDrafts(draftDir)) {
+    const stagesDir = join(draftDir, "stages");
+    const hasPendingStages =
+      existsSync(stagesDir) && readdirSync(stagesDir).length > 0;
+    if (hasPendingStages) {
+      rmSync(ctxDir, { recursive: true, force: true });
+    } else {
+      rmSync(draftDir, { recursive: true, force: true });
+      draftCleaned = true;
+    }
   } else {
     writeFileSync(basePath, oursText, "utf8");
     writeFileSync(

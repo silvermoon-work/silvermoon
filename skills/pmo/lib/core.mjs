@@ -9547,6 +9547,13 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
   const needUsers = [];
   const escalations = [];
   for (const wi of ordered) {
+    const towerSummary = wi.stages.map((s) => ({
+      stage: s.id,
+      status: s.status,
+      skipped: s.skipped,
+      proposer: s.proposer,
+      approvers: s.approvers
+    }));
     const activeStages = wi.stages.filter((s) => !s.skipped);
     const nextStage = activeStages.find((s) => s.status !== "approved");
     if (!nextStage) continue;
@@ -9562,6 +9569,7 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
         stage: nextStage.id,
         rejectionCount: nextStage.rejectionCount,
         latestReason: latestRej ? latestRej.reason : null,
+        towerSummary,
         latestSeq
       });
       continue;
@@ -9585,6 +9593,7 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
         contextPath: ledgerDir ? getContextFilePath(ledgerDir, wi.id, role) : null,
         pendingDirectives,
         rejectionReason: latestRej ? latestRej.reason : null,
+        towerSummary,
         latestSeq
       });
       continue;
@@ -9611,6 +9620,7 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
           cliPath: join6(skillRoot, "skills", role, "bin", `${role}.mjs`),
           contextPath: ledgerDir ? getContextFilePath(ledgerDir, wi.id, role) : null,
           pendingDirectives,
+          towerSummary,
           latestSeq
         });
       } else if (nextStage.pendingApprovers.includes("user")) {
@@ -9778,7 +9788,13 @@ async function actionActivateWorkItem({ flags, actor }) {
   const updated = loadState(ledgerDir).state.workItems.get(id);
   printOut(
     flags,
-    { id, scheduleState: updated.scheduleState, dependsOn, event, workItem: updated },
+    {
+      id,
+      scheduleState: updated.scheduleState,
+      dependsOn,
+      event,
+      workItem: updated
+    },
     (r) => `Activated work item ${r.id}${r.dependsOn.length ? ` (dependsOn=[${r.dependsOn.join(", ")}])` : ""}`
   );
 }
@@ -10078,6 +10094,7 @@ import {
   existsSync as existsSync6,
   mkdirSync as mkdirSync3,
   mkdtempSync,
+  readdirSync as readdirSync2,
   readFileSync as readFileSync5,
   renameSync as renameSync2,
   rmSync as rmSync2,
@@ -10766,9 +10783,15 @@ async function actionCommitContext({ flags, actor }) {
     return;
   }
   let draftCleaned = false;
-  if (flags.cleanup === true && isInsideManagedDrafts(draftDir)) {
-    rmSync2(draftDir, { recursive: true, force: true });
-    draftCleaned = true;
+  if (flags["keep-draft"] !== true && isInsideManagedDrafts(draftDir)) {
+    const stagesDir = join7(draftDir, "stages");
+    const hasPendingStages = existsSync6(stagesDir) && readdirSync2(stagesDir).length > 0;
+    if (hasPendingStages) {
+      rmSync2(ctxDir, { recursive: true, force: true });
+    } else {
+      rmSync2(draftDir, { recursive: true, force: true });
+      draftCleaned = true;
+    }
   } else {
     writeFileSync3(basePath, oursText, "utf8");
     writeFileSync3(
