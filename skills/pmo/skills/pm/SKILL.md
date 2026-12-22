@@ -96,6 +96,10 @@ Always pass `--ledger <path>` (add `--json` when structured output helps).
 - `approve-stage --work-item <id> --stage <stage> [--cid <cid>] [--comment <text>]`
 - `reject-stage --work-item <id> --stage <stage> --reason <text> [--cid <cid>]`
 - `file-bug --title <text> [--parent <id>] [--related <id>] [--description <text>]`
+- `enable-stage --work-item <id> --stage <s1,s2>` _(monotonic tightening:
+  re-enable skipped stages)_
+- `add-approver --work-item <id> --stage <stage> --approver <r1,r2>` _(monotonic
+  tightening: add approvers without removing existing ones)_
 - `update-wiki [--summary <text>]`
 - `show-work-item --work-item <id>`
 - `list-work-items [--kind feature|task|bug] [--parent <id>] [--incomplete]`

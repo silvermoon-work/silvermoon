@@ -421,6 +421,84 @@ export async function actionSetStageApprovers({ flags, actor }) {
   );
 }
 
+export async function actionEnableStage({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const state = loadState(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID"),
+  );
+  const wi = state.workItems.get(id);
+  if (!wi) throw new Error(`Work item "${id}" does not exist.`);
+
+  const toEnable = asArray(flags.stage);
+  if (toEnable.length === 0) {
+    throw new Error("Provide --stage <stage1,stage2> to enable.");
+  }
+  for (const s of toEnable) assertValidStage(s);
+
+  const currentSkipped = new Set(
+    wi.stages.filter((s) => s.skipped).map((s) => s.id),
+  );
+  for (const s of toEnable) currentSkipped.delete(s);
+
+  const skippedStages = STAGES.filter((s) => currentSkipped.has(s.id)).map(
+    (s) => s.id,
+  );
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.tower.configured",
+    actor,
+    payload: { id, skippedStages },
+  });
+  const updated = loadState(ledgerDir).workItems.get(id);
+  printResult(
+    flags,
+    { id, enabled: toEnable, skippedStages, event, workItem: updated },
+    (r) =>
+      `Enabled stage(s) [${r.enabled.join(", ")}] on work item ${r.id}\n${formatWorkItemHuman(r.workItem)}`,
+  );
+}
+
+export async function actionAddApprover({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const state = loadState(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID"),
+  );
+  const wi = state.workItems.get(id);
+  if (!wi) throw new Error(`Work item "${id}" does not exist.`);
+
+  const stageDef = assertValidStage(requireString(flags, "stage", "stage ID"));
+  const rawAdd = asArray(flags.approver ?? flags.approvers);
+  if (rawAdd.length === 0) {
+    throw new Error(
+      "Provide --approver <role> (or --approvers <r1,r2>) to add.",
+    );
+  }
+  const toAdd = assertValidApprovers(rawAdd);
+  const stageState = wi.stages.find((s) => s.id === stageDef.id);
+  const merged = assertValidApprovers([...stageState.approvers, ...toAdd]);
+
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.stage.approvers.set",
+    actor,
+    payload: { id, stage: stageDef.id, approvers: merged },
+  });
+  const updated = loadState(ledgerDir).workItems.get(id);
+  printResult(
+    flags,
+    {
+      id,
+      stage: stageDef.id,
+      added: toAdd,
+      approvers: merged,
+      event,
+      workItem: updated,
+    },
+    (r) =>
+      `Added approver(s) [${r.added.join(", ")}] to ${r.id}/${r.stage} -> [${r.approvers.join(", ")}]\n${formatWorkItemHuman(r.workItem)}`,
+  );
+}
+
 function getManagedDraftsRoot() {
   return resolve(getPmoHome(), "drafts");
 }

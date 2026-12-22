@@ -1632,6 +1632,54 @@ test("Backlog & active DAG scheduling: default backlog, activate with dependsOn,
     const naUnlocked = runCli("pmo", ["next-action", "--ledger", ledger], env);
     assert.equal(naUnlocked.kind, "dispatch");
     assert.equal(naUnlocked.workItemId, "2");
+
+    // 7. Monotonic tightening available to all roles: dev re-enables deployment & arch adds qa approver to implementation without removing arch
+    runCli(
+      "pmo",
+      [
+        "configure-tower",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--skip",
+        "deployment",
+      ],
+      env,
+    );
+    const reEnabled = runCli(
+      "dev",
+      [
+        "enable-stage",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--stage",
+        "deployment",
+      ],
+      env,
+    );
+    assert.equal(
+      reEnabled.workItem.stages.find((s) => s.id === "deployment").skipped,
+      false,
+    );
+    const addedApp = runCli(
+      "arch",
+      [
+        "add-approver",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--stage",
+        "implementation",
+        "--approver",
+        "qa",
+      ],
+      env,
+    );
+    assert.deepEqual(addedApp.approvers, ["arch", "qa"]);
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }
