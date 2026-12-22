@@ -12,11 +12,11 @@ var __export = (target, all) => {
   for (var name5 in all)
     __defProp(target, name5, { get: all[name5], enumerable: true });
 };
-var __copyProps = (to, from7, except, desc) => {
-  if (from7 && typeof from7 === "object" || typeof from7 === "function") {
-    for (let key of __getOwnPropNames(from7))
+var __copyProps = (to, from5, except, desc) => {
+  if (from5 && typeof from5 === "object" || typeof from5 === "function") {
+    for (let key of __getOwnPropNames(from5))
       if (!__hasOwnProp.call(to, key) && key !== except)
-        __defProp(to, key, { get: () => from7[key], enumerable: !(desc = __getOwnPropDesc(from7, key)) || desc.enumerable });
+        __defProp(to, key, { get: () => from5[key], enumerable: !(desc = __getOwnPropDesc(from5, key)) || desc.enumerable });
   }
   return to;
 };
@@ -29,9 +29,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/sparse-array/index.js
+// node_modules/.pnpm/sparse-array@1.3.2/node_modules/sparse-array/index.js
 var require_sparse_array = __commonJS({
-  "node_modules/sparse-array/index.js"(exports, module) {
+  "node_modules/.pnpm/sparse-array@1.3.2/node_modules/sparse-array/index.js"(exports, module) {
     "use strict";
     var BITS_PER_BYTE = 7;
     module.exports = class SparseArray {
@@ -250,7 +250,7 @@ var require_sparse_array = __commonJS({
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-// node_modules/it-batch/dist/src/index.js
+// node_modules/.pnpm/it-batch@3.0.11/node_modules/it-batch/dist/src/index.js
 function isAsyncIterable(thing) {
   return thing[Symbol.asyncIterator] != null;
 }
@@ -301,7 +301,7 @@ function batch(source, size = 1) {
 }
 var src_default = batch;
 
-// node_modules/it-parallel-batch/dist/src/index.js
+// node_modules/.pnpm/it-parallel-batch@3.0.11/node_modules/it-parallel-batch/dist/src/index.js
 async function* parallelBatch(source, size = 1) {
   for await (const tasks of src_default(source, size)) {
     const things = tasks.map(async (p) => {
@@ -318,15 +318,15 @@ async function* parallelBatch(source, size = 1) {
   }
 }
 
-// node_modules/uint8arrays/dist/src/alloc.node.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/alloc.node.js
 import { Buffer as Buffer2 } from "node:buffer";
 
-// node_modules/uint8arrays/dist/src/util/as-uint8array.node.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/util/as-uint8array.node.js
 function asUint8Array(buf) {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
-// node_modules/uint8arrays/dist/src/alloc.node.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/alloc.node.js
 function alloc(size = 0) {
   return asUint8Array(Buffer2.alloc(size));
 }
@@ -334,13 +334,13 @@ function allocUnsafe(size = 0) {
   return asUint8Array(Buffer2.allocUnsafe(size));
 }
 
-// node_modules/uint8arrays/dist/src/concat.node.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/concat.node.js
 import { Buffer as Buffer3 } from "node:buffer";
-function concat(arrays, length6) {
-  return asUint8Array(Buffer3.concat(arrays, length6));
+function concat(arrays, length4) {
+  return asUint8Array(Buffer3.concat(arrays, length4));
 }
 
-// node_modules/uint8arrays/dist/src/equals.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/equals.js
 function equals(a, b) {
   if (a === b) {
     return true;
@@ -356,7 +356,7 @@ function equals(a, b) {
   return true;
 }
 
-// node_modules/uint8arraylist/dist/src/index.js
+// node_modules/.pnpm/uint8arraylist@2.4.9/node_modules/uint8arraylist/dist/src/index.js
 var symbol = Symbol.for("@achingbrain/uint8arraylist");
 function findBufAndOffset(bufs, index) {
   if (index == null || index < 0) {
@@ -405,13 +405,13 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * Add all `bufs` to the end of this Uint8ArrayList
    */
   appendAll(bufs) {
-    let length6 = 0;
+    let length4 = 0;
     for (const buf of bufs) {
       if (buf instanceof Uint8Array) {
-        length6 += buf.byteLength;
+        length4 += buf.byteLength;
         this.bufs.push(buf);
       } else if (isUint8ArrayList(buf)) {
-        length6 += buf.byteLength;
+        length4 += buf.byteLength;
         for (const chunk of buf.bufs) {
           this.bufs.push(chunk);
         }
@@ -419,7 +419,7 @@ var Uint8ArrayList = class _Uint8ArrayList {
         throw new Error("Could not append value, must be an Uint8Array or a Uint8ArrayList");
       }
     }
-    this.length += length6;
+    this.length += length4;
   }
   /**
    * Add one or more `bufs` to the start of this Uint8ArrayList
@@ -431,19 +431,19 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * Add all `bufs` to the start of this Uint8ArrayList
    */
   prependAll(bufs) {
-    let length6 = 0;
+    let length4 = 0;
     for (const buf of bufs.reverse()) {
       if (buf instanceof Uint8Array) {
-        length6 += buf.byteLength;
+        length4 += buf.byteLength;
         this.bufs.unshift(buf);
       } else if (isUint8ArrayList(buf)) {
-        length6 += buf.byteLength;
+        length4 += buf.byteLength;
         this.bufs.unshift(...buf.bufs);
       } else {
         throw new Error("Could not prepend value, must be an Uint8Array or a Uint8ArrayList");
       }
     }
-    this.length += length6;
+    this.length += length4;
   }
   /**
    * Read the value at `index`
@@ -507,8 +507,8 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * - note this is different to the behaviour of Node Buffers.
    */
   slice(beginInclusive, endExclusive) {
-    const { bufs, length: length6 } = this._subList(beginInclusive, endExclusive);
-    return concat(bufs, length6);
+    const { bufs, length: length4 } = this._subList(beginInclusive, endExclusive);
+    return concat(bufs, length4);
   }
   /**
    * Returns a alloc from the given start and end element index.
@@ -517,11 +517,11 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * internally this is a no-copy operation otherwise it is a copy operation.
    */
   subarray(beginInclusive, endExclusive) {
-    const { bufs, length: length6 } = this._subList(beginInclusive, endExclusive);
+    const { bufs, length: length4 } = this._subList(beginInclusive, endExclusive);
     if (bufs.length === 1) {
       return bufs[0];
     }
-    return concat(bufs, length6);
+    return concat(bufs, length4);
   }
   /**
    * Returns a new Uint8ArrayList from the given start and end element index.
@@ -529,9 +529,9 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * This is a no-copy operation.
    */
   sublist(beginInclusive, endExclusive) {
-    const { bufs, length: length6 } = this._subList(beginInclusive, endExclusive);
+    const { bufs, length: length4 } = this._subList(beginInclusive, endExclusive);
     const list = new _Uint8ArrayList();
-    list.length = length6;
+    list.length = length4;
     list.bufs = bufs;
     return list;
   }
@@ -774,18 +774,18 @@ var Uint8ArrayList = class _Uint8ArrayList {
    * Create a Uint8ArrayList from a pre-existing list of Uint8Arrays.  Use this
    * method if you know the total size of all the Uint8Arrays ahead of time.
    */
-  static fromUint8Arrays(bufs, length6) {
+  static fromUint8Arrays(bufs, length4) {
     const list = new _Uint8ArrayList();
     list.bufs = bufs;
-    if (length6 == null) {
-      length6 = bufs.reduce((acc, curr) => acc + curr.byteLength, 0);
+    if (length4 == null) {
+      length4 = bufs.reduce((acc, curr) => acc + curr.byteLength, 0);
     }
-    list.length = length6;
+    list.length = length4;
     return list;
   }
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/chunker/fixed-size.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/chunker/fixed-size.js
 var DEFAULT_CHUNK_SIZE = 262144;
 var fixedSize = (options = {}) => {
   const chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
@@ -816,7 +816,7 @@ var fixedSize = (options = {}) => {
   };
 };
 
-// node_modules/@ipld/dag-pb/src/index.js
+// node_modules/.pnpm/@ipld+dag-pb@4.2.0/node_modules/@ipld/dag-pb/src/index.js
 var src_exports = {};
 __export(src_exports, {
   code: () => code,
@@ -829,7 +829,21 @@ __export(src_exports, {
   validate: () => validate
 });
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/bytes.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base32.js
+var base32_exports = {};
+__export(base32_exports, {
+  base32: () => base32,
+  base32hex: () => base32hex,
+  base32hexpad: () => base32hexpad,
+  base32hexpadupper: () => base32hexpadupper,
+  base32hexupper: () => base32hexupper,
+  base32pad: () => base32pad,
+  base32padupper: () => base32padupper,
+  base32upper: () => base32upper,
+  base32z: () => base32z
+});
+
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bytes.js
 var empty = new Uint8Array(0);
 function equals2(aa, bb) {
   if (aa === bb) {
@@ -857,6 +871,30 @@ function coerce(o) {
   }
   throw new Error("Unknown type, must be binary type");
 }
+function fromString(str) {
+  const output = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    output[i] = str.charCodeAt(i);
+  }
+  return output;
+}
+var MAX_ARGUMENTS_LENGTH = 4096;
+function toString(b) {
+  const len = b.length;
+  if (len <= MAX_ARGUMENTS_LENGTH) {
+    return String.fromCharCode.apply(String, b);
+  }
+  let res = "";
+  let i = 0;
+  while (i < len) {
+    res += String.fromCharCode.apply(
+      String,
+      // @ts-expect-error cannot ordinarily apply a Uint8Array
+      b.subarray(i, i += MAX_ARGUMENTS_LENGTH)
+    );
+  }
+  return res;
+}
 function isByteArrayWithArrayBuffer(b) {
   return b?.buffer instanceof ArrayBuffer;
 }
@@ -867,7 +905,7 @@ function toArrayBufferBackedArray(b) {
   return b.slice();
 }
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/vendor/base-x.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/vendor/base-x.js
 function base(ALPHABET, name5, caseInsensitive) {
   if (ALPHABET.length >= 255) {
     throw new TypeError("Alphabet too long");
@@ -898,7 +936,7 @@ function base(ALPHABET, name5, caseInsensitive) {
   var LEADER = ALPHABET.charAt(0);
   var FACTOR = Math.log(BASE) / Math.log(256);
   var iFACTOR = Math.log(256) / Math.log(BASE);
-  function encode14(source) {
+  function encode11(source) {
     if (source instanceof Uint8Array)
       ;
     else if (ArrayBuffer.isView(source)) {
@@ -913,7 +951,7 @@ function base(ALPHABET, name5, caseInsensitive) {
       return "";
     }
     var zeroes = 0;
-    var length6 = 0;
+    var length4 = 0;
     var pbegin = 0;
     var pend = source.length;
     while (pbegin !== pend && source[pbegin] === 0) {
@@ -925,7 +963,7 @@ function base(ALPHABET, name5, caseInsensitive) {
     while (pbegin !== pend) {
       var carry = source[pbegin];
       var i2 = 0;
-      for (var it1 = size - 1; (carry !== 0 || i2 < length6) && it1 !== -1; it1--, i2++) {
+      for (var it1 = size - 1; (carry !== 0 || i2 < length4) && it1 !== -1; it1--, i2++) {
         carry += 256 * b58[it1] >>> 0;
         b58[it1] = carry % BASE >>> 0;
         carry = carry / BASE >>> 0;
@@ -933,10 +971,10 @@ function base(ALPHABET, name5, caseInsensitive) {
       if (carry !== 0) {
         throw new Error("Non-zero carry");
       }
-      length6 = i2;
+      length4 = i2;
       pbegin++;
     }
-    var it2 = size - length6;
+    var it2 = size - length4;
     while (it2 !== size && b58[it2] === 0) {
       it2++;
     }
@@ -958,7 +996,7 @@ function base(ALPHABET, name5, caseInsensitive) {
       return;
     }
     var zeroes = 0;
-    var length6 = 0;
+    var length4 = 0;
     while (source[psz] === LEADER) {
       zeroes++;
       psz++;
@@ -975,7 +1013,7 @@ function base(ALPHABET, name5, caseInsensitive) {
         return;
       }
       var i2 = 0;
-      for (var it3 = size - 1; (carry !== 0 || i2 < length6) && it3 !== -1; it3--, i2++) {
+      for (var it3 = size - 1; (carry !== 0 || i2 < length4) && it3 !== -1; it3--, i2++) {
         carry += BASE * b256[it3] >>> 0;
         b256[it3] = carry % 256 >>> 0;
         carry = carry / 256 >>> 0;
@@ -983,13 +1021,13 @@ function base(ALPHABET, name5, caseInsensitive) {
       if (carry !== 0) {
         throw new Error("Non-zero carry");
       }
-      length6 = i2;
+      length4 = i2;
       psz++;
     }
     if (source[psz] === " ") {
       return;
     }
-    var it4 = size - length6;
+    var it4 = size - length4;
     while (it4 !== size && b256[it4] === 0) {
       it4++;
     }
@@ -1000,7 +1038,7 @@ function base(ALPHABET, name5, caseInsensitive) {
     }
     return vch;
   }
-  function decode19(string3) {
+  function decode13(string3) {
     var buffer = decodeUnsafe(string3);
     if (buffer) {
       return buffer;
@@ -1008,16 +1046,16 @@ function base(ALPHABET, name5, caseInsensitive) {
     throw new Error(`Non-${name5} character`);
   }
   return {
-    encode: encode14,
+    encode: encode11,
     decodeUnsafe,
-    decode: decode19
+    decode: decode13
   };
 }
 var src = base;
 var _brrp__multiformats_scope_baseX = src;
 var base_x_default = _brrp__multiformats_scope_baseX;
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/bases/base.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base.js
 var Encoder = class {
   name;
   prefix;
@@ -1110,16 +1148,16 @@ var Codec = class {
     return this.decoder.decode(input);
   }
 };
-function from({ name: name5, prefix, encode: encode14, decode: decode19 }) {
-  return new Codec(name5, prefix, encode14, decode19);
+function from({ name: name5, prefix, encode: encode11, decode: decode13 }) {
+  return new Codec(name5, prefix, encode11, decode13);
 }
 function baseX({ name: name5, prefix, alphabet: alphabet3, caseInsensitive = false }) {
-  const { encode: encode14, decode: decode19 } = base_x_default(alphabet3, name5, caseInsensitive);
+  const { encode: encode11, decode: decode13 } = base_x_default(alphabet3, name5, caseInsensitive);
   return from({
     prefix,
     name: name5,
-    encode: encode14,
-    decode: (text) => coerce(decode19(text))
+    encode: encode11,
+    decode: (text) => coerce(decode13(text))
   });
 }
 function decode(string3, alphabetIdx, bitsPerChar, name5) {
@@ -1206,7 +1244,7 @@ function rfc4648({ name: name5, prefix, bitsPerChar, alphabet: alphabet3, caseIn
   });
 }
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/bases/base32.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base32.js
 var base32 = rfc4648({
   prefix: "b",
   name: "base32",
@@ -1270,7 +1308,12 @@ var base32z = rfc4648({
   bitsPerChar: 5
 });
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/bases/base36.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base36.js
+var base36_exports = {};
+__export(base36_exports, {
+  base36: () => base36,
+  base36upper: () => base36upper
+});
 var base36 = baseX({
   prefix: "k",
   name: "base36",
@@ -1284,7 +1327,12 @@ var base36upper = baseX({
   caseInsensitive: true
 });
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/bases/base58.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base58.js
+var base58_exports = {};
+__export(base58_exports, {
+  base58btc: () => base58btc,
+  base58flickr: () => base58flickr
+});
 var base58btc = baseX({
   name: "base58btc",
   prefix: "z",
@@ -1296,7 +1344,7 @@ var base58flickr = baseX({
   alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 });
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/vendor/varint.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/vendor/varint.js
 var encode_1 = encode2;
 var MSB = 128;
 var REST = 127;
@@ -1355,17 +1403,17 @@ var varint = {
 var _brrp_varint = varint;
 var varint_default = _brrp_varint;
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/varint.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/varint.js
 function decode3(data, offset = 0) {
   const code5 = varint_default.decode(data, offset);
-  const length6 = varint_default.decode.bytes;
-  if (length6 > 9) {
+  const length4 = varint_default.decode.bytes;
+  if (length4 > 9) {
     throw new RangeError("Invalid varint: too long");
   }
-  if (length6 > 1 && data[offset + length6 - 1] === 0) {
+  if (length4 > 1 && data[offset + length4 - 1] === 0) {
     throw new RangeError("Invalid varint: not minimally encoded");
   }
-  return [code5, length6];
+  return [code5, length4];
 }
 function encodeTo(int, target, offset = 0) {
   varint_default.encode(int, target, offset);
@@ -1375,7 +1423,7 @@ function encodingLength(int) {
   return varint_default.encodingLength(int);
 }
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/hashes/digest.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/hashes/digest.js
 function create(code5, digest3) {
   const size = digest3.byteLength;
   const sizeOffset = encodingLength(code5);
@@ -1420,25 +1468,25 @@ var Digest = class {
   }
 };
 
-// node_modules/@ipld/dag-pb/node_modules/multiformats/dist/src/cid.js
-function format(link, base4) {
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/cid.js
+function format(link, base3) {
   const { bytes, version } = link;
   switch (version) {
     case 0:
-      return toStringV0(bytes, baseCache(link), base4 ?? base58btc.encoder);
+      return toStringV0(bytes, baseCache(link), base3 ?? base58btc.encoder);
     default:
-      return toStringV1(bytes, baseCache(link), base4 ?? base32.encoder);
+      return toStringV1(bytes, baseCache(link), base3 ?? base32.encoder);
   }
 }
 var cache = /* @__PURE__ */ new WeakMap();
 function baseCache(cid) {
-  const baseCache4 = cache.get(cid);
-  if (baseCache4 == null) {
-    const baseCache5 = /* @__PURE__ */ new Map();
-    cache.set(cid, baseCache5);
-    return baseCache5;
+  const baseCache3 = cache.get(cid);
+  if (baseCache3 == null) {
+    const baseCache4 = /* @__PURE__ */ new Map();
+    cache.set(cid, baseCache4);
+    return baseCache4;
   }
-  return baseCache4;
+  return baseCache3;
 }
 var CID = class _CID {
   code;
@@ -1517,8 +1565,8 @@ var CID = class _CID {
     const unknown = other;
     return unknown != null && self.code === unknown.code && self.version === unknown.version && equals3(self.multihash, unknown.multihash);
   }
-  toString(base4) {
-    return format(this, base4);
+  toString(base3) {
+    return format(this, base3);
   }
   toJSON() {
     return { "/": format(this) };
@@ -1650,8 +1698,8 @@ var CID = class _CID {
   static inspectBytes(initialBytes) {
     let offset = 0;
     const next = () => {
-      const [i, length6] = decode3(initialBytes.subarray(offset));
-      offset += length6;
+      const [i, length4] = decode3(initialBytes.subarray(offset));
+      offset += length4;
       return i;
     };
     let version = next();
@@ -1679,8 +1727,8 @@ var CID = class _CID {
    * throw an error if encoding of the CID is not compatible with supplied (or
    * a default decoder).
    */
-  static parse(source, base4) {
-    const [prefix, bytes] = parseCIDtoBytes(source, base4);
+  static parse(source, base3) {
+    const [prefix, bytes] = parseCIDtoBytes(source, base3);
     const cid = _CID.decode(bytes);
     if (cid.version === 0 && source[0] !== "Q") {
       throw Error("Version 0 CID string must not include multibase prefix");
@@ -1689,56 +1737,56 @@ var CID = class _CID {
     return cid;
   }
 };
-function parseCIDtoBytes(source, base4) {
+function parseCIDtoBytes(source, base3) {
   switch (source[0]) {
     // CIDv0 is parsed differently
     case "Q": {
-      const decoder = base4 ?? base58btc;
+      const decoder = base3 ?? base58btc;
       return [
         base58btc.prefix,
         decoder.decode(`${base58btc.prefix}${source}`)
       ];
     }
     case base58btc.prefix: {
-      const decoder = base4 ?? base58btc;
+      const decoder = base3 ?? base58btc;
       return [base58btc.prefix, decoder.decode(source)];
     }
     case base32.prefix: {
-      const decoder = base4 ?? base32;
+      const decoder = base3 ?? base32;
       return [base32.prefix, decoder.decode(source)];
     }
     case base36.prefix: {
-      const decoder = base4 ?? base36;
+      const decoder = base3 ?? base36;
       return [base36.prefix, decoder.decode(source)];
     }
     default: {
-      if (base4 == null) {
+      if (base3 == null) {
         throw Error("To parse non base32, base36 or base58btc encoded CID multibase decoder must be provided");
       }
-      return [source[0], base4.decode(source)];
+      return [source[0], base3.decode(source)];
     }
   }
 }
-function toStringV0(bytes, cache4, base4) {
-  const { prefix } = base4;
+function toStringV0(bytes, cache3, base3) {
+  const { prefix } = base3;
   if (prefix !== base58btc.prefix) {
-    throw Error(`Cannot string encode V0 in ${base4.name} encoding`);
+    throw Error(`Cannot string encode V0 in ${base3.name} encoding`);
   }
-  const cid = cache4.get(prefix);
+  const cid = cache3.get(prefix);
   if (cid == null) {
-    const cid2 = base4.encode(bytes).slice(1);
-    cache4.set(prefix, cid2);
+    const cid2 = base3.encode(bytes).slice(1);
+    cache3.set(prefix, cid2);
     return cid2;
   } else {
     return cid;
   }
 }
-function toStringV1(bytes, cache4, base4) {
-  const { prefix } = base4;
-  const cid = cache4.get(prefix);
+function toStringV1(bytes, cache3, base3) {
+  const { prefix } = base3;
+  const cid = cache3.get(prefix);
   if (cid == null) {
-    const cid2 = base4.encode(bytes);
-    cache4.set(prefix, cid2);
+    const cid2 = base3.encode(bytes);
+    cache3.set(prefix, cid2);
     return cid2;
   } else {
     return cid;
@@ -1757,7 +1805,7 @@ function encodeCID(version, code5, multihash) {
 }
 var cidSymbol = Symbol.for("@ipld/js-cid/CID");
 
-// node_modules/@ipld/dag-pb/src/pb-decode.js
+// node_modules/.pnpm/@ipld+dag-pb@4.2.0/node_modules/@ipld/dag-pb/src/pb-decode.js
 var textDecoder = new TextDecoder();
 function decodeVarint(bytes, offset) {
   let v = 0;
@@ -1888,7 +1936,7 @@ function decodeNode(bytes) {
   return node;
 }
 
-// node_modules/@ipld/dag-pb/src/pb-encode.js
+// node_modules/.pnpm/@ipld+dag-pb@4.2.0/node_modules/@ipld/dag-pb/src/pb-encode.js
 var textEncoder = new TextEncoder();
 var maxInt32 = 2 ** 32;
 var maxUInt32 = 2 ** 31;
@@ -1978,7 +2026,7 @@ function sizeNode(node) {
 }
 function encodeVarint(bytes, offset, v) {
   offset -= sov(v);
-  const base4 = offset;
+  const base3 = offset;
   while (v >= maxUInt32) {
     bytes[offset++] = v & 127 | 128;
     v /= 128;
@@ -1988,7 +2036,7 @@ function encodeVarint(bytes, offset, v) {
     v >>>= 7;
   }
   bytes[offset] = v;
-  return base4;
+  return base3;
 }
 function sov(x) {
   if (x % 2 === 0) {
@@ -2271,7 +2319,7 @@ var len8tab = [
   8
 ];
 
-// node_modules/@ipld/dag-pb/src/util.js
+// node_modules/.pnpm/@ipld+dag-pb@4.2.0/node_modules/@ipld/dag-pb/src/util.js
 var pbNodeProperties = ["Data", "Links"];
 var pbLinkProperties = ["Hash", "Name", "Tsize"];
 var textEncoder2 = new TextEncoder();
@@ -2420,7 +2468,7 @@ function toByteView(buf) {
   return buf;
 }
 
-// node_modules/@ipld/dag-pb/src/index.js
+// node_modules/.pnpm/@ipld+dag-pb@4.2.0/node_modules/@ipld/dag-pb/src/index.js
 var name = "dag-pb";
 var code = 112;
 function encode3(node, options) {
@@ -2475,7 +2523,7 @@ function decode5(bytes) {
   return node;
 }
 
-// node_modules/ipfs-unixfs/dist/src/errors.js
+// node_modules/.pnpm/ipfs-unixfs@11.2.5/node_modules/ipfs-unixfs/dist/src/errors.js
 var InvalidTypeError = class _InvalidTypeError extends Error {
   static name = "InvalidTypeError";
   static code = "ERR_INVALID_TYPE";
@@ -2495,7 +2543,7 @@ var InvalidUnixFSMessageError = class _InvalidUnixFSMessageError extends Error {
   }
 };
 
-// node_modules/uint8-varint/dist/src/index.js
+// node_modules/.pnpm/uint8-varint@2.0.5/node_modules/uint8-varint/dist/src/index.js
 var N12 = Math.pow(2, 7);
 var N22 = Math.pow(2, 14);
 var N32 = Math.pow(2, 21);
@@ -2617,7 +2665,7 @@ function decodeUint8Array(buf, offset) {
   throw new RangeError("Could not decode varint");
 }
 
-// node_modules/protons-runtime/dist/src/utils/float.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/float.js
 var f32 = new Float32Array([-0]);
 var f8b = new Uint8Array(f32.buffer);
 function writeFloatLE(val, buf, pos) {
@@ -2659,7 +2707,7 @@ function readDoubleLE(buf, pos) {
   return f64[0];
 }
 
-// node_modules/protons-runtime/dist/src/utils/longbits.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/longbits.js
 var MAX_SAFE_NUMBER_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 var MIN_SAFE_NUMBER_INTEGER = BigInt(Number.MIN_SAFE_INTEGER);
 var LongBits = class _LongBits {
@@ -2814,7 +2862,7 @@ zero.length = function() {
 };
 var TWO_32 = 4294967296n;
 
-// node_modules/protons-runtime/dist/src/utils/utf8.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/utf8.js
 function length2(string3) {
   let len = 0;
   let c = 0;
@@ -2895,7 +2943,7 @@ function write(string3, buffer, offset) {
   return offset - start;
 }
 
-// node_modules/protons-runtime/dist/src/utils/reader.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/reader.js
 function indexOutOfRange(reader, writeLength) {
   return RangeError(`index out of range: ${reader.pos} + ${writeLength ?? 1} > ${reader.len}`);
 }
@@ -3008,13 +3056,13 @@ var Uint8ArrayReader = class {
    * Reads a sequence of bytes preceded by its length as a varint
    */
   bytes() {
-    const length6 = this.uint32();
+    const length4 = this.uint32();
     const start = this.pos;
-    const end = this.pos + length6;
+    const end = this.pos + length4;
     if (end > this.len) {
-      throw indexOutOfRange(this, length6);
+      throw indexOutOfRange(this, length4);
     }
-    this.pos += length6;
+    this.pos += length4;
     return start === end ? new Uint8Array(0) : this.buf.subarray(start, end);
   }
   /**
@@ -3027,12 +3075,12 @@ var Uint8ArrayReader = class {
   /**
    * Skips the specified number of bytes if specified, otherwise skips a varint
    */
-  skip(length6) {
-    if (typeof length6 === "number") {
-      if (this.pos + length6 > this.len) {
-        throw indexOutOfRange(this, length6);
+  skip(length4) {
+    if (typeof length4 === "number") {
+      if (this.pos + length4 > this.len) {
+        throw indexOutOfRange(this, length4);
       }
-      this.pos += length6;
+      this.pos += length4;
     } else {
       do {
         if (this.pos >= this.len) {
@@ -3229,22 +3277,22 @@ function createReader(buf) {
   return new Uint8ArrayReader(buf instanceof Uint8Array ? buf : buf.subarray());
 }
 
-// node_modules/protons-runtime/dist/src/decode.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/decode.js
 function decodeMessage(buf, codec, opts) {
   const reader = createReader(buf);
   return codec.decode(reader, void 0, opts);
 }
 
-// node_modules/uint8arrays/dist/src/from-string.node.js
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/from-string.node.js
 import { Buffer as Buffer4 } from "node:buffer";
 
-// node_modules/multiformats/dist/src/bases/base10.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base10.js
 var base10_exports = {};
 __export(base10_exports, {
   base10: () => base10
 });
 
-// node_modules/multiformats/dist/src/bytes.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bytes.js
 var empty2 = new Uint8Array(0);
 function equals4(aa, bb) {
   if (aa === bb) {
@@ -3272,14 +3320,14 @@ function coerce2(o) {
   }
   throw new Error("Unknown type, must be binary type");
 }
-function fromString(str) {
+function fromString2(str) {
   return new TextEncoder().encode(str);
 }
-function toString(b) {
+function toString2(b) {
   return new TextDecoder().decode(b);
 }
 
-// node_modules/multiformats/dist/src/vendor/base-x.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/vendor/base-x.js
 function base2(ALPHABET, name5) {
   if (ALPHABET.length >= 255) {
     throw new TypeError("Alphabet too long");
@@ -3300,7 +3348,7 @@ function base2(ALPHABET, name5) {
   var LEADER = ALPHABET.charAt(0);
   var FACTOR = Math.log(BASE) / Math.log(256);
   var iFACTOR = Math.log(256) / Math.log(BASE);
-  function encode14(source) {
+  function encode11(source) {
     if (source instanceof Uint8Array)
       ;
     else if (ArrayBuffer.isView(source)) {
@@ -3315,7 +3363,7 @@ function base2(ALPHABET, name5) {
       return "";
     }
     var zeroes = 0;
-    var length6 = 0;
+    var length4 = 0;
     var pbegin = 0;
     var pend = source.length;
     while (pbegin !== pend && source[pbegin] === 0) {
@@ -3327,7 +3375,7 @@ function base2(ALPHABET, name5) {
     while (pbegin !== pend) {
       var carry = source[pbegin];
       var i2 = 0;
-      for (var it1 = size - 1; (carry !== 0 || i2 < length6) && it1 !== -1; it1--, i2++) {
+      for (var it1 = size - 1; (carry !== 0 || i2 < length4) && it1 !== -1; it1--, i2++) {
         carry += 256 * b58[it1] >>> 0;
         b58[it1] = carry % BASE >>> 0;
         carry = carry / BASE >>> 0;
@@ -3335,10 +3383,10 @@ function base2(ALPHABET, name5) {
       if (carry !== 0) {
         throw new Error("Non-zero carry");
       }
-      length6 = i2;
+      length4 = i2;
       pbegin++;
     }
-    var it2 = size - length6;
+    var it2 = size - length4;
     while (it2 !== size && b58[it2] === 0) {
       it2++;
     }
@@ -3360,7 +3408,7 @@ function base2(ALPHABET, name5) {
       return;
     }
     var zeroes = 0;
-    var length6 = 0;
+    var length4 = 0;
     while (source[psz] === LEADER) {
       zeroes++;
       psz++;
@@ -3373,7 +3421,7 @@ function base2(ALPHABET, name5) {
         return;
       }
       var i2 = 0;
-      for (var it3 = size - 1; (carry !== 0 || i2 < length6) && it3 !== -1; it3--, i2++) {
+      for (var it3 = size - 1; (carry !== 0 || i2 < length4) && it3 !== -1; it3--, i2++) {
         carry += BASE * b256[it3] >>> 0;
         b256[it3] = carry % 256 >>> 0;
         carry = carry / 256 >>> 0;
@@ -3381,13 +3429,13 @@ function base2(ALPHABET, name5) {
       if (carry !== 0) {
         throw new Error("Non-zero carry");
       }
-      length6 = i2;
+      length4 = i2;
       psz++;
     }
     if (source[psz] === " ") {
       return;
     }
-    var it4 = size - length6;
+    var it4 = size - length4;
     while (it4 !== size && b256[it4] === 0) {
       it4++;
     }
@@ -3398,7 +3446,7 @@ function base2(ALPHABET, name5) {
     }
     return vch;
   }
-  function decode19(string3) {
+  function decode13(string3) {
     var buffer = decodeUnsafe(string3);
     if (buffer) {
       return buffer;
@@ -3406,16 +3454,16 @@ function base2(ALPHABET, name5) {
     throw new Error(`Non-${name5} character`);
   }
   return {
-    encode: encode14,
+    encode: encode11,
     decodeUnsafe,
-    decode: decode19
+    decode: decode13
   };
 }
 var src2 = base2;
 var _brrp__multiformats_scope_baseX2 = src2;
 var base_x_default2 = _brrp__multiformats_scope_baseX2;
 
-// node_modules/multiformats/dist/src/bases/base.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base.js
 var Encoder2 = class {
   name;
   prefix;
@@ -3508,16 +3556,16 @@ var Codec2 = class {
     return this.decoder.decode(input);
   }
 };
-function from2({ name: name5, prefix, encode: encode14, decode: decode19 }) {
-  return new Codec2(name5, prefix, encode14, decode19);
+function from2({ name: name5, prefix, encode: encode11, decode: decode13 }) {
+  return new Codec2(name5, prefix, encode11, decode13);
 }
 function baseX2({ name: name5, prefix, alphabet: alphabet3 }) {
-  const { encode: encode14, decode: decode19 } = base_x_default2(alphabet3, name5);
+  const { encode: encode11, decode: decode13 } = base_x_default2(alphabet3, name5);
   return from2({
     prefix,
     name: name5,
-    encode: encode14,
-    decode: (text) => coerce2(decode19(text))
+    encode: encode11,
+    decode: (text) => coerce2(decode13(text))
   });
 }
 function decode6(string3, alphabetIdx, bitsPerChar, name5) {
@@ -3591,14 +3639,14 @@ function rfc46482({ name: name5, prefix, bitsPerChar, alphabet: alphabet3 }) {
   });
 }
 
-// node_modules/multiformats/dist/src/bases/base10.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base10.js
 var base10 = baseX2({
   prefix: "9",
   name: "base10",
   alphabet: "0123456789"
 });
 
-// node_modules/multiformats/dist/src/bases/base16.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base16.js
 var base16_exports = {};
 __export(base16_exports, {
   base16: () => base16,
@@ -3617,7 +3665,7 @@ var base16upper = rfc46482({
   bitsPerChar: 4
 });
 
-// node_modules/multiformats/dist/src/bases/base2.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base2.js
 var base2_exports = {};
 __export(base2_exports, {
   base2: () => base22
@@ -3629,7 +3677,7 @@ var base22 = rfc46482({
   bitsPerChar: 1
 });
 
-// node_modules/multiformats/dist/src/bases/base256emoji.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base256emoji.js
 var base256emoji_exports = {};
 __export(base256emoji_exports, {
   base256emoji: () => base256emoji
@@ -3675,9 +3723,9 @@ var base256emoji = from2({
   decode: decode7
 });
 
-// node_modules/multiformats/dist/src/bases/base32.js
-var base32_exports = {};
-__export(base32_exports, {
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base32.js
+var base32_exports2 = {};
+__export(base32_exports2, {
   base32: () => base322,
   base32hex: () => base32hex2,
   base32hexpad: () => base32hexpad2,
@@ -3743,9 +3791,9 @@ var base32z2 = rfc46482({
   bitsPerChar: 5
 });
 
-// node_modules/multiformats/dist/src/bases/base36.js
-var base36_exports = {};
-__export(base36_exports, {
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base36.js
+var base36_exports2 = {};
+__export(base36_exports2, {
   base36: () => base362,
   base36upper: () => base36upper2
 });
@@ -3760,9 +3808,9 @@ var base36upper2 = baseX2({
   alphabet: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 });
 
-// node_modules/multiformats/dist/src/bases/base58.js
-var base58_exports = {};
-__export(base58_exports, {
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base58.js
+var base58_exports2 = {};
+__export(base58_exports2, {
   base58btc: () => base58btc2,
   base58flickr: () => base58flickr2
 });
@@ -3777,7 +3825,7 @@ var base58flickr2 = baseX2({
   alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
 });
 
-// node_modules/multiformats/dist/src/bases/base64.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base64.js
 var base64_exports = {};
 __export(base64_exports, {
   base64: () => base64,
@@ -3810,7 +3858,7 @@ var base64urlpad = rfc46482({
   bitsPerChar: 6
 });
 
-// node_modules/multiformats/dist/src/bases/base8.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/base8.js
 var base8_exports = {};
 __export(base8_exports, {
   base8: () => base8
@@ -3822,7 +3870,7 @@ var base8 = rfc46482({
   bitsPerChar: 3
 });
 
-// node_modules/multiformats/dist/src/bases/identity.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/bases/identity.js
 var identity_exports = {};
 __export(identity_exports, {
   identity: () => identity
@@ -3830,15 +3878,15 @@ __export(identity_exports, {
 var identity = from2({
   prefix: "\0",
   name: "identity",
-  encode: (buf) => toString(buf),
-  decode: (str) => fromString(str)
+  encode: (buf) => toString2(buf),
+  decode: (str) => fromString2(str)
 });
 
-// node_modules/multiformats/dist/src/codecs/json.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/codecs/json.js
 var textEncoder3 = new TextEncoder();
 var textDecoder2 = new TextDecoder();
 
-// node_modules/multiformats/dist/src/codecs/raw.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/codecs/raw.js
 var raw_exports = {};
 __export(raw_exports, {
   code: () => code2,
@@ -3855,13 +3903,13 @@ function decode8(data) {
   return coerce2(data);
 }
 
-// node_modules/multiformats/dist/src/hashes/identity.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/identity.js
 var identity_exports2 = {};
 __export(identity_exports2, {
   identity: () => identity2
 });
 
-// node_modules/multiformats/dist/src/vendor/varint.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/vendor/varint.js
 var encode_12 = encode7;
 var MSB3 = 128;
 var REST3 = 127;
@@ -3920,7 +3968,7 @@ var varint2 = {
 var _brrp_varint2 = varint2;
 var varint_default2 = _brrp_varint2;
 
-// node_modules/multiformats/dist/src/varint.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/varint.js
 function decode10(data, offset = 0) {
   const code5 = varint_default2.decode(data, offset);
   return [code5, varint_default2.decode.bytes];
@@ -3933,7 +3981,7 @@ function encodingLength3(int) {
   return varint_default2.encodingLength(int);
 }
 
-// node_modules/multiformats/dist/src/hashes/digest.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/digest.js
 function create2(code5, digest3) {
   const size = digest3.byteLength;
   const sizeOffset = encodingLength3(code5);
@@ -3978,7 +4026,7 @@ var Digest2 = class {
   }
 };
 
-// node_modules/multiformats/dist/src/hashes/identity.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/identity.js
 var code3 = 0;
 var name3 = "identity";
 var encode8 = coerce2;
@@ -3993,7 +4041,7 @@ function digest(input, options) {
 }
 var identity2 = { code: code3, name: name3, encode: encode8, digest };
 
-// node_modules/multiformats/dist/src/hashes/sha2.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/sha2.js
 var sha2_exports = {};
 __export(sha2_exports, {
   sha256: () => sha256,
@@ -4001,10 +4049,10 @@ __export(sha2_exports, {
 });
 import crypto from "crypto";
 
-// node_modules/multiformats/dist/src/hashes/hasher.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/hasher.js
 var DEFAULT_MIN_DIGEST_LENGTH = 20;
-function from3({ name: name5, code: code5, encode: encode14, minDigestLength, maxDigestLength }) {
-  return new Hasher(name5, code5, encode14, minDigestLength, maxDigestLength);
+function from3({ name: name5, code: code5, encode: encode11, minDigestLength, maxDigestLength }) {
+  return new Hasher(name5, code5, encode11, minDigestLength, maxDigestLength);
 }
 var Hasher = class {
   name;
@@ -4012,10 +4060,10 @@ var Hasher = class {
   encode;
   minDigestLength;
   maxDigestLength;
-  constructor(name5, code5, encode14, minDigestLength, maxDigestLength) {
+  constructor(name5, code5, encode11, minDigestLength, maxDigestLength) {
     this.name = name5;
     this.code = code5;
-    this.encode = encode14;
+    this.encode = encode11;
     this.minDigestLength = minDigestLength ?? DEFAULT_MIN_DIGEST_LENGTH;
     this.maxDigestLength = maxDigestLength;
   }
@@ -4049,7 +4097,7 @@ function createDigest(digest3, code5, truncate) {
   return create2(code5, digest3);
 }
 
-// node_modules/multiformats/dist/src/hashes/sha2.js
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/sha2.js
 var sha256 = from3({
   name: "sha2-256",
   code: 18,
@@ -4061,25 +4109,25 @@ var sha512 = from3({
   encode: (input) => coerce2(crypto.createHash("sha512").update(input).digest())
 });
 
-// node_modules/multiformats/dist/src/cid.js
-function format2(link, base4) {
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/cid.js
+function format2(link, base3) {
   const { bytes, version } = link;
   switch (version) {
     case 0:
-      return toStringV02(bytes, baseCache2(link), base4 ?? base58btc2.encoder);
+      return toStringV02(bytes, baseCache2(link), base3 ?? base58btc2.encoder);
     default:
-      return toStringV12(bytes, baseCache2(link), base4 ?? base322.encoder);
+      return toStringV12(bytes, baseCache2(link), base3 ?? base322.encoder);
   }
 }
 var cache2 = /* @__PURE__ */ new WeakMap();
 function baseCache2(cid) {
-  const baseCache4 = cache2.get(cid);
-  if (baseCache4 == null) {
-    const baseCache5 = /* @__PURE__ */ new Map();
-    cache2.set(cid, baseCache5);
-    return baseCache5;
+  const baseCache3 = cache2.get(cid);
+  if (baseCache3 == null) {
+    const baseCache4 = /* @__PURE__ */ new Map();
+    cache2.set(cid, baseCache4);
+    return baseCache4;
   }
-  return baseCache4;
+  return baseCache3;
 }
 var CID2 = class _CID {
   code;
@@ -4158,8 +4206,8 @@ var CID2 = class _CID {
     const unknown = other;
     return unknown != null && self.code === unknown.code && self.version === unknown.version && equals5(self.multihash, unknown.multihash);
   }
-  toString(base4) {
-    return format2(this, base4);
+  toString(base3) {
+    return format2(this, base3);
   }
   toJSON() {
     return { "/": format2(this) };
@@ -4291,8 +4339,8 @@ var CID2 = class _CID {
   static inspectBytes(initialBytes) {
     let offset = 0;
     const next = () => {
-      const [i, length6] = decode10(initialBytes.subarray(offset));
-      offset += length6;
+      const [i, length4] = decode10(initialBytes.subarray(offset));
+      offset += length4;
       return i;
     };
     let version = next();
@@ -4319,8 +4367,8 @@ var CID2 = class _CID {
    * throw an error if encoding of the CID is not compatible with supplied (or
    * a default decoder).
    */
-  static parse(source, base4) {
-    const [prefix, bytes] = parseCIDtoBytes2(source, base4);
+  static parse(source, base3) {
+    const [prefix, bytes] = parseCIDtoBytes2(source, base3);
     const cid = _CID.decode(bytes);
     if (cid.version === 0 && source[0] !== "Q") {
       throw Error("Version 0 CID string must not include multibase prefix");
@@ -4329,56 +4377,56 @@ var CID2 = class _CID {
     return cid;
   }
 };
-function parseCIDtoBytes2(source, base4) {
+function parseCIDtoBytes2(source, base3) {
   switch (source[0]) {
     // CIDv0 is parsed differently
     case "Q": {
-      const decoder = base4 ?? base58btc2;
+      const decoder = base3 ?? base58btc2;
       return [
         base58btc2.prefix,
         decoder.decode(`${base58btc2.prefix}${source}`)
       ];
     }
     case base58btc2.prefix: {
-      const decoder = base4 ?? base58btc2;
+      const decoder = base3 ?? base58btc2;
       return [base58btc2.prefix, decoder.decode(source)];
     }
     case base322.prefix: {
-      const decoder = base4 ?? base322;
+      const decoder = base3 ?? base322;
       return [base322.prefix, decoder.decode(source)];
     }
     case base362.prefix: {
-      const decoder = base4 ?? base362;
+      const decoder = base3 ?? base362;
       return [base362.prefix, decoder.decode(source)];
     }
     default: {
-      if (base4 == null) {
+      if (base3 == null) {
         throw Error("To parse non base32, base36 or base58btc encoded CID multibase decoder must be provided");
       }
-      return [source[0], base4.decode(source)];
+      return [source[0], base3.decode(source)];
     }
   }
 }
-function toStringV02(bytes, cache4, base4) {
-  const { prefix } = base4;
+function toStringV02(bytes, cache3, base3) {
+  const { prefix } = base3;
   if (prefix !== base58btc2.prefix) {
-    throw Error(`Cannot string encode V0 in ${base4.name} encoding`);
+    throw Error(`Cannot string encode V0 in ${base3.name} encoding`);
   }
-  const cid = cache4.get(prefix);
+  const cid = cache3.get(prefix);
   if (cid == null) {
-    const cid2 = base4.encode(bytes).slice(1);
-    cache4.set(prefix, cid2);
+    const cid2 = base3.encode(bytes).slice(1);
+    cache3.set(prefix, cid2);
     return cid2;
   } else {
     return cid;
   }
 }
-function toStringV12(bytes, cache4, base4) {
-  const { prefix } = base4;
-  const cid = cache4.get(prefix);
+function toStringV12(bytes, cache3, base3) {
+  const { prefix } = base3;
+  const cid = cache3.get(prefix);
   if (cid == null) {
-    const cid2 = base4.encode(bytes);
-    cache4.set(prefix, cid2);
+    const cid2 = base3.encode(bytes);
+    cache3.set(prefix, cid2);
     return cid2;
   } else {
     return cid;
@@ -4397,22 +4445,22 @@ function encodeCID2(version, code5, multihash) {
 }
 var cidSymbol2 = Symbol.for("@ipld/js-cid/CID");
 
-// node_modules/multiformats/dist/src/basics.js
-var bases = { ...identity_exports, ...base2_exports, ...base8_exports, ...base10_exports, ...base16_exports, ...base32_exports, ...base36_exports, ...base58_exports, ...base64_exports, ...base256emoji_exports };
+// node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/basics.js
+var bases = { ...identity_exports, ...base2_exports, ...base8_exports, ...base10_exports, ...base16_exports, ...base32_exports2, ...base36_exports2, ...base58_exports2, ...base64_exports, ...base256emoji_exports };
 var hashes = { ...sha2_exports, ...identity_exports2 };
 
-// node_modules/uint8arrays/dist/src/util/bases.js
-function createCodec(name5, prefix, encode14, decode19) {
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/util/bases.js
+function createCodec(name5, prefix, encode11, decode13) {
   return {
     name: name5,
     prefix,
     encoder: {
       name: name5,
       prefix,
-      encode: encode14
+      encode: encode11
     },
     decoder: {
-      decode: decode19
+      decode: decode13
     }
   };
 }
@@ -4448,19 +4496,19 @@ var BASES = {
 };
 var bases_default = BASES;
 
-// node_modules/uint8arrays/dist/src/from-string.node.js
-function fromString2(string3, encoding = "utf8") {
-  const base4 = bases_default[encoding];
-  if (base4 == null) {
+// node_modules/.pnpm/uint8arrays@5.1.1/node_modules/uint8arrays/dist/src/from-string.node.js
+function fromString3(string3, encoding = "utf8") {
+  const base3 = bases_default[encoding];
+  if (base3 == null) {
     throw new Error(`Unsupported encoding "${encoding}"`);
   }
   if (encoding === "utf8" || encoding === "utf-8") {
     return asUint8Array(Buffer4.from(string3, "utf-8"));
   }
-  return base4.decoder.decode(`${base4.prefix}${string3}`);
+  return base3.decoder.decode(`${base3.prefix}${string3}`);
 }
 
-// node_modules/protons-runtime/dist/src/utils/pool.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/pool.js
 function pool(size) {
   const SIZE = size ?? 8192;
   const MAX = SIZE >>> 1;
@@ -4482,7 +4530,7 @@ function pool(size) {
   };
 }
 
-// node_modules/protons-runtime/dist/src/utils/writer.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/utils/writer.js
 var Op = class {
   /**
    * Function to call
@@ -4856,14 +4904,14 @@ function writeStringBuffer(val, buf, pos) {
   } else if (buf.utf8Write != null) {
     buf.utf8Write(val, pos);
   } else {
-    buf.set(fromString2(val), pos);
+    buf.set(fromString3(val), pos);
   }
 }
 function createWriter() {
   return new Uint8ArrayWriter();
 }
 
-// node_modules/protons-runtime/dist/src/encode.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/encode.js
 function encodeMessage(message2, codec) {
   const w = createWriter();
   codec.encode(message2, w, {
@@ -4872,7 +4920,7 @@ function encodeMessage(message2, codec) {
   return w.finish();
 }
 
-// node_modules/protons-runtime/dist/src/codec.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/codec.js
 var CODEC_TYPES;
 (function(CODEC_TYPES2) {
   CODEC_TYPES2[CODEC_TYPES2["VARINT"] = 0] = "VARINT";
@@ -4882,16 +4930,16 @@ var CODEC_TYPES;
   CODEC_TYPES2[CODEC_TYPES2["END_GROUP"] = 4] = "END_GROUP";
   CODEC_TYPES2[CODEC_TYPES2["BIT32"] = 5] = "BIT32";
 })(CODEC_TYPES || (CODEC_TYPES = {}));
-function createCodec2(name5, type, encode14, decode19) {
+function createCodec2(name5, type, encode11, decode13) {
   return {
     name: name5,
     type,
-    encode: encode14,
-    decode: decode19
+    encode: encode11,
+    decode: decode13
   };
 }
 
-// node_modules/protons-runtime/dist/src/codecs/enum.js
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/codecs/enum.js
 function enumeration(v) {
   function findValue(val) {
     if (v[val.toString()] == null) {
@@ -4899,23 +4947,23 @@ function enumeration(v) {
     }
     return v[val];
   }
-  const encode14 = function enumEncode(val, writer) {
+  const encode11 = function enumEncode(val, writer) {
     const enumValue = findValue(val);
     writer.int32(enumValue);
   };
-  const decode19 = function enumDecode(reader) {
+  const decode13 = function enumDecode(reader) {
     const val = reader.int32();
     return findValue(val);
   };
-  return createCodec2("enum", CODEC_TYPES.VARINT, encode14, decode19);
+  return createCodec2("enum", CODEC_TYPES.VARINT, encode11, decode13);
 }
 
-// node_modules/protons-runtime/dist/src/codecs/message.js
-function message(encode14, decode19) {
-  return createCodec2("message", CODEC_TYPES.LENGTH_DELIMITED, encode14, decode19);
+// node_modules/.pnpm/protons-runtime@5.6.0/node_modules/protons-runtime/dist/src/codecs/message.js
+function message(encode11, decode13) {
+  return createCodec2("message", CODEC_TYPES.LENGTH_DELIMITED, encode11, decode13);
 }
 
-// node_modules/ipfs-unixfs/dist/src/unixfs.js
+// node_modules/.pnpm/ipfs-unixfs@11.2.5/node_modules/ipfs-unixfs/dist/src/unixfs.js
 var Data;
 (function(Data2) {
   let DataType;
@@ -4985,11 +5033,11 @@ var Data;
         if (opts.lengthDelimited !== false) {
           w.ldelim();
         }
-      }, (reader, length6) => {
+      }, (reader, length4) => {
         const obj = {
           blocksizes: []
         };
-        const end = length6 == null ? reader.len : reader.pos + length6;
+        const end = length4 == null ? reader.len : reader.pos + length4;
         while (reader.pos < end) {
           const tag = reader.uint32();
           switch (tag >>> 3) {
@@ -5054,9 +5102,9 @@ var UnixTime;
         if (opts.lengthDelimited !== false) {
           w.ldelim();
         }
-      }, (reader, length6) => {
+      }, (reader, length4) => {
         const obj = {};
-        const end = length6 == null ? reader.len : reader.pos + length6;
+        const end = length4 == null ? reader.len : reader.pos + length4;
         while (reader.pos < end) {
           const tag = reader.uint32();
           switch (tag >>> 3) {
@@ -5099,9 +5147,9 @@ var Metadata;
         if (opts.lengthDelimited !== false) {
           w.ldelim();
         }
-      }, (reader, length6) => {
+      }, (reader, length4) => {
         const obj = {};
-        const end = length6 == null ? reader.len : reader.pos + length6;
+        const end = length4 == null ? reader.len : reader.pos + length4;
         while (reader.pos < end) {
           const tag = reader.uint32();
           switch (tag >>> 3) {
@@ -5126,7 +5174,7 @@ var Metadata;
   };
 })(Metadata || (Metadata = {}));
 
-// node_modules/ipfs-unixfs/dist/src/index.js
+// node_modules/.pnpm/ipfs-unixfs@11.2.5/node_modules/ipfs-unixfs/dist/src/index.js
 var types = {
   Raw: "raw",
   Directory: "directory",
@@ -5285,7 +5333,7 @@ var UnixFS = class _UnixFS {
   }
 };
 
-// node_modules/progress-events/dist/src/index.js
+// node_modules/.pnpm/progress-events@1.1.0/node_modules/progress-events/dist/src/index.js
 var CustomProgressEvent = class extends Event {
   type;
   detail;
@@ -5296,7 +5344,7 @@ var CustomProgressEvent = class extends Event {
   }
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/utils/persist.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/utils/persist.js
 var persist = async (buffer, blockstore, options) => {
   if (options.codec == null) {
     options.codec = src_exports;
@@ -5307,7 +5355,7 @@ var persist = async (buffer, blockstore, options) => {
   return cid;
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/dag-builder/buffer-importer.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dag-builder/buffer-importer.js
 function defaultBufferImporter(options) {
   return async function* bufferImporter(file, blockstore) {
     let bytesWritten = 0n;
@@ -5350,7 +5398,7 @@ function defaultBufferImporter(options) {
   };
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/errors.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/errors.js
 var InvalidContentError = class _InvalidContentError extends Error {
   static name = "InvalidContentError";
   static code = "ERR_INVALID_CONTENT";
@@ -5361,7 +5409,7 @@ var InvalidContentError = class _InvalidContentError extends Error {
   }
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/dag-builder/dir.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dag-builder/dir.js
 var defaultDirBuilder = async (dir, blockstore, options) => {
   const unixfs = new UnixFS({
     type: "directory",
@@ -5381,7 +5429,7 @@ var defaultDirBuilder = async (dir, blockstore, options) => {
   };
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/dag-builder/file.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dag-builder/file.js
 async function* buildFileBatch(file, blockstore, options) {
   let count = -1;
   let previous;
@@ -5503,7 +5551,7 @@ var defaultFileBuilder = async (file, block, options) => {
   return options.layout(buildFileBatch(file, block, options), reduce(file, block, options));
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/dag-builder/index.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dag-builder/index.js
 function isIterable(thing) {
   return Symbol.iterator in thing;
 }
@@ -5577,7 +5625,7 @@ function isFileCandidate(entry) {
   return entry.content != null;
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/dag-builder/validate-chunks.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dag-builder/validate-chunks.js
 var defaultChunkValidator = () => {
   return async function* validateChunks(source) {
     for await (const content of source) {
@@ -5585,7 +5633,7 @@ var defaultChunkValidator = () => {
         throw new InvalidContentError("Content was invalid");
       }
       if (typeof content === "string" || content instanceof String) {
-        yield fromString2(content.toString());
+        yield fromString3(content.toString());
       } else if (Array.isArray(content)) {
         yield Uint8Array.from(content);
       } else if (content instanceof Uint8Array) {
@@ -5597,7 +5645,7 @@ var defaultChunkValidator = () => {
   };
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/layout/balanced.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/layout/balanced.js
 var DEFAULT_MAX_CHILDREN_PER_NODE = 174;
 function balanced(options) {
   const maxChildrenPerNode = options?.maxChildrenPerNode ?? DEFAULT_MAX_CHILDREN_PER_NODE;
@@ -5613,7 +5661,7 @@ function balanced(options) {
   };
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/dir.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dir.js
 var Dir = class {
   options;
   root;
@@ -5646,7 +5694,7 @@ var Dir = class {
 var CID_V0 = CID2.parse("QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn");
 var CID_V1 = CID2.parse("zdj7WbTaiJT1fgatdet9Ei9iDB5hdCxkbVyhyh8YTUnXMiwYi");
 
-// node_modules/ipfs-unixfs-importer/dist/src/dir-flat.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dir-flat.js
 var DirFlat = class extends Dir {
   _children;
   constructor(props, options) {
@@ -5736,117 +5784,10 @@ var DirFlat = class extends Dir {
   }
 };
 
-// node_modules/@multiformats/murmur3/node_modules/multiformats/dist/src/bytes.js
-var empty3 = new Uint8Array(0);
-function isByteArrayWithArrayBuffer2(b) {
-  return b?.buffer instanceof ArrayBuffer;
-}
-function toArrayBufferBackedArray2(b) {
-  if (isByteArrayWithArrayBuffer2(b)) {
-    return b;
-  }
-  return b.slice();
-}
-
-// node_modules/@multiformats/murmur3/node_modules/multiformats/dist/src/vendor/varint.js
-var encode_13 = encode9;
-var MSB4 = 128;
-var REST4 = 127;
-var MSBALL3 = ~REST4;
-var INT3 = Math.pow(2, 31);
-function encode9(num, out, offset) {
-  out = out || [];
-  offset = offset || 0;
-  var oldOffset = offset;
-  while (num >= INT3) {
-    out[offset++] = num & 255 | MSB4;
-    num /= 128;
-  }
-  while (num & MSBALL3) {
-    out[offset++] = num & 255 | MSB4;
-    num >>>= 7;
-  }
-  out[offset] = num | 0;
-  encode9.bytes = offset - oldOffset + 1;
-  return out;
-}
-var decode12 = read4;
-var MSB$13 = 128;
-var REST$13 = 127;
-function read4(buf, offset) {
-  var res = 0, offset = offset || 0, shift = 0, counter = offset, b, l = buf.length;
-  do {
-    if (counter >= l) {
-      read4.bytes = 0;
-      throw new RangeError("Could not decode varint");
-    }
-    b = buf[counter++];
-    res += shift < 28 ? (b & REST$13) << shift : (b & REST$13) * Math.pow(2, shift);
-    shift += 7;
-  } while (b >= MSB$13);
-  read4.bytes = counter - offset;
-  return res;
-}
-var N14 = Math.pow(2, 7);
-var N24 = Math.pow(2, 14);
-var N34 = Math.pow(2, 21);
-var N44 = Math.pow(2, 28);
-var N54 = Math.pow(2, 35);
-var N64 = Math.pow(2, 42);
-var N74 = Math.pow(2, 49);
-var N83 = Math.pow(2, 56);
-var N93 = Math.pow(2, 63);
-var length4 = function(value) {
-  return value < N14 ? 1 : value < N24 ? 2 : value < N34 ? 3 : value < N44 ? 4 : value < N54 ? 5 : value < N64 ? 6 : value < N74 ? 7 : value < N83 ? 8 : value < N93 ? 9 : 10;
-};
-var varint3 = {
-  encode: encode_13,
-  decode: decode12,
-  encodingLength: length4
-};
-var _brrp_varint3 = varint3;
-var varint_default3 = _brrp_varint3;
-
-// node_modules/@multiformats/murmur3/node_modules/multiformats/dist/src/varint.js
-function encodeTo3(int, target, offset = 0) {
-  varint_default3.encode(int, target, offset);
-  return target;
-}
-function encodingLength4(int) {
-  return varint_default3.encodingLength(int);
-}
-
-// node_modules/@multiformats/murmur3/node_modules/multiformats/dist/src/hashes/digest.js
-function create3(code5, digest3) {
-  const size = digest3.byteLength;
-  const sizeOffset = encodingLength4(code5);
-  const digestOffset = sizeOffset + encodingLength4(size);
-  const bytes = new Uint8Array(digestOffset + size);
-  encodeTo3(code5, bytes, 0);
-  encodeTo3(size, bytes, sizeOffset);
-  bytes.set(digest3, digestOffset);
-  return new Digest3(code5, size, digest3, bytes);
-}
-var Digest3 = class {
-  code;
-  size;
-  digest;
-  bytes;
-  /**
-   * Creates a multihash digest.
-   */
-  constructor(code5, size, digest3, bytes) {
-    this.code = code5;
-    this.size = size;
-    this.digest = toArrayBufferBackedArray2(digest3);
-    this.bytes = toArrayBufferBackedArray2(bytes);
-  }
-};
-
-// node_modules/@multiformats/murmur3/node_modules/multiformats/dist/src/hashes/hasher.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/hashes/hasher.js
 var DEFAULT_MIN_DIGEST_LENGTH2 = 20;
-function from4({ name: name5, code: code5, encode: encode14, minDigestLength, maxDigestLength }) {
-  return new Hasher2(name5, code5, encode14, minDigestLength, maxDigestLength);
+function from4({ name: name5, code: code5, encode: encode11, minDigestLength, maxDigestLength }) {
+  return new Hasher2(name5, code5, encode11, minDigestLength, maxDigestLength);
 }
 var Hasher2 = class {
   name;
@@ -5854,10 +5795,10 @@ var Hasher2 = class {
   encode;
   minDigestLength;
   maxDigestLength;
-  constructor(name5, code5, encode14, minDigestLength, maxDigestLength) {
+  constructor(name5, code5, encode11, minDigestLength, maxDigestLength) {
     this.name = name5;
     this.code = code5;
-    this.encode = encode14;
+    this.encode = encode11;
     this.minDigestLength = minDigestLength ?? DEFAULT_MIN_DIGEST_LENGTH2;
     this.maxDigestLength = maxDigestLength;
   }
@@ -5888,10 +5829,10 @@ function createDigest2(digest3, code5, truncate) {
     }
     digest3 = digest3.subarray(0, truncate);
   }
-  return create3(code5, digest3);
+  return create(code5, digest3);
 }
 
-// node_modules/@multiformats/murmur3/src/vendor/murmur.js
+// node_modules/.pnpm/@multiformats+murmur3@2.2.8/node_modules/@multiformats/murmur3/src/vendor/murmur.js
 function add64(a, b) {
   const lo = a.lo + b.lo >>> 0;
   const hi = a.hi + b.hi + (lo < a.lo ? 1 : 0) >>> 0;
@@ -5986,8 +5927,8 @@ function fmix32(k) {
 function murmurHash3_x64_128(key, seed = 0) {
   let h1 = u64(seed, 0);
   let h2 = u64(seed, 0);
-  const length6 = key.length;
-  const blocks = Math.floor(length6 / 16);
+  const length4 = key.length;
+  const blocks = Math.floor(length4 / 16);
   const c1 = u64(289559509, 2277735313);
   const c2 = u64(658871167, 1291169091);
   for (let i = 0; i < blocks; i++) {
@@ -6065,7 +6006,7 @@ function murmurHash3_x64_128(key, seed = 0) {
       k1 = mul64(k1, c2);
       h1 = xor64(h1, k1);
   }
-  const len642 = u64(length6, 0);
+  const len642 = u64(length4, 0);
   h1 = xor64(h1, len642);
   h2 = xor64(h2, len642);
   h1 = add64(h1, h2);
@@ -6095,8 +6036,8 @@ function murmurHash3_x64_128(key, seed = 0) {
 }
 function murmurHash3_x86_32(key, seed = 0) {
   let h1 = seed >>> 0;
-  const length6 = key.length;
-  const blocks = Math.floor(length6 / 4);
+  const length4 = key.length;
+  const blocks = Math.floor(length4 / 4);
   const c1 = 3432918353;
   const c2 = 461845907;
   for (let i = 0; i < blocks; i++) {
@@ -6124,12 +6065,12 @@ function murmurHash3_x86_32(key, seed = 0) {
       k1 = mul32(k1, c2);
       h1 ^= k1;
   }
-  h1 ^= length6;
+  h1 ^= length4;
   h1 = fmix32(h1);
   return h1;
 }
 
-// node_modules/@multiformats/murmur3/src/index.js
+// node_modules/.pnpm/@multiformats+murmur3@2.2.8/node_modules/@multiformats/murmur3/src/index.js
 function fromNumberTo32BitBuf(number) {
   const bytes = new Array(4);
   for (let i = 0; i < 4; i++) {
@@ -6154,440 +6095,37 @@ var murmur364 = from4({
   encode: (input) => murmurHash3_x64_128(input).subarray(0, 8)
 });
 
-// node_modules/hamt-sharding/dist/src/bucket.js
+// node_modules/.pnpm/hamt-sharding@3.0.8/node_modules/hamt-sharding/dist/src/bucket.js
 var import_sparse_array = __toESM(require_sparse_array(), 1);
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/from-string.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/from-string.node.js
 import { Buffer as Buffer6 } from "node:buffer";
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base10.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base10.js
 var base10_exports2 = {};
 __export(base10_exports2, {
   base10: () => base102
 });
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bytes.js
-var empty4 = new Uint8Array(0);
-function equals7(aa, bb) {
-  if (aa === bb) {
-    return true;
-  }
-  if (aa.byteLength !== bb.byteLength) {
-    return false;
-  }
-  for (let ii = 0; ii < aa.byteLength; ii++) {
-    if (aa[ii] !== bb[ii]) {
-      return false;
-    }
-  }
-  return true;
-}
-function coerce4(o) {
-  if (o instanceof Uint8Array && o.constructor.name === "Uint8Array") {
-    return toArrayBufferBackedArray3(o);
-  }
-  if (o instanceof ArrayBuffer) {
-    return new Uint8Array(o);
-  }
-  if (ArrayBuffer.isView(o)) {
-    return toArrayBufferBackedArray3(new Uint8Array(o.buffer, o.byteOffset, o.byteLength));
-  }
-  throw new Error("Unknown type, must be binary type");
-}
-function fromString3(str) {
-  const output = new Uint8Array(str.length);
-  for (let i = 0; i < str.length; i++) {
-    output[i] = str.charCodeAt(i);
-  }
-  return output;
-}
-var MAX_ARGUMENTS_LENGTH = 4096;
-function toString2(b) {
-  const len = b.length;
-  if (len <= MAX_ARGUMENTS_LENGTH) {
-    return String.fromCharCode.apply(String, b);
-  }
-  let res = "";
-  let i = 0;
-  while (i < len) {
-    res += String.fromCharCode.apply(
-      String,
-      // @ts-expect-error cannot ordinarily apply a Uint8Array
-      b.subarray(i, i += MAX_ARGUMENTS_LENGTH)
-    );
-  }
-  return res;
-}
-function isByteArrayWithArrayBuffer3(b) {
-  return b?.buffer instanceof ArrayBuffer;
-}
-function toArrayBufferBackedArray3(b) {
-  if (isByteArrayWithArrayBuffer3(b)) {
-    return b;
-  }
-  return b.slice();
-}
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/vendor/base-x.js
-function base3(ALPHABET, name5, caseInsensitive) {
-  if (ALPHABET.length >= 255) {
-    throw new TypeError("Alphabet too long");
-  }
-  var BASE_MAP = new Uint8Array(256);
-  for (var j = 0; j < BASE_MAP.length; j++) {
-    BASE_MAP[j] = 255;
-  }
-  for (var i = 0; i < ALPHABET.length; i++) {
-    var x = ALPHABET.charAt(i);
-    var xc = x.charCodeAt(0);
-    if (BASE_MAP[xc] !== 255) {
-      throw new TypeError(x + " is ambiguous");
-    }
-    BASE_MAP[xc] = i;
-    if (caseInsensitive) {
-      var xl = x.toLowerCase().charCodeAt(0);
-      var xu = x.toUpperCase().charCodeAt(0);
-      if (xl !== xc) {
-        BASE_MAP[xl] = i;
-      }
-      if (xu !== xc) {
-        BASE_MAP[xu] = i;
-      }
-    }
-  }
-  var BASE = ALPHABET.length;
-  var LEADER = ALPHABET.charAt(0);
-  var FACTOR = Math.log(BASE) / Math.log(256);
-  var iFACTOR = Math.log(256) / Math.log(BASE);
-  function encode14(source) {
-    if (source instanceof Uint8Array)
-      ;
-    else if (ArrayBuffer.isView(source)) {
-      source = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
-    } else if (Array.isArray(source)) {
-      source = Uint8Array.from(source);
-    }
-    if (!(source instanceof Uint8Array)) {
-      throw new TypeError("Expected Uint8Array");
-    }
-    if (source.length === 0) {
-      return "";
-    }
-    var zeroes = 0;
-    var length6 = 0;
-    var pbegin = 0;
-    var pend = source.length;
-    while (pbegin !== pend && source[pbegin] === 0) {
-      pbegin++;
-      zeroes++;
-    }
-    var size = (pend - pbegin) * iFACTOR + 1 >>> 0;
-    var b58 = new Uint8Array(size);
-    while (pbegin !== pend) {
-      var carry = source[pbegin];
-      var i2 = 0;
-      for (var it1 = size - 1; (carry !== 0 || i2 < length6) && it1 !== -1; it1--, i2++) {
-        carry += 256 * b58[it1] >>> 0;
-        b58[it1] = carry % BASE >>> 0;
-        carry = carry / BASE >>> 0;
-      }
-      if (carry !== 0) {
-        throw new Error("Non-zero carry");
-      }
-      length6 = i2;
-      pbegin++;
-    }
-    var it2 = size - length6;
-    while (it2 !== size && b58[it2] === 0) {
-      it2++;
-    }
-    var str = LEADER.repeat(zeroes);
-    for (; it2 < size; ++it2) {
-      str += ALPHABET.charAt(b58[it2]);
-    }
-    return str;
-  }
-  function decodeUnsafe(source) {
-    if (typeof source !== "string") {
-      throw new TypeError("Expected String");
-    }
-    if (source.length === 0) {
-      return new Uint8Array();
-    }
-    var psz = 0;
-    if (source[psz] === " ") {
-      return;
-    }
-    var zeroes = 0;
-    var length6 = 0;
-    while (source[psz] === LEADER) {
-      zeroes++;
-      psz++;
-    }
-    var size = (source.length - psz) * FACTOR + 1 >>> 0;
-    var b256 = new Uint8Array(size);
-    while (source[psz]) {
-      var charCode = source.charCodeAt(psz);
-      if (charCode > 255) {
-        return;
-      }
-      var carry = BASE_MAP[charCode];
-      if (carry === 255) {
-        return;
-      }
-      var i2 = 0;
-      for (var it3 = size - 1; (carry !== 0 || i2 < length6) && it3 !== -1; it3--, i2++) {
-        carry += BASE * b256[it3] >>> 0;
-        b256[it3] = carry % 256 >>> 0;
-        carry = carry / 256 >>> 0;
-      }
-      if (carry !== 0) {
-        throw new Error("Non-zero carry");
-      }
-      length6 = i2;
-      psz++;
-    }
-    if (source[psz] === " ") {
-      return;
-    }
-    var it4 = size - length6;
-    while (it4 !== size && b256[it4] === 0) {
-      it4++;
-    }
-    var vch = new Uint8Array(zeroes + (size - it4));
-    var j2 = zeroes;
-    while (it4 !== size) {
-      vch[j2++] = b256[it4++];
-    }
-    return vch;
-  }
-  function decode19(string3) {
-    var buffer = decodeUnsafe(string3);
-    if (buffer) {
-      return buffer;
-    }
-    throw new Error(`Non-${name5} character`);
-  }
-  return {
-    encode: encode14,
-    decodeUnsafe,
-    decode: decode19
-  };
-}
-var src3 = base3;
-var _brrp__multiformats_scope_baseX3 = src3;
-var base_x_default3 = _brrp__multiformats_scope_baseX3;
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base.js
-var Encoder3 = class {
-  name;
-  prefix;
-  baseEncode;
-  constructor(name5, prefix, baseEncode) {
-    this.name = name5;
-    this.prefix = prefix;
-    this.baseEncode = baseEncode;
-  }
-  encode(bytes) {
-    if (bytes instanceof Uint8Array) {
-      return `${this.prefix}${this.baseEncode(bytes)}`;
-    } else {
-      throw Error("Unknown type, must be binary type");
-    }
-  }
-};
-var Decoder3 = class {
-  name;
-  prefix;
-  baseDecode;
-  prefixCodePoint;
-  constructor(name5, prefix, baseDecode) {
-    this.name = name5;
-    this.prefix = prefix;
-    const prefixCodePoint = prefix.codePointAt(0);
-    if (prefixCodePoint === void 0) {
-      throw new Error("Invalid prefix character");
-    }
-    this.prefixCodePoint = prefixCodePoint;
-    this.baseDecode = baseDecode;
-  }
-  decode(text) {
-    if (typeof text === "string") {
-      if (text.codePointAt(0) !== this.prefixCodePoint) {
-        throw Error(`Unable to decode multibase string ${JSON.stringify(text)}, ${this.name} decoder only supports inputs prefixed with ${this.prefix}`);
-      }
-      return this.baseDecode(text.slice(this.prefix.length));
-    } else {
-      throw Error("Can only multibase decode strings");
-    }
-  }
-  or(decoder) {
-    return or3(this, decoder);
-  }
-};
-var ComposedDecoder3 = class {
-  decoders;
-  constructor(decoders) {
-    this.decoders = decoders;
-  }
-  or(decoder) {
-    return or3(this, decoder);
-  }
-  decode(input) {
-    const prefix = input[0];
-    const decoder = this.decoders[prefix];
-    if (decoder != null) {
-      return decoder.decode(input);
-    } else {
-      throw RangeError(`Unable to decode multibase string ${JSON.stringify(input)}, only inputs prefixed with ${Object.keys(this.decoders)} are supported`);
-    }
-  }
-};
-function or3(left, right) {
-  return new ComposedDecoder3({
-    ...left.decoders ?? { [left.prefix]: left },
-    ...right.decoders ?? { [right.prefix]: right }
-  });
-}
-var Codec3 = class {
-  name;
-  prefix;
-  baseEncode;
-  baseDecode;
-  encoder;
-  decoder;
-  constructor(name5, prefix, baseEncode, baseDecode) {
-    this.name = name5;
-    this.prefix = prefix;
-    this.baseEncode = baseEncode;
-    this.baseDecode = baseDecode;
-    this.encoder = new Encoder3(name5, prefix, baseEncode);
-    this.decoder = new Decoder3(name5, prefix, baseDecode);
-  }
-  encode(input) {
-    return this.encoder.encode(input);
-  }
-  decode(input) {
-    return this.decoder.decode(input);
-  }
-};
-function from5({ name: name5, prefix, encode: encode14, decode: decode19 }) {
-  return new Codec3(name5, prefix, encode14, decode19);
-}
-function baseX3({ name: name5, prefix, alphabet: alphabet3, caseInsensitive = false }) {
-  const { encode: encode14, decode: decode19 } = base_x_default3(alphabet3, name5, caseInsensitive);
-  return from5({
-    prefix,
-    name: name5,
-    encode: encode14,
-    decode: (text) => coerce4(decode19(text))
-  });
-}
-function decode14(string3, alphabetIdx, bitsPerChar, name5) {
-  let end = string3.length;
-  while (string3[end - 1] === "=") {
-    --end;
-  }
-  const out = new Uint8Array(end * bitsPerChar / 8 | 0);
-  let bits = 0;
-  let buffer = 0;
-  let written = 0;
-  for (let i = 0; i < end; ++i) {
-    const value = alphabetIdx[string3[i]];
-    if (value === void 0) {
-      throw new SyntaxError(`Non-${name5} character`);
-    }
-    buffer = buffer << bitsPerChar | value;
-    bits += bitsPerChar;
-    if (bits >= 8) {
-      bits -= 8;
-      out[written++] = 255 & buffer >> bits;
-    }
-  }
-  if (bits >= bitsPerChar || (255 & buffer << 8 - bits) !== 0) {
-    throw new SyntaxError("Unexpected end of data");
-  }
-  return out;
-}
-function encode10(data, alphabet3, bitsPerChar) {
-  const pad = alphabet3[alphabet3.length - 1] === "=";
-  const mask = (1 << bitsPerChar) - 1;
-  let out = "";
-  let bits = 0;
-  let buffer = 0;
-  for (let i = 0; i < data.length; ++i) {
-    buffer = buffer << 8 | data[i];
-    bits += 8;
-    while (bits > bitsPerChar) {
-      bits -= bitsPerChar;
-      out += alphabet3[mask & buffer >> bits];
-    }
-  }
-  if (bits !== 0) {
-    out += alphabet3[mask & buffer << bitsPerChar - bits];
-  }
-  if (pad) {
-    while ((out.length * bitsPerChar & 7) !== 0) {
-      out += "=";
-    }
-  }
-  return out;
-}
-function createAlphabetIdx3(alphabet3, caseInsensitive) {
-  const alphabetIdx = {};
-  for (let i = 0; i < alphabet3.length; ++i) {
-    if (alphabet3[i] === "=") {
-      continue;
-    }
-    alphabetIdx[alphabet3[i]] = i;
-    if (caseInsensitive) {
-      const lower = alphabet3[i].toLowerCase();
-      const upper = alphabet3[i].toUpperCase();
-      if (lower !== alphabet3[i]) {
-        alphabetIdx[lower] = i;
-      }
-      if (upper !== alphabet3[i]) {
-        alphabetIdx[upper] = i;
-      }
-    }
-  }
-  return alphabetIdx;
-}
-function rfc46483({ name: name5, prefix, bitsPerChar, alphabet: alphabet3, caseInsensitive = false }) {
-  const alphabetIdx = createAlphabetIdx3(alphabet3, caseInsensitive);
-  return from5({
-    prefix,
-    name: name5,
-    encode(input) {
-      return encode10(input, alphabet3, bitsPerChar);
-    },
-    decode(input) {
-      return decode14(input, alphabetIdx, bitsPerChar, name5);
-    }
-  });
-}
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base10.js
-var base102 = baseX3({
+var base102 = baseX({
   prefix: "9",
   name: "base10",
   alphabet: "0123456789"
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base16.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base16.js
 var base16_exports2 = {};
 __export(base16_exports2, {
   base16: () => base162,
   base16upper: () => base16upper2
 });
-var base162 = rfc46483({
+var base162 = rfc4648({
   prefix: "f",
   name: "base16",
   alphabet: "0123456789abcdef",
   bitsPerChar: 4,
   caseInsensitive: true
 });
-var base16upper2 = rfc46483({
+var base16upper2 = rfc4648({
   prefix: "F",
   name: "base16upper",
   alphabet: "0123456789ABCDEF",
@@ -6595,19 +6133,19 @@ var base16upper2 = rfc46483({
   caseInsensitive: true
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base2.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base2.js
 var base2_exports2 = {};
 __export(base2_exports2, {
   base2: () => base23
 });
-var base23 = rfc46483({
+var base23 = rfc4648({
   prefix: "0",
   name: "base2",
   alphabet: "01",
   bitsPerChar: 1
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base256emoji.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base256emoji.js
 var base256emoji_exports2 = {};
 __export(base256emoji_exports2, {
   base256emoji: () => base256emoji2
@@ -6625,13 +6163,13 @@ var alphabetCharsToBytes2 = alphabet2.reduce((p, c, i) => {
   p[codePoint] = i;
   return p;
 }, []);
-function encode11(data) {
+function encode9(data) {
   return data.reduce((p, c) => {
     p += alphabetBytesToChars2[c];
     return p;
   }, "");
 }
-function decode15(str) {
+function decode12(str) {
   const byts = [];
   for (const char of str) {
     const codePoint = char.codePointAt(0);
@@ -6646,126 +6184,14 @@ function decode15(str) {
   }
   return new Uint8Array(byts);
 }
-var base256emoji2 = from5({
+var base256emoji2 = from({
   prefix: "\u{1F680}",
   name: "base256emoji",
-  encode: encode11,
-  decode: decode15
+  encode: encode9,
+  decode: decode12
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base32.js
-var base32_exports2 = {};
-__export(base32_exports2, {
-  base32: () => base323,
-  base32hex: () => base32hex3,
-  base32hexpad: () => base32hexpad3,
-  base32hexpadupper: () => base32hexpadupper3,
-  base32hexupper: () => base32hexupper3,
-  base32pad: () => base32pad3,
-  base32padupper: () => base32padupper3,
-  base32upper: () => base32upper3,
-  base32z: () => base32z3
-});
-var base323 = rfc46483({
-  prefix: "b",
-  name: "base32",
-  alphabet: "abcdefghijklmnopqrstuvwxyz234567",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32upper3 = rfc46483({
-  prefix: "B",
-  name: "base32upper",
-  alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32pad3 = rfc46483({
-  prefix: "c",
-  name: "base32pad",
-  alphabet: "abcdefghijklmnopqrstuvwxyz234567=",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32padupper3 = rfc46483({
-  prefix: "C",
-  name: "base32padupper",
-  alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32hex3 = rfc46483({
-  prefix: "v",
-  name: "base32hex",
-  alphabet: "0123456789abcdefghijklmnopqrstuv",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32hexupper3 = rfc46483({
-  prefix: "V",
-  name: "base32hexupper",
-  alphabet: "0123456789ABCDEFGHIJKLMNOPQRSTUV",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32hexpad3 = rfc46483({
-  prefix: "t",
-  name: "base32hexpad",
-  alphabet: "0123456789abcdefghijklmnopqrstuv=",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32hexpadupper3 = rfc46483({
-  prefix: "T",
-  name: "base32hexpadupper",
-  alphabet: "0123456789ABCDEFGHIJKLMNOPQRSTUV=",
-  bitsPerChar: 5,
-  caseInsensitive: true
-});
-var base32z3 = rfc46483({
-  prefix: "h",
-  name: "base32z",
-  alphabet: "ybndrfg8ejkmcpqxot1uwisza345h769",
-  bitsPerChar: 5
-});
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base36.js
-var base36_exports2 = {};
-__export(base36_exports2, {
-  base36: () => base363,
-  base36upper: () => base36upper3
-});
-var base363 = baseX3({
-  prefix: "k",
-  name: "base36",
-  alphabet: "0123456789abcdefghijklmnopqrstuvwxyz",
-  caseInsensitive: true
-});
-var base36upper3 = baseX3({
-  prefix: "K",
-  name: "base36upper",
-  alphabet: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-  caseInsensitive: true
-});
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base58.js
-var base58_exports2 = {};
-__export(base58_exports2, {
-  base58btc: () => base58btc3,
-  base58flickr: () => base58flickr3
-});
-var base58btc3 = baseX3({
-  name: "base58btc",
-  prefix: "z",
-  alphabet: "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-});
-var base58flickr3 = baseX3({
-  name: "base58flickr",
-  prefix: "Z",
-  alphabet: "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
-});
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base64.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base64.js
 var base64_exports2 = {};
 __export(base64_exports2, {
   base64: () => base642,
@@ -6773,193 +6199,67 @@ __export(base64_exports2, {
   base64url: () => base64url2,
   base64urlpad: () => base64urlpad2
 });
-var base642 = rfc46483({
+var base642 = rfc4648({
   prefix: "m",
   name: "base64",
   alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
   bitsPerChar: 6
 });
-var base64pad2 = rfc46483({
+var base64pad2 = rfc4648({
   prefix: "M",
   name: "base64pad",
   alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",
   bitsPerChar: 6
 });
-var base64url2 = rfc46483({
+var base64url2 = rfc4648({
   prefix: "u",
   name: "base64url",
   alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
   bitsPerChar: 6
 });
-var base64urlpad2 = rfc46483({
+var base64urlpad2 = rfc4648({
   prefix: "U",
   name: "base64urlpad",
   alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=",
   bitsPerChar: 6
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/base8.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/base8.js
 var base8_exports2 = {};
 __export(base8_exports2, {
   base8: () => base82
 });
-var base82 = rfc46483({
+var base82 = rfc4648({
   prefix: "7",
   name: "base8",
   alphabet: "01234567",
   bitsPerChar: 3
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/bases/identity.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/bases/identity.js
 var identity_exports3 = {};
 __export(identity_exports3, {
   identity: () => identity3
 });
-var identity3 = from5({
+var identity3 = from({
   prefix: "\0",
   name: "identity",
-  encode: (buf) => toString2(coerce4(buf)),
-  decode: (str) => coerce4(fromString3(str))
+  encode: (buf) => toString(coerce(buf)),
+  decode: (str) => coerce(fromString(str))
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/codecs/json.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/codecs/json.js
 var textEncoder4 = new TextEncoder();
 var textDecoder3 = new TextDecoder();
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/identity.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/hashes/identity.js
 var identity_exports4 = {};
 __export(identity_exports4, {
   identity: () => identity4
 });
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/vendor/varint.js
-var encode_14 = encode12;
-var MSB5 = 128;
-var REST5 = 127;
-var MSBALL4 = ~REST5;
-var INT4 = Math.pow(2, 31);
-function encode12(num, out, offset) {
-  out = out || [];
-  offset = offset || 0;
-  var oldOffset = offset;
-  while (num >= INT4) {
-    out[offset++] = num & 255 | MSB5;
-    num /= 128;
-  }
-  while (num & MSBALL4) {
-    out[offset++] = num & 255 | MSB5;
-    num >>>= 7;
-  }
-  out[offset] = num | 0;
-  encode12.bytes = offset - oldOffset + 1;
-  return out;
-}
-var decode16 = read5;
-var MSB$14 = 128;
-var REST$14 = 127;
-function read5(buf, offset) {
-  var res = 0, offset = offset || 0, shift = 0, counter = offset, b, l = buf.length;
-  do {
-    if (counter >= l) {
-      read5.bytes = 0;
-      throw new RangeError("Could not decode varint");
-    }
-    b = buf[counter++];
-    res += shift < 28 ? (b & REST$14) << shift : (b & REST$14) * Math.pow(2, shift);
-    shift += 7;
-  } while (b >= MSB$14);
-  read5.bytes = counter - offset;
-  return res;
-}
-var N15 = Math.pow(2, 7);
-var N25 = Math.pow(2, 14);
-var N35 = Math.pow(2, 21);
-var N45 = Math.pow(2, 28);
-var N55 = Math.pow(2, 35);
-var N65 = Math.pow(2, 42);
-var N75 = Math.pow(2, 49);
-var N84 = Math.pow(2, 56);
-var N94 = Math.pow(2, 63);
-var length5 = function(value) {
-  return value < N15 ? 1 : value < N25 ? 2 : value < N35 ? 3 : value < N45 ? 4 : value < N55 ? 5 : value < N65 ? 6 : value < N75 ? 7 : value < N84 ? 8 : value < N94 ? 9 : 10;
-};
-var varint4 = {
-  encode: encode_14,
-  decode: decode16,
-  encodingLength: length5
-};
-var _brrp_varint4 = varint4;
-var varint_default4 = _brrp_varint4;
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/varint.js
-function decode17(data, offset = 0) {
-  const code5 = varint_default4.decode(data, offset);
-  const length6 = varint_default4.decode.bytes;
-  if (length6 > 9) {
-    throw new RangeError("Invalid varint: too long");
-  }
-  if (length6 > 1 && data[offset + length6 - 1] === 0) {
-    throw new RangeError("Invalid varint: not minimally encoded");
-  }
-  return [code5, length6];
-}
-function encodeTo4(int, target, offset = 0) {
-  varint_default4.encode(int, target, offset);
-  return target;
-}
-function encodingLength5(int) {
-  return varint_default4.encodingLength(int);
-}
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/digest.js
-function create4(code5, digest3) {
-  const size = digest3.byteLength;
-  const sizeOffset = encodingLength5(code5);
-  const digestOffset = sizeOffset + encodingLength5(size);
-  const bytes = new Uint8Array(digestOffset + size);
-  encodeTo4(code5, bytes, 0);
-  encodeTo4(size, bytes, sizeOffset);
-  bytes.set(digest3, digestOffset);
-  return new Digest4(code5, size, digest3, bytes);
-}
-function decode18(multihash) {
-  const bytes = coerce4(multihash);
-  const [code5, sizeOffset] = decode17(bytes);
-  const [size, digestOffset] = decode17(bytes.subarray(sizeOffset));
-  const digest3 = bytes.subarray(sizeOffset + digestOffset);
-  if (digest3.byteLength !== size) {
-    throw new Error("Incorrect length");
-  }
-  return new Digest4(code5, size, digest3, bytes);
-}
-function equals8(a, b) {
-  if (a === b) {
-    return true;
-  } else {
-    const data = b;
-    return a.code === data.code && a.size === data.size && data.bytes instanceof Uint8Array && equals7(a.bytes, data.bytes);
-  }
-}
-var Digest4 = class {
-  code;
-  size;
-  digest;
-  bytes;
-  /**
-   * Creates a multihash digest.
-   */
-  constructor(code5, size, digest3, bytes) {
-    this.code = code5;
-    this.size = size;
-    this.digest = toArrayBufferBackedArray3(digest3);
-    this.bytes = toArrayBufferBackedArray3(bytes);
-  }
-};
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/identity.js
 var code4 = 0;
 var name4 = "identity";
-var encode13 = coerce4;
+var encode10 = coerce;
 function digest2(input, options) {
   if (options?.truncate != null && options.truncate !== input.byteLength) {
     if (options.truncate < 0 || options.truncate > input.byteLength) {
@@ -6967,423 +6267,36 @@ function digest2(input, options) {
     }
     input = input.subarray(0, options.truncate);
   }
-  return create4(code4, encode13(input));
+  return create(code4, encode10(input));
 }
-var identity4 = { code: code4, name: name4, encode: encode13, digest: digest2 };
+var identity4 = { code: code4, name: name4, encode: encode10, digest: digest2 };
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/sha2.js
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/hashes/sha2.js
 var sha2_exports2 = {};
 __export(sha2_exports2, {
   sha256: () => sha2562,
   sha512: () => sha5122
 });
 import crypto2 from "node:crypto";
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/hasher.js
-var DEFAULT_MIN_DIGEST_LENGTH3 = 20;
-function from6({ name: name5, code: code5, encode: encode14, minDigestLength, maxDigestLength }) {
-  return new Hasher3(name5, code5, encode14, minDigestLength, maxDigestLength);
-}
-var Hasher3 = class {
-  name;
-  code;
-  encode;
-  minDigestLength;
-  maxDigestLength;
-  constructor(name5, code5, encode14, minDigestLength, maxDigestLength) {
-    this.name = name5;
-    this.code = code5;
-    this.encode = encode14;
-    this.minDigestLength = minDigestLength ?? DEFAULT_MIN_DIGEST_LENGTH3;
-    this.maxDigestLength = maxDigestLength;
-  }
-  digest(input, options) {
-    if (options?.truncate != null) {
-      if (options.truncate < this.minDigestLength) {
-        throw new Error(`Invalid truncate option, must be greater than or equal to ${this.minDigestLength}`);
-      }
-      if (this.maxDigestLength != null && options.truncate > this.maxDigestLength) {
-        throw new Error(`Invalid truncate option, must be less than or equal to ${this.maxDigestLength}`);
-      }
-    }
-    if (input instanceof Uint8Array) {
-      const result = this.encode(input);
-      if (result instanceof Uint8Array) {
-        return createDigest3(result, this.code, options?.truncate);
-      }
-      return result.then((digest3) => createDigest3(digest3, this.code, options?.truncate));
-    } else {
-      throw Error("Unknown type, must be binary type");
-    }
-  }
-};
-function createDigest3(digest3, code5, truncate) {
-  if (truncate != null && truncate !== digest3.byteLength) {
-    if (truncate > digest3.byteLength) {
-      throw new Error(`Invalid truncate option, must be less than or equal to ${digest3.byteLength}`);
-    }
-    digest3 = digest3.subarray(0, truncate);
-  }
-  return create4(code5, digest3);
-}
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/hashes/sha2.js
-var sha2562 = from6({
+var sha2562 = from4({
   name: "sha2-256",
   code: 18,
-  encode: (input) => coerce4(crypto2.createHash("sha256").update(input).digest())
+  encode: (input) => coerce(crypto2.createHash("sha256").update(input).digest())
 });
-var sha5122 = from6({
+var sha5122 = from4({
   name: "sha2-512",
   code: 19,
-  encode: (input) => coerce4(crypto2.createHash("sha512").update(input).digest())
+  encode: (input) => coerce(crypto2.createHash("sha512").update(input).digest())
 });
 
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/cid.js
-function format3(link, base4) {
-  const { bytes, version } = link;
-  switch (version) {
-    case 0:
-      return toStringV03(bytes, baseCache3(link), base4 ?? base58btc3.encoder);
-    default:
-      return toStringV13(bytes, baseCache3(link), base4 ?? base323.encoder);
-  }
-}
-var cache3 = /* @__PURE__ */ new WeakMap();
-function baseCache3(cid) {
-  const baseCache4 = cache3.get(cid);
-  if (baseCache4 == null) {
-    const baseCache5 = /* @__PURE__ */ new Map();
-    cache3.set(cid, baseCache5);
-    return baseCache5;
-  }
-  return baseCache4;
-}
-var CID3 = class _CID {
-  code;
-  version;
-  multihash;
-  bytes;
-  "/";
-  /**
-   * @param version - Version of the CID
-   * @param code - Code of the codec content is encoded in, see https://github.com/multiformats/multicodec/blob/master/table.csv
-   * @param multihash - (Multi)hash of the of the content.
-   */
-  constructor(version, code5, multihash, bytes) {
-    this.code = code5;
-    this.version = version;
-    this.multihash = multihash;
-    this.bytes = toArrayBufferBackedArray3(bytes);
-    this["/"] = this.bytes;
-  }
-  /**
-   * Signalling `cid.asCID === cid` has been replaced with `cid['/'] === cid.bytes`
-   * please either use `CID.asCID(cid)` or switch to new signalling mechanism
-   *
-   * @deprecated
-   */
-  get asCID() {
-    return this;
-  }
-  // ArrayBufferView
-  get byteOffset() {
-    return this.bytes.byteOffset;
-  }
-  // ArrayBufferView
-  get byteLength() {
-    return this.bytes.byteLength;
-  }
-  toV0() {
-    switch (this.version) {
-      case 0: {
-        return this;
-      }
-      case 1: {
-        const { code: code5, multihash } = this;
-        if (code5 !== DAG_PB_CODE3) {
-          throw new Error("Cannot convert a non dag-pb CID to CIDv0");
-        }
-        if (multihash.code !== SHA_256_CODE3) {
-          throw new Error("Cannot convert non sha2-256 multihash CID to CIDv0");
-        }
-        return _CID.createV0(multihash);
-      }
-      default: {
-        throw Error(`Can not convert CID version ${this.version} to version 0. This is a bug please report`);
-      }
-    }
-  }
-  toV1() {
-    switch (this.version) {
-      case 0: {
-        const { code: code5, digest: digest3 } = this.multihash;
-        const multihash = create4(code5, digest3);
-        return _CID.createV1(this.code, multihash);
-      }
-      case 1: {
-        return this;
-      }
-      default: {
-        throw Error(`Can not convert CID version ${this.version} to version 1. This is a bug please report`);
-      }
-    }
-  }
-  equals(other) {
-    return _CID.equals(this, other);
-  }
-  static equals(self, other) {
-    const unknown = other;
-    return unknown != null && self.code === unknown.code && self.version === unknown.version && equals8(self.multihash, unknown.multihash);
-  }
-  toString(base4) {
-    return format3(this, base4);
-  }
-  toJSON() {
-    return { "/": format3(this) };
-  }
-  link() {
-    return this;
-  }
-  [Symbol.toStringTag] = "CID";
-  // Legacy
-  [Symbol.for("nodejs.util.inspect.custom")]() {
-    return `CID(${this.toString()})`;
-  }
-  /**
-   * Takes any input `value` and returns a `CID` instance if it was
-   * a `CID` otherwise returns `null`. If `value` is instanceof `CID`
-   * it will return value back. If `value` is not instance of this CID
-   * class, but is compatible CID it will return new instance of this
-   * `CID` class. Otherwise returns null.
-   *
-   * This allows two different incompatible versions of CID library to
-   * co-exist and interop as long as binary interface is compatible.
-   */
-  static asCID(input) {
-    if (input == null) {
-      return null;
-    }
-    const value = input;
-    if (value instanceof _CID) {
-      return value;
-    } else if (value["/"] != null && value["/"] === value.bytes || value.asCID === value) {
-      const { version, code: code5, multihash, bytes } = value;
-      return new _CID(version, code5, multihash, bytes ?? encodeCID3(version, code5, multihash.bytes));
-    } else if (value[cidSymbol3] === true) {
-      const { version, multihash, code: code5 } = value;
-      const digest3 = decode18(multihash);
-      return _CID.create(version, code5, digest3);
-    } else {
-      return null;
-    }
-  }
-  /**
-   * @param version - Version of the CID
-   * @param code - Code of the codec content is encoded in, see https://github.com/multiformats/multicodec/blob/master/table.csv
-   * @param digest - (Multi)hash of the of the content.
-   */
-  static create(version, code5, digest3) {
-    if (typeof code5 !== "number") {
-      throw new Error("String codecs are no longer supported");
-    }
-    if (!(digest3.bytes instanceof Uint8Array)) {
-      throw new Error("Invalid digest");
-    }
-    switch (version) {
-      case 0: {
-        if (code5 !== DAG_PB_CODE3) {
-          throw new Error(`Version 0 CID must use dag-pb (code: ${DAG_PB_CODE3}) block encoding`);
-        } else {
-          return new _CID(version, code5, digest3, digest3.bytes);
-        }
-      }
-      case 1: {
-        const bytes = encodeCID3(version, code5, digest3.bytes);
-        return new _CID(version, code5, digest3, bytes);
-      }
-      default: {
-        throw new Error("Invalid version");
-      }
-    }
-  }
-  /**
-   * Simplified version of `create` for CIDv0.
-   */
-  static createV0(digest3) {
-    return _CID.create(0, DAG_PB_CODE3, digest3);
-  }
-  /**
-   * Simplified version of `create` for CIDv1.
-   *
-   * @param code - Content encoding format code.
-   * @param digest - Multihash of the content.
-   */
-  static createV1(code5, digest3) {
-    return _CID.create(1, code5, digest3);
-  }
-  /**
-   * Decoded a CID from its binary representation. The byte array must contain
-   * only the CID with no additional bytes.
-   *
-   * An error will be thrown if the bytes provided do not contain a valid
-   * binary representation of a CID.
-   */
-  static decode(bytes) {
-    const [cid, remainder] = _CID.decodeFirst(bytes);
-    if (remainder.length !== 0) {
-      throw new Error("Incorrect length");
-    }
-    return cid;
-  }
-  /**
-   * Decoded a CID from its binary representation at the beginning of a byte
-   * array.
-   *
-   * Returns an array with the first element containing the CID and the second
-   * element containing the remainder of the original byte array. The remainder
-   * will be a zero-length byte array if the provided bytes only contained a
-   * binary CID representation.
-   */
-  static decodeFirst(bytes) {
-    const specs = _CID.inspectBytes(bytes);
-    const prefixSize = specs.size - specs.multihashSize;
-    const multihashBytes = coerce4(bytes.subarray(prefixSize, prefixSize + specs.multihashSize));
-    if (multihashBytes.byteLength !== specs.multihashSize) {
-      throw new Error("Incorrect length");
-    }
-    const digestBytes = multihashBytes.subarray(specs.multihashSize - specs.digestSize);
-    const digest3 = new Digest4(specs.multihashCode, specs.digestSize, digestBytes, multihashBytes);
-    const cid = specs.version === 0 ? _CID.createV0(digest3) : _CID.createV1(specs.codec, digest3);
-    return [cid, bytes.subarray(specs.size)];
-  }
-  /**
-   * Inspect the initial bytes of a CID to determine its properties.
-   *
-   * Involves decoding up to 4 varints. Typically this will require only 4 to 6
-   * bytes but for larger multicodec code values and larger multihash digest
-   * lengths these varints can be quite large. It is recommended that at least
-   * 10 bytes be made available in the `initialBytes` argument for a complete
-   * inspection.
-   */
-  static inspectBytes(initialBytes) {
-    let offset = 0;
-    const next = () => {
-      const [i, length6] = decode17(initialBytes.subarray(offset));
-      offset += length6;
-      return i;
-    };
-    let version = next();
-    let codec = DAG_PB_CODE3;
-    if (version === 18) {
-      version = 0;
-      offset = 0;
-    } else if (version === 1) {
-      codec = next();
-    } else if (version === 0) {
-      throw new RangeError("Invalid CID version, v0 is always implicit");
-    } else {
-      throw new RangeError(`Invalid CID version ${version}`);
-    }
-    const prefixSize = offset;
-    const multihashCode = next();
-    const digestSize = next();
-    const size = offset + digestSize;
-    const multihashSize = size - prefixSize;
-    return { version, codec, multihashCode, digestSize, multihashSize, size };
-  }
-  /**
-   * Takes cid in a string representation and creates an instance. If `base`
-   * decoder is not provided will use a default from the configuration. It will
-   * throw an error if encoding of the CID is not compatible with supplied (or
-   * a default decoder).
-   */
-  static parse(source, base4) {
-    const [prefix, bytes] = parseCIDtoBytes3(source, base4);
-    const cid = _CID.decode(bytes);
-    if (cid.version === 0 && source[0] !== "Q") {
-      throw Error("Version 0 CID string must not include multibase prefix");
-    }
-    baseCache3(cid).set(prefix, source);
-    return cid;
-  }
-};
-function parseCIDtoBytes3(source, base4) {
-  switch (source[0]) {
-    // CIDv0 is parsed differently
-    case "Q": {
-      const decoder = base4 ?? base58btc3;
-      return [
-        base58btc3.prefix,
-        decoder.decode(`${base58btc3.prefix}${source}`)
-      ];
-    }
-    case base58btc3.prefix: {
-      const decoder = base4 ?? base58btc3;
-      return [base58btc3.prefix, decoder.decode(source)];
-    }
-    case base323.prefix: {
-      const decoder = base4 ?? base323;
-      return [base323.prefix, decoder.decode(source)];
-    }
-    case base363.prefix: {
-      const decoder = base4 ?? base363;
-      return [base363.prefix, decoder.decode(source)];
-    }
-    default: {
-      if (base4 == null) {
-        throw Error("To parse non base32, base36 or base58btc encoded CID multibase decoder must be provided");
-      }
-      return [source[0], base4.decode(source)];
-    }
-  }
-}
-function toStringV03(bytes, cache4, base4) {
-  const { prefix } = base4;
-  if (prefix !== base58btc3.prefix) {
-    throw Error(`Cannot string encode V0 in ${base4.name} encoding`);
-  }
-  const cid = cache4.get(prefix);
-  if (cid == null) {
-    const cid2 = base4.encode(bytes).slice(1);
-    cache4.set(prefix, cid2);
-    return cid2;
-  } else {
-    return cid;
-  }
-}
-function toStringV13(bytes, cache4, base4) {
-  const { prefix } = base4;
-  const cid = cache4.get(prefix);
-  if (cid == null) {
-    const cid2 = base4.encode(bytes);
-    cache4.set(prefix, cid2);
-    return cid2;
-  } else {
-    return cid;
-  }
-}
-var DAG_PB_CODE3 = 112;
-var SHA_256_CODE3 = 18;
-function encodeCID3(version, code5, multihash) {
-  const codeOffset = encodingLength5(version);
-  const hashOffset = codeOffset + encodingLength5(code5);
-  const bytes = new Uint8Array(hashOffset + multihash.byteLength);
-  encodeTo4(version, bytes, 0);
-  encodeTo4(code5, bytes, codeOffset);
-  bytes.set(multihash, hashOffset);
-  return bytes;
-}
-var cidSymbol3 = Symbol.for("@ipld/js-cid/CID");
-
-// node_modules/hamt-sharding/node_modules/multiformats/dist/src/basics.js
-var bases2 = { ...identity_exports3, ...base2_exports2, ...base8_exports2, ...base10_exports2, ...base16_exports2, ...base32_exports2, ...base36_exports2, ...base58_exports2, ...base64_exports2, ...base256emoji_exports2 };
+// node_modules/.pnpm/multiformats@14.0.8/node_modules/multiformats/dist/src/basics.js
+var bases2 = { ...identity_exports3, ...base2_exports2, ...base8_exports2, ...base10_exports2, ...base16_exports2, ...base32_exports, ...base36_exports, ...base58_exports, ...base64_exports2, ...base256emoji_exports2 };
 var hashes2 = { ...sha2_exports2, ...identity_exports4 };
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/alloc.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/alloc.node.js
 import { Buffer as Buffer5 } from "node:buffer";
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/util/as-uint8array.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/util/as-uint8array.node.js
 function asUint8Array2(buf) {
   if (buf.buffer instanceof ArrayBuffer) {
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -7392,23 +6305,23 @@ function asUint8Array2(buf) {
   return new Uint8Array(b.buffer, 0, b.byteLength);
 }
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/alloc.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/alloc.node.js
 function allocUnsafe2(size = 0) {
   return asUint8Array2(Buffer5.allocUnsafe(size));
 }
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/util/bases.js
-function createCodec3(name5, prefix, encode14, decode19) {
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/util/bases.js
+function createCodec3(name5, prefix, encode11, decode13) {
   return {
     name: name5,
     prefix,
     encoder: {
       name: name5,
       prefix,
-      encode: encode14
+      encode: encode11
     },
     decoder: {
-      decode: decode19
+      decode: decode13
     }
   };
 }
@@ -7444,19 +6357,19 @@ var BASES2 = {
 };
 var bases_default2 = BASES2;
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/from-string.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/from-string.node.js
 function fromString4(string3, encoding = "utf8") {
-  const base4 = bases_default2[encoding];
-  if (base4 == null) {
+  const base3 = bases_default2[encoding];
+  if (base3 == null) {
     throw new Error(`Unsupported encoding "${encoding}"`);
   }
   if (encoding === "utf8" || encoding === "utf-8") {
     return asUint8Array2(Buffer6.from(string3, "utf-8"));
   }
-  return base4.decoder.decode(`${base4.prefix}${string3}`);
+  return base3.decoder.decode(`${base3.prefix}${string3}`);
 }
 
-// node_modules/hamt-sharding/dist/src/bucket.js
+// node_modules/.pnpm/hamt-sharding@3.0.8/node_modules/hamt-sharding/dist/src/bucket.js
 var Bucket = class _Bucket {
   _options;
   _popCount;
@@ -7645,13 +6558,13 @@ async function asyncTransformBucket(bucket, asyncMap, asyncReduce) {
   return asyncReduce(output);
 }
 
-// node_modules/hamt-sharding/node_modules/uint8arrays/dist/src/concat.node.js
+// node_modules/.pnpm/uint8arrays@6.1.1/node_modules/uint8arrays/dist/src/concat.node.js
 import { Buffer as Buffer7 } from "node:buffer";
-function concat2(arrays, length6) {
-  return asUint8Array2(Buffer7.concat(arrays, length6));
+function concat2(arrays, length4) {
+  return asUint8Array2(Buffer7.concat(arrays, length4));
 }
 
-// node_modules/hamt-sharding/dist/src/consumable-buffer.js
+// node_modules/.pnpm/hamt-sharding@3.0.8/node_modules/hamt-sharding/dist/src/consumable-buffer.js
 var START_MASKS = [
   255,
   254,
@@ -7716,15 +6629,15 @@ var ConsumableBuffer = class {
     return this._currentBytePos >= 0;
   }
 };
-function byteBitsToInt(byte, start, length6) {
-  const mask = maskFor(start, length6);
+function byteBitsToInt(byte, start, length4) {
+  const mask = maskFor(start, length4);
   return (byte & mask) >>> start;
 }
-function maskFor(start, length6) {
-  return START_MASKS[start] & STOP_MASKS[Math.min(length6 + start - 1, 7)];
+function maskFor(start, length4) {
+  return START_MASKS[start] & STOP_MASKS[Math.min(length4 + start - 1, 7)];
 }
 
-// node_modules/hamt-sharding/dist/src/consumable-hash.js
+// node_modules/.pnpm/hamt-sharding@3.0.8/node_modules/hamt-sharding/dist/src/consumable-hash.js
 function wrapHash(hashFn) {
   function hashing(value) {
     if (value instanceof InfiniteHash) {
@@ -7796,7 +6709,7 @@ var InfiniteHash = class {
   }
 };
 
-// node_modules/hamt-sharding/dist/src/index.js
+// node_modules/.pnpm/hamt-sharding@3.0.8/node_modules/hamt-sharding/dist/src/index.js
 function createHAMT(options) {
   if (options == null || options.hashFn == null) {
     throw new Error("please define an options.hashFn");
@@ -7808,7 +6721,7 @@ function createHAMT(options) {
   return new Bucket(bucketOptions);
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/dir-sharded.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/dir-sharded.js
 async function hamtHashFn(buf) {
   return (await murmur3128.encode(buf)).slice(0, 8).reverse();
 }
@@ -8003,7 +6916,7 @@ function calculateSize(bucket, shardRoot, options) {
   return buffer.length;
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/flat-to-shard.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/flat-to-shard.js
 async function flatToShard(child, dir, threshold, options) {
   let newDir = dir;
   if (dir instanceof DirFlat && dir.estimateNodeSize() > threshold) {
@@ -8042,12 +6955,12 @@ async function convertToShard(oldDir, options) {
   return newDir;
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/utils/to-path-components.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/utils/to-path-components.js
 var toPathComponents = (path = "") => {
   return path.split(/(?<!\\)\//).filter(Boolean);
 };
 
-// node_modules/ipfs-unixfs-importer/dist/src/tree-builder.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/tree-builder.js
 async function addToTree(elem, tree, options) {
   const pathElems = toPathComponents(elem.path ?? "");
   const lastIndex = pathElems.length - 1;
@@ -8135,7 +7048,7 @@ function defaultTreeBuilder(options) {
   };
 }
 
-// node_modules/ipfs-unixfs-importer/dist/src/index.js
+// node_modules/.pnpm/ipfs-unixfs-importer@15.4.0/node_modules/ipfs-unixfs-importer/dist/src/index.js
 async function* importer(source, blockstore, options = {}) {
   let candidates;
   if (Symbol.asyncIterator in source || Symbol.iterator in source) {
@@ -8334,11 +7247,11 @@ function readUserConfig() {
     parsed = JSON.parse(raw);
   } catch (err) {
     throw new Error(
-      `Invalid JSON in PMO config (${configPath}): ${err.message}`
+      `Invalid JSON in PMO config (${configPath}): ${err.message}`,
+      { cause: err }
     );
   }
   return {
-    projectsDir: parsed.projectsDir ? resolve(parsed.projectsDir) : void 0,
     models: parsed.models && typeof parsed.models === "object" ? parsed.models : {},
     adapters: parsed.adapters && typeof parsed.adapters === "object" ? parsed.adapters : {},
     configPath,
@@ -8379,8 +7292,7 @@ function resolveAdapter(rawAdapter, { skillRoot }) {
   };
 }
 function getDefaultProjectsDir() {
-  const cfg = readUserConfig();
-  return cfg.projectsDir || join2(getPmoHome(), "projects");
+  return join2(getPmoHome(), "projects");
 }
 function slugifyProjectName(input) {
   const cleaned = String(input || "").trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-").replace(/^-+|-+$/g, "");
@@ -8396,11 +7308,8 @@ function resolveLedgerDir(ledgerOption, projectSlug) {
   if (projectSlug) {
     return join2(getDefaultProjectsDir(), slugifyProjectName(projectSlug));
   }
-  if (process.env.PMO_LEDGER) {
-    return resolve(process.env.PMO_LEDGER);
-  }
   throw new Error(
-    "Missing project ledger path. Provide --ledger <path>, --project <slug>, or set PMO_LEDGER."
+    "Missing project ledger path. Provide --ledger <path> or --project <slug>."
   );
 }
 function resolveEffectiveRoleModels(projectModelMap = {}) {
@@ -8745,7 +7654,9 @@ async function withFileLock(targetPath, fn) {
           continue;
         }
         if (Date.now() > deadline) {
-          throw new Error(`Timed out acquiring context lock: ${lockPath}`);
+          throw new Error(`Timed out acquiring context lock: ${lockPath}`, {
+            cause: err
+          });
         }
         sleepSync(20);
         continue;
@@ -8886,7 +7797,7 @@ async function initContextInDraft({
   const publishedPath = getContextFilePath(ledgerDir, workItemId, role);
   let baseCid = null;
   let baseContent = "";
-  let draftContent = "";
+  let draftContent;
   let existed = false;
   if (existsSync4(publishedPath)) {
     baseContent = readFileSync4(publishedPath, "utf8");
@@ -10459,7 +9370,9 @@ async function actionAddApprover({ flags, actor }) {
   const stageDef = assertValidStage(requireString(flags, "stage", "stage ID"));
   const rawAdd = asArray(flags.approver ?? flags.approvers);
   if (rawAdd.length === 0) {
-    throw new Error("Provide --approver <role> (or --approvers <r1,r2>) to add.");
+    throw new Error(
+      "Provide --approver <role> (or --approvers <r1,r2>) to add."
+    );
   }
   const toAdd = assertValidApprovers(rawAdd);
   const stageState = wi.stages.find((s) => s.id === stageDef.id);
@@ -10472,7 +9385,14 @@ async function actionAddApprover({ flags, actor }) {
   const updated = loadState2(ledgerDir).workItems.get(id);
   printResult(
     flags,
-    { id, stage: stageDef.id, added: toAdd, approvers: merged, event, workItem: updated },
+    {
+      id,
+      stage: stageDef.id,
+      added: toAdd,
+      approvers: merged,
+      event,
+      workItem: updated
+    },
     (r) => `Added approver(s) [${r.added.join(", ")}] to ${r.id}/${r.stage} -> [${r.approvers.join(", ")}]
 ${formatWorkItemHuman(r.workItem)}`
   );
@@ -11127,7 +10047,7 @@ async function runRoleCli({ roleName, description, commands, argv }) {
     lines.push(
       "",
       "Common options:",
-      "  --ledger <path>          Path to project ledger directory (or set PMO_LEDGER)",
+      "  --ledger <path>          Path to project ledger directory",
       "  --project <slug>         Project slug under ~/.pmo/projects/<slug>",
       "  --json                   Output structured JSON"
     );

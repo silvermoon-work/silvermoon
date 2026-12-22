@@ -53,8 +53,7 @@ engineering team.
 3. **Ledger is the single source of truth & `(work-item, role) → context`
    model**:
    - Every project lives in a global IPAB bundle directory (default:
-     `~/.pmo/projects/<project-slug>/`, configurable via `--ledger` or
-     `~/.pmo/config.json`).
+     `~/.pmo/projects/<project-slug>/`, overridable via `--ledger`).
    - All state is derived deterministically from append-only `events.jsonl`.
      Never hand-edit `events.jsonl`.
    - Work items live in `work-items/1/`, `work-items/2/`, ... (variable-length
@@ -248,8 +247,7 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
 
 ## PMO CLI Reference (`bin/pmo.mjs`)
 
-All commands accept `--ledger <path>` (or `--project <slug>`, or `PMO_LEDGER`
-env var) and `--json`:
+All commands accept `--ledger <path>` (or `--project <slug>`) and `--json`:
 
 - `init-project --goal <text> [--project <slug>] [--ledger <path>]`
 - `set-role-model --role <pm|arch|dev|qa> --model <id> [--reason <text>]`

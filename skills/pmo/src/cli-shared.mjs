@@ -1222,7 +1222,7 @@ export async function runRoleCli({ roleName, description, commands, argv }) {
     lines.push(
       "",
       "Common options:",
-      "  --ledger <path>          Path to project ledger directory (or set PMO_LEDGER)",
+      "  --ledger <path>          Path to project ledger directory",
       "  --project <slug>         Project slug under ~/.pmo/projects/<slug>",
       "  --json                   Output structured JSON",
     );

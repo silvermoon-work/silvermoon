@@ -29,7 +29,7 @@ Adapter Resolution Order:
   3. Raw shell command (executed directly)
 
 Options:
-  --ledger <path>          Project ledger directory (or --project <slug> / PMO_LEDGER)
+  --ledger <path>          Project ledger directory (or --project <slug>)
   --repo <path>            Target git repository path passed to adapter (PMO_REPO)
   --adapter <val>          Adapter alias (${BUILTIN_ADAPTER_NAMES.join("|")}|custom) or shell command
                            (also falls back to PMO_ADAPTER env var)

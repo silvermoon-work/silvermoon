@@ -52,7 +52,6 @@ export function readUserConfig() {
     );
   }
   return {
-    projectsDir: parsed.projectsDir ? resolve(parsed.projectsDir) : undefined,
     models:
       parsed.models && typeof parsed.models === "object" ? parsed.models : {},
     adapters:
@@ -109,8 +108,7 @@ export function resolveAdapter(rawAdapter, { skillRoot }) {
 }
 
 export function getDefaultProjectsDir() {
-  const cfg = readUserConfig();
-  return cfg.projectsDir || join(getPmoHome(), "projects");
+  return join(getPmoHome(), "projects");
 }
 
 export function slugifyProjectName(input) {
@@ -132,11 +130,8 @@ export function resolveLedgerDir(ledgerOption, projectSlug) {
   if (projectSlug) {
     return join(getDefaultProjectsDir(), slugifyProjectName(projectSlug));
   }
-  if (process.env.PMO_LEDGER) {
-    return resolve(process.env.PMO_LEDGER);
-  }
   throw new Error(
-    "Missing project ledger path. Provide --ledger <path>, --project <slug>, or set PMO_LEDGER.",
+    "Missing project ledger path. Provide --ledger <path> or --project <slug>.",
   );
 }
 
