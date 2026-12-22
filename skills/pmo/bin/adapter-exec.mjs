@@ -48,11 +48,12 @@ const prompt = [
 
 let bin;
 let args;
+let useStdin = false;
 if (harness === "copilot") {
   bin = "copilot";
-  args = [];
+  args = ["--allow-all-tools", "--allow-all-paths", "--no-ask-user"];
   if (pkt.model) args.push("--model", pkt.model);
-  args.push("-p", prompt, "--allow-all-tools");
+  useStdin = true;
 } else if (harness === "codex") {
   bin = "codex";
   args = ["exec"];
@@ -66,8 +67,9 @@ if (harness === "copilot") {
 
 const res = spawnSync(bin, args, {
   cwd: pkt.repoDir || process.cwd(),
-  stdio: "inherit",
-  shell: process.platform === "win32",
+  input: useStdin ? prompt : undefined,
+  stdio: useStdin ? ["pipe", "inherit", "inherit"] : "inherit",
+  shell: harness !== "copilot" && process.platform === "win32",
 });
 
 if (res.error) {
