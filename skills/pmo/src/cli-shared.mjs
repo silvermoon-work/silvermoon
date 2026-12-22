@@ -3,15 +3,25 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { computeDirectoryCid } from "./cid.mjs";
+import { computeDirectoryCid, computeFileCid } from "./cid.mjs";
+import {
+  atomicWriteFile,
+  computeUnifiedDiff,
+  getContextFilePath,
+  initContextInDraft,
+  withFileLock,
+} from "./context.mjs";
 import {
   SUBAGENT_ROLES,
+  getPmoHome,
   resolveEffectiveRoleModels,
   resolveLedgerDir,
   slugifyProjectName,
@@ -395,7 +405,7 @@ export async function actionSetStageApprovers({ flags, actor }) {
 }
 
 function getManagedDraftsRoot() {
-  return resolve(tmpdir(), "pmo-drafts");
+  return resolve(getPmoHome(), "drafts");
 }
 
 function isInsideManagedDrafts(dirPath) {
@@ -441,53 +451,95 @@ export async function actionPrepareDraft({ flags, actor, defaultStageId }) {
   const wi = state.workItems.get(id);
   if (!wi) throw new Error(`Work item "${id}" does not exist.`);
 
-  const rawStage =
-    typeof flags.stage === "string" ? flags.stage.trim() : defaultStageId;
-  if (!rawStage) {
-    throw new Error("Missing required option --stage <stage-id>.");
-  }
-  const stageDef = assertValidStage(rawStage);
-  if (stageDef.proposer !== actor) {
-    throw new Error(
-      `Role "${actor}" cannot prepare a draft for stage "${stageDef.id}". Fixed proposer is "${stageDef.proposer}".`,
-    );
-  }
-  const stageState = wi.stages.find((s) => s.id === stageDef.id);
-  if (stageState.skipped) {
-    throw new Error(
-      `Stage "${stageDef.id}" is skipped for work item ${id}. Enable it via configure-tower first.`,
-    );
+  const contextOnly = flags["context-only"] === true;
+  const rawStage = contextOnly
+    ? null
+    : typeof flags.stage === "string"
+      ? flags.stage.trim()
+      : defaultStageId || null;
+
+  let stageDef = null;
+  if (rawStage) {
+    stageDef = assertValidStage(rawStage);
+    if (stageDef.proposer !== actor) {
+      throw new Error(
+        `Role "${actor}" cannot prepare a draft for stage "${stageDef.id}". Fixed proposer is "${stageDef.proposer}".`,
+      );
+    }
+    const stageState = wi.stages.find((s) => s.id === stageDef.id);
+    if (stageState.skipped) {
+      throw new Error(
+        `Stage "${stageDef.id}" is skipped for work item ${id}. Enable it via configure-tower first.`,
+      );
+    }
   }
 
-  const draftsRoot = getManagedDraftsRoot();
-  mkdirSync(draftsRoot, { recursive: true });
-  const prefix = `${state.project.slug || "project"}-wi${id}-${stageDef.id}-`;
-  const draftDir = mkdtempSync(join(draftsRoot, prefix));
-
-  const publishedDir = join(ledgerDir, "work-items", id, stageDef.deliverable);
-  let copiedFromPublished = false;
-  if (existsSync(publishedDir)) {
-    cpSync(publishedDir, draftDir, { recursive: true });
-    copiedFromPublished = true;
+  let draftDir;
+  if (typeof flags["draft-dir"] === "string" && flags["draft-dir"].trim()) {
+    draftDir = resolve(flags["draft-dir"].trim());
+    mkdirSync(draftDir, { recursive: true });
   } else {
-    scaffoldStageBundle(draftDir, {
-      workItemId: id,
-      stageId: stageDef.id,
-      stageLabel: stageDef.label,
-    });
+    const draftsRoot = getManagedDraftsRoot();
+    mkdirSync(draftsRoot, { recursive: true });
+    const prefix = `${state.project.slug || "project"}-wi${id}-${actor}-`;
+    draftDir = mkdtempSync(join(draftsRoot, prefix));
+  }
+
+  const context = await initContextInDraft({
+    ledgerDir,
+    draftDir,
+    workItemId: id,
+    role: actor,
+  });
+
+  let stageDir = null;
+  let copiedFromPublished = false;
+  if (stageDef) {
+    stageDir = join(draftDir, "stages", stageDef.deliverable);
+    mkdirSync(stageDir, { recursive: true });
+    const publishedDir = join(
+      ledgerDir,
+      "work-items",
+      id,
+      stageDef.deliverable,
+    );
+    if (existsSync(publishedDir)) {
+      cpSync(publishedDir, stageDir, { recursive: true });
+      copiedFromPublished = true;
+    } else {
+      scaffoldStageBundle(stageDir, {
+        workItemId: id,
+        stageId: stageDef.id,
+        stageLabel: stageDef.label,
+      });
+    }
   }
 
   printResult(
     flags,
     {
       id,
-      stage: stageDef.id,
-      deliverable: stageDef.deliverable,
+      role: actor,
       draftDir,
+      context,
+      stage: stageDef ? stageDef.id : null,
+      deliverable: stageDef ? stageDef.deliverable : null,
+      stageDir,
       copiedFromPublished,
     },
-    (r) =>
-      `Prepared draft bundle for work item ${r.id}/${r.stage} (${r.copiedFromPublished ? "copied from published" : "new scaffold"}):\n  ${r.draftDir}`,
+    (r) => {
+      const lines = [
+        `Prepared draft directory for work item ${r.id} (${r.role}):`,
+        `  draftDir:  ${r.draftDir}`,
+        `  context:   ${r.context.draftFile} (baseCid=${r.context.baseCid || "none"})`,
+      ];
+      if (r.stageDir) {
+        lines.push(
+          `  stageDir:  ${r.stageDir} (${r.copiedFromPublished ? "copied from published" : "new scaffold"})`,
+        );
+      }
+      return lines.join("\n");
+    },
   );
 }
 
@@ -521,18 +573,23 @@ export async function actionProposeStage({ flags, actor, stageId }) {
     );
   }
 
-  const fromDir = resolve(
+  const rawFrom = resolve(
     requireString(
       flags,
       "from",
-      "path to draft bundle directory (from prepare-draft)",
+      "path to draft directory (from prepare-draft)",
     ),
   );
-  if (!existsSync(fromDir) || !statSync(fromDir).isDirectory()) {
+  if (!existsSync(rawFrom) || !statSync(rawFrom).isDirectory()) {
     throw new Error(
-      `Draft bundle directory does not exist or is not a directory: ${fromDir}`,
+      `Draft directory does not exist or is not a directory: ${rawFrom}`,
     );
   }
+
+  const nestedStageDir = join(rawFrom, "stages", stageDef.deliverable);
+  const isUnifiedDraft =
+    existsSync(nestedStageDir) && statSync(nestedStageDir).isDirectory();
+  const fromDir = isUnifiedDraft ? nestedStageDir : rawFrom;
 
   ensureValidStageBundle(fromDir, {
     workItemId: id,
@@ -582,7 +639,179 @@ export async function actionProposeStage({ flags, actor, stageId }) {
       workItem: updated,
     },
     (r) =>
-      `Proposed ${r.id}/${r.stage} (cid=${r.cid}, status=${r.status}${r.draftCleaned ? ", draft cleaned" : ""})\n${formatWorkItemHuman(r.workItem)}`,
+      `Proposed ${r.id}/${r.stage} (cid=${r.cid}, status=${r.status}${r.draftCleaned ? ", stage draft cleaned" : ""})\n${formatWorkItemHuman(r.workItem)}`,
+  );
+}
+
+export async function actionReadContext({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const state = loadState(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID"),
+  );
+  if (!state.workItems.has(id)) {
+    throw new Error(`Work item "${id}" does not exist.`);
+  }
+  const filePath = getContextFilePath(ledgerDir, id, actor);
+  const exists = existsSync(filePath);
+  const content = exists ? readFileSync(filePath, "utf8") : "";
+  const cid = exists ? await computeFileCid(filePath) : null;
+  printResult(
+    flags,
+    { id, role: actor, path: filePath, exists, cid, content },
+    (r) => {
+      if (!r.exists) {
+        return `Context note for ${r.id}/${r.role} does not exist yet (${r.path}).`;
+      }
+      return `# Context ${r.id}/${r.role} (cid=${r.cid})\n# Path: ${r.path}\n\n${r.content}`;
+    },
+  );
+}
+
+export async function actionCommitContext({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const state = loadState(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID"),
+  );
+  if (!state.workItems.has(id)) {
+    throw new Error(`Work item "${id}" does not exist.`);
+  }
+
+  const draftDir = resolve(
+    requireString(flags, "from", "path to draftDir (from prepare-draft)"),
+  );
+  const ctxDir = join(draftDir, "context");
+  const metaPath = join(ctxDir, "meta.json");
+  const basePath = join(ctxDir, "base.md");
+  const oursPath = join(ctxDir, "draft.md");
+  if (!existsSync(metaPath) || !existsSync(oursPath)) {
+    throw new Error(
+      `Invalid context draft directory (missing context/meta.json or context/draft.md): ${draftDir}`,
+    );
+  }
+  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  if (meta.workItemId !== id || meta.role !== actor) {
+    throw new Error(
+      `Context draft mismatch: draft belongs to work-item=${meta.workItemId}, role=${meta.role} (requested work-item=${id}, role=${actor}).`,
+    );
+  }
+
+  const rawExpected = flags["expected-cid"];
+  const expectedCid =
+    rawExpected !== undefined
+      ? rawExpected === "" || rawExpected === "none" || rawExpected === "null"
+        ? null
+        : String(rawExpected).trim()
+      : (meta.baseCid ?? null);
+
+  const theirsPath = getContextFilePath(ledgerDir, id, actor);
+  const baseText = existsSync(basePath) ? readFileSync(basePath, "utf8") : "";
+  const oursText = readFileSync(oursPath, "utf8");
+
+  const outcome = await withFileLock(theirsPath, async () => {
+    const theirsExists = existsSync(theirsPath);
+    const headCid = theirsExists ? await computeFileCid(theirsPath) : null;
+    if (headCid !== expectedCid) {
+      const theirsText = theirsExists ? readFileSync(theirsPath, "utf8") : "";
+      return {
+        conflict: true,
+        expectedCid,
+        headCid,
+        basePath,
+        oursPath,
+        theirsPath,
+        theirsDiff: computeUnifiedDiff(baseText, theirsText, "base", "theirs"),
+        oursDiff: computeUnifiedDiff(baseText, oursText, "base", "ours"),
+      };
+    }
+    atomicWriteFile(theirsPath, oursText);
+    const newCid = await computeFileCid(theirsPath);
+    return { conflict: false, previousCid: expectedCid, cid: newCid };
+  });
+
+  if (outcome.conflict) {
+    const payload = {
+      status: "CONFLICT",
+      id,
+      role: actor,
+      expectedCid: outcome.expectedCid,
+      headCid: outcome.headCid,
+      basePath: outcome.basePath,
+      oursPath: outcome.oursPath,
+      theirsPath: outcome.theirsPath,
+      theirsDiff: outcome.theirsDiff,
+      oursDiff: outcome.oursDiff,
+      hint: `Semantically 3-way merge into ${outcome.oursPath}, then retry: commit-context --work-item ${id} --from "${draftDir}" --expected-cid ${outcome.headCid || "none"}`,
+    };
+    printResult(flags, payload, (r) =>
+      [
+        `CONFLICT: context/${r.role}.md for work item ${r.id} changed concurrently.`,
+        `  expectedCid: ${r.expectedCid || "none"}`,
+        `  headCid:     ${r.headCid || "none"}`,
+        `  basePath:    ${r.basePath}`,
+        `  oursPath:    ${r.oursPath}`,
+        `  theirsPath:  ${r.theirsPath}`,
+        "",
+        "=== theirs vs base ===",
+        r.theirsDiff,
+        "",
+        "=== ours vs base ===",
+        r.oursDiff,
+        "",
+        `Next: ${r.hint}`,
+      ].join("\n"),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  let draftCleaned = false;
+  if (flags.cleanup === true && isInsideManagedDrafts(draftDir)) {
+    rmSync(draftDir, { recursive: true, force: true });
+    draftCleaned = true;
+  } else {
+    writeFileSync(basePath, oursText, "utf8");
+    writeFileSync(
+      metaPath,
+      `${JSON.stringify({ ...meta, baseCid: outcome.cid, existed: true }, null, 2)}\n`,
+      "utf8",
+    );
+  }
+
+  printResult(
+    flags,
+    {
+      status: "OK",
+      id,
+      role: actor,
+      path: theirsPath,
+      previousCid: outcome.previousCid,
+      cid: outcome.cid,
+      draftCleaned,
+    },
+    (r) =>
+      `Committed context ${r.id}/${r.role} (cid=${r.cid}${r.draftCleaned ? ", draftDir cleaned" : ""})`,
+  );
+}
+
+export async function actionCleanupDraft({ flags }) {
+  const draftDir = resolve(
+    requireString(flags, "from", "path to draftDir (from prepare-draft)"),
+  );
+  if (!isInsideManagedDrafts(draftDir)) {
+    throw new Error(
+      `Refusing to delete directory outside managed drafts root: ${draftDir}`,
+    );
+  }
+  const existed = existsSync(draftDir);
+  if (existed) {
+    rmSync(draftDir, { recursive: true, force: true });
+  }
+  printResult(flags, { draftDir, cleaned: existed }, (r) =>
+    r.cleaned
+      ? `Cleaned draft directory: ${r.draftDir}`
+      : `Draft directory already absent: ${r.draftDir}`,
   );
 }
 

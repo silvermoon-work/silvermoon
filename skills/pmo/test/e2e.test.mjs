@@ -74,9 +74,9 @@ function draftAndPropose(
     "Draft must live outside project bundle",
   );
 
-  writeFileSync(join(draft.draftDir, "index.md"), content, "utf8");
+  writeFileSync(join(draft.stageDir, "index.md"), content, "utf8");
   for (const [relPath, fileContent] of Object.entries(extraFiles)) {
-    const target = join(draft.draftDir, relPath);
+    const target = join(draft.stageDir, relPath);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, fileContent, "utf8");
   }
@@ -97,13 +97,20 @@ function draftAndPropose(
   assert.equal(
     res.draftCleaned,
     true,
-    "Managed temp draft should be cleaned up on propose",
+    "Managed stage draft should be cleaned up on propose",
   );
   assert.equal(
-    existsSync(draft.draftDir),
+    existsSync(draft.stageDir),
     false,
-    "Temp draft directory should be deleted after propose",
+    "Stage draft directory should be deleted after propose",
   );
+  assert.equal(
+    existsSync(draft.context.draftFile),
+    true,
+    "Context draft should remain intact until commit-context --cleanup or cleanup-draft",
+  );
+  runCli(role, ["cleanup-draft", "--from", draft.draftDir], env);
+  assert.equal(existsSync(draft.draftDir), false);
   return res;
 }
 
@@ -231,7 +238,7 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
       env,
     );
     writeFileSync(
-      join(earlyTdDraft.draftDir, "index.md"),
+      join(earlyTdDraft.stageDir, "index.md"),
       "# Early Design",
       "utf8",
     );
@@ -309,11 +316,11 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
     );
     assert.equal(tpDraft2.copiedFromPublished, true);
     assert.equal(
-      readFileSync(join(tpDraft2.draftDir, "index.md"), "utf8"),
+      readFileSync(join(tpDraft2.stageDir, "index.md"), "utf8"),
       "# Test Plan v1",
     );
     writeFileSync(
-      join(tpDraft2.draftDir, "index.md"),
+      join(tpDraft2.stageDir, "index.md"),
       "# Test Plan v2\nIncludes edge cases",
       "utf8",
     );
@@ -331,6 +338,7 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
       env,
     );
     assert.equal(tp2.status, "proposed");
+    runCli("qa", ["cleanup-draft", "--from", tpDraft2.draftDir], env);
     assert.notEqual(tp2.cid, tp1.cid);
 
     const tpApp = runCli(
@@ -435,7 +443,7 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
     );
     assert.equal(reqDraft2.copiedFromPublished, true);
     writeFileSync(
-      join(reqDraft2.draftDir, "index.md"),
+      join(reqDraft2.stageDir, "index.md"),
       "# Req v2\nAdded MFA",
       "utf8",
     );
@@ -469,6 +477,7 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
       env,
     );
     assert.equal(req2.status, "proposed");
+    runCli("pm", ["cleanup-draft", "--from", reqDraft2.draftDir], env);
     const stageById = Object.fromEntries(
       req2.workItem.stages.map((s) => [s.id, s]),
     );
@@ -729,6 +738,208 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
       const ev = JSON.parse(line);
       assert.equal(ev.seq, idx + 1);
     });
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("Context note CAS optimistic locking, concurrent CONFLICT with theirs/base and ours/base diffs, and semantic 3-way merge", () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-ctx-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  try {
+    const init = runCli(
+      "pmo",
+      ["init-project", "--goal", "Test context CAS", "--project", "ctx-demo"],
+      env,
+    );
+    const ledger = init.ledgerDir;
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI1"],
+      env,
+    );
+
+    // Initially absent
+    const emptyRead = runCli(
+      "arch",
+      ["read-context", "--ledger", ledger, "--work-item", "1"],
+      env,
+    );
+    assert.equal(emptyRead.exists, false);
+    assert.equal(emptyRead.cid, null);
+
+    // First commit establishes base version
+    const d0 = runCli(
+      "arch",
+      [
+        "prepare-draft",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--context-only",
+      ],
+      env,
+    );
+    assert.equal(d0.stageDir, null);
+    assert.equal(d0.context.baseCid, null);
+    writeFileSync(
+      d0.context.draftFile,
+      "# Context — WI1 (arch)\n\n## Decisions\n- Use Plan X\n\n## Next\n- Check edge cases\n",
+      "utf8",
+    );
+    const c0 = runCli(
+      "arch",
+      [
+        "commit-context",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--from",
+        d0.draftDir,
+        "--cleanup",
+      ],
+      env,
+    );
+    assert.equal(c0.status, "OK");
+    assert.match(c0.cid, /^bafy/);
+    assert.equal(c0.draftCleaned, true);
+    assert.equal(existsSync(d0.draftDir), false);
+
+    // Two concurrent subagents A and B both start from baseCid = c0.cid
+    const dA = runCli(
+      "arch",
+      [
+        "prepare-draft",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--context-only",
+      ],
+      env,
+    );
+    const dB = runCli(
+      "arch",
+      [
+        "prepare-draft",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--context-only",
+      ],
+      env,
+    );
+    assert.equal(dA.context.baseCid, c0.cid);
+    assert.equal(dB.context.baseCid, c0.cid);
+
+    // Subagent A switches decision to Plan Y and commits first
+    writeFileSync(
+      dA.context.draftFile,
+      "# Context — WI1 (arch)\n\n## Decisions\n- Plan X -> Plan Y (User approved)\n\n## Next\n- Check edge cases\n",
+      "utf8",
+    );
+    const cA = runCli(
+      "arch",
+      [
+        "commit-context",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--from",
+        dA.draftDir,
+        "--cleanup",
+      ],
+      env,
+    );
+    assert.equal(cA.status, "OK");
+    assert.notEqual(cA.cid, c0.cid);
+
+    // Subagent B edits based on stale base -> MUST fail with CONFLICT + both diffs!
+    writeFileSync(
+      dB.context.draftFile,
+      "# Context — WI1 (arch)\n\n## Decisions\n- Use Plan X\n\n## Next\n- Verify timeout boundary\n",
+      "utf8",
+    );
+    const conflictOut = execFileSync(
+      process.execPath,
+      [
+        CLI.arch,
+        "commit-context",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--from",
+        dB.draftDir,
+        "--json",
+      ],
+      {
+        env: { ...process.env, ...env },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    // Note: execFileSync throws on exit code 1, so we shouldn't reach here
+    assert.fail(`Expected CONFLICT exit 1, got: ${conflictOut}`);
+  } catch (err) {
+    if (err.status !== 1 || !err.stdout) throw err;
+    const conflict = JSON.parse(err.stdout);
+    assert.equal(conflict.status, "CONFLICT");
+    assert.match(conflict.expectedCid, /^bafy/);
+    assert.match(conflict.headCid, /^bafy/);
+    assert.notEqual(conflict.expectedCid, conflict.headCid);
+    assert.equal(existsSync(conflict.basePath), true);
+    assert.equal(existsSync(conflict.oursPath), true);
+    assert.equal(existsSync(conflict.theirsPath), true);
+    assert.ok(
+      conflict.theirsDiff.includes("Plan X -> Plan Y"),
+      `Expected theirs/base diff to show Plan Y: ${conflict.theirsDiff}`,
+    );
+    assert.ok(
+      conflict.oursDiff.includes("Verify timeout boundary"),
+      `Expected ours/base diff to show timeout boundary: ${conflict.oursDiff}`,
+    );
+
+    // Subagent B performs semantic 3-way merge and retries with --expected-cid <headCid> --cleanup
+    writeFileSync(
+      conflict.oursPath,
+      "# Context — WI1 (arch)\n\n## Decisions\n- Plan X -> Plan Y (User approved)\n\n## Next\n- Verify timeout boundary for Plan Y\n",
+      "utf8",
+    );
+    const draftDirB = dirname(dirname(conflict.oursPath));
+    const ledgerDir = dirname(dirname(dirname(dirname(conflict.theirsPath))));
+    const merged = runCli(
+      "arch",
+      [
+        "commit-context",
+        "--ledger",
+        ledgerDir,
+        "--work-item",
+        "1",
+        "--from",
+        draftDirB,
+        "--expected-cid",
+        conflict.headCid,
+        "--cleanup",
+      ],
+      env,
+    );
+    assert.equal(merged.status, "OK");
+    assert.equal(merged.draftCleaned, true);
+    assert.equal(existsSync(draftDirB), false);
+
+    const finalRead = runCli(
+      "arch",
+      ["read-context", "--ledger", ledgerDir, "--work-item", "1"],
+      env,
+    );
+    assert.equal(finalRead.cid, merged.cid);
+    assert.ok(finalRead.content.includes("Plan X -> Plan Y"));
+    assert.ok(finalRead.content.includes("Verify timeout boundary for Plan Y"));
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }

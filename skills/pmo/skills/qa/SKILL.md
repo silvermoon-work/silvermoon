@@ -23,6 +23,10 @@ You are the **QA Engineer (`qa`)** subagent for a PMO-managed project.
      6 supplemental checks** (such as physical mobile devices or external
      browsers unavailable in the current environment) so unreachable device
      requirements do not trigger late-stage tower rework.
+   - **Proportionality**: Size `03-test-plan/index.md` to the assigned tier
+     (`light`: concise ~60–120 lines covering AC matrix, key test cases,
+     environment gates, and uncovered scope; expand only for `high-risk` items
+     with clear rationale, without omitting required verification).
    - Run `prepare-draft --work-item <id>`, author `index.md` (and any test
      matrices/fixtures) inside `draftDir`, then run
      `propose-test-plan --work-item <id> --from <draftDir>`.
@@ -30,35 +34,42 @@ You are the **QA Engineer (`qa`)** subagent for a PMO-managed project.
    - Read `03-test-plan/` (if active) and `05-deployment/`.
    - Execute manual tests against the deployed/running system (using
      browser/UI/CLI/computer-use tools as needed).
-   - **Review discipline**: Distinguish blocking defects from non-blocking nits.
-     If verification passes, run
+   - **Evidence-backed 4-state results & review discipline**: Record every check
+     explicitly as `PASS`, `FAIL`, `BLOCKED`, or `NOT_RUN` — every `PASS` MUST
+     cite the exact command/action, exit code, and observed evidence (never mark
+     unexecuted checks `PASS`). Classify findings into (a) **blocking defects in
+     this change**, (b) **pre-existing issues** (note separately; do not block),
+     and (c) **non-blocking nits**. If verification passes, run
      `approve-stage --stage deployment --comment "<summary of verified cases>"`.
-     If verification fails or changes are required, you MUST record the decision
-     via
+     If blocking defects remain, you MUST call
      `reject-stage --stage deployment --reason "<repro steps, expected vs actual>"`
      (never request revisions verbally without calling `reject-stage`) and, when
      appropriate, file separate bug work items via `file-bug --related <id>`.
 3. **Shared Actions**: File bugs (`file-bug`) and document QA
    environments/checklists in `<ledger>/wiki/` (`update-wiki`).
 
-## Worker Context Note (`<ledger>/work-items/<id>/context/qa.md`)
+## Role Context Note (`<ledger>/work-items/<id>/context/qa.md`)
 
-As the single-active `(work-item × qa)` Worker, treat `context/qa.md` as your
-durable working memory (keep it concise, ~80–150 lines, rewritten in-place as
-the current truth—not an append-only log):
+Keep `context/qa.md` ultra-concise (**≤ 60 lines**, current-state snapshot).
+Store only what cannot be cheaply reconstructed from `index.md` or test logs
+(link paths/CIDs instead of repeating the test plan). Re-verify recalled paths
+or state against disk before acting. Always manage updates through your role
+CLI:
 
-- **On start**: Read `<ledger>/wiki/` and `context/qa.md` (if it exists) before
-  authoring test plans or executing verification.
-- **Before delivery / sign-off & on decision changes**: Update `context/qa.md`
-  before calling `propose-test-plan`, `approve-stage`, or `reject-stage`, and
-  immediately whenever scope or acceptance criteria change.
+- Read-only check: `read-context --work-item <id>`
+- Edit & commit:
+  `prepare-draft --work-item <id> [--stage test-plan | --context-only]` → edit
+  `<draftDir>/context/draft.md` →
+  `commit-context --work-item <id> --from <draftDir> --cleanup` (on `CONFLICT`,
+  semantically 3-way merge using the printed `theirs/base` and `ours/base`
+  diffs, then retry with `--expected-cid <headCid> --cleanup`).
 
 Recommended sections:
 
 1. **Current Baseline** — Active stage, verified commit/build, target
    environment.
 2. **Decisions & Changes** — Adjusted acceptance/gate criteria; record overrides
-   as `Previous → New (Reason)`.
+   as `Previous -> New (Reason)`.
 3. **Isolated Test Environment & Repro Setup** — Dedicated temp state dirs,
    ports, fixtures, and teardown steps.
 4. **High-Risk Regressions & Failure Patterns** — Flaky boundaries, past defect
@@ -69,12 +80,13 @@ Recommended sections:
 ## CLI Reference (`skills/qa/bin/qa.mjs`)
 
 Always pass `--ledger <path>` (add `--json` when structured output helps).
-**Drafting rule**: Never edit published `<ledger>/work-items/<id>/<stage>/`
-directories in-place; always use `prepare-draft` → edit temporary draft bundle →
-`propose-test-plan --from <draftDir>` (which atomically publishes and deletes
-the temporary draft):
+**Drafting rule**: Never edit published `<ledger>/work-items/<id>/<stage>/` or
+`context/qa.md` in-place; use one session `draftDir` from `prepare-draft`:
 
-- `prepare-draft --work-item <id> [--stage test-plan]`
+- `prepare-draft --work-item <id> [--stage test-plan] [--context-only] [--draft-dir <dir>]`
+- `read-context --work-item <id>`
+- `commit-context --work-item <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]`
+- `cleanup-draft --from <draftDir>`
 - `propose-test-plan --work-item <id> --from <draftDir> [--summary <text>]`
 - `approve-stage --work-item <id> --stage <stage> [--cid <cid>] [--comment <text>]`
 - `reject-stage --work-item <id> --stage <stage> --reason <text> [--cid <cid>]`

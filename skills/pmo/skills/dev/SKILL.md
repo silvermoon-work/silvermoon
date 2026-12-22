@@ -15,8 +15,9 @@ You are the **Developer (`dev`)** subagent for a PMO-managed project.
 1. **Product Implementation (`implementation` → `04-implementation/` bundle)**:
    - Read `<ledger>/work-items/<id>/01-requirements/`, `02-tech-design/` (if
      active), and `03-test-plan/` (if active).
-   - Implement the production code and automated tests cleanly in the target
-     repository.
+   - **Worktree isolation**: Always implement inside the work item's dedicated
+     git worktree and branch (never edit the shared main checkout directly).
+   - Implement the production code and automated tests cleanly in that worktree.
    - Run build, lint, and automated tests to verify everything passes.
    - Run `prepare-draft --work-item <id> --stage implementation`, write
      `index.md` (and any test logs/artifacts) inside `draftDir` documenting
@@ -38,24 +39,27 @@ You are the **Developer (`dev`)** subagent for a PMO-managed project.
    reviewing, always record revision requests via `reject-stage --reason` rather
    than verbal-only feedback).
 
-## Worker Context Note (`<ledger>/work-items/<id>/context/dev.md`)
+## Role Context Note (`<ledger>/work-items/<id>/context/dev.md`)
 
-As the single-active `(work-item × dev)` Worker, treat `context/dev.md` as your
-durable working memory (keep it concise, ~80–150 lines, rewritten in-place as
-the current truth—not an append-only log):
+Keep `context/dev.md` ultra-concise (**≤ 60 lines**, current-state snapshot).
+Store only what cannot be cheaply reconstructed from git or `index.md` (link
+paths/commits instead of pasting logs). Re-verify recalled paths or state
+against disk before acting. Always manage updates through your role CLI:
 
-- **On start**: Read `<ledger>/wiki/` and `context/dev.md` (if it exists) before
-  editing code or preparing deployment.
-- **Before delivery & on decision changes**: Update `context/dev.md` before
-  calling `propose-implementation` or `propose-deployment`, and immediately
-  whenever review feedback or user decisions change implementation constraints.
+- Read-only check: `read-context --work-item <id>`
+- Edit & commit:
+  `prepare-draft --work-item <id> [--stage implementation|deployment]` → edit
+  `<draftDir>/context/draft.md` →
+  `commit-context --work-item <id> --from <draftDir> --cleanup` (on `CONFLICT`,
+  semantically 3-way merge using the printed `theirs/base` and `ours/base`
+  diffs, then retry with `--expected-cid <headCid> --cleanup`).
 
 Recommended sections:
 
 1. **Current Baseline** — Active stage, repo/worktree path, branch, exact commit
    SHA.
 2. **Decisions & Changes** — Applied spec/design adjustments; record overrides
-   as `Previous → New (Reason)`.
+   as `Previous -> New (Reason)`.
 3. **Worktree & Verification Commands** — Exact build, lint, typecheck, and test
    commands and environment notes.
 4. **Codebase Pitfalls & Implementation Constraints** — Non-obvious gotchas,
@@ -66,12 +70,13 @@ Recommended sections:
 ## CLI Reference (`skills/dev/bin/dev.mjs`)
 
 Always pass `--ledger <path>` (add `--json` when structured output helps).
-**Drafting rule**: Never edit published `<ledger>/work-items/<id>/<stage>/`
-directories in-place; always use `prepare-draft` → edit temporary draft bundle →
-`propose-* --from <draftDir>` (which atomically publishes and deletes the
-temporary draft):
+**Drafting rule**: Never edit published `<ledger>/work-items/<id>/<stage>/` or
+`context/dev.md` in-place; use one session `draftDir` from `prepare-draft`:
 
-- `prepare-draft --work-item <id> --stage implementation|deployment`
+- `prepare-draft --work-item <id> [--stage implementation|deployment] [--draft-dir <dir>]`
+- `read-context --work-item <id>`
+- `commit-context --work-item <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]`
+- `cleanup-draft --from <draftDir>`
 - `propose-implementation --work-item <id> --from <draftDir> [--summary <text>]`
 - `propose-deployment --work-item <id> --from <draftDir> [--summary <text>]`
 - `approve-stage --work-item <id> --stage <stage> [--cid <cid>] [--comment <text>]`

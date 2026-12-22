@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import {
+  actionCleanupDraft,
+  actionCommitContext,
   actionCreateWorkItem,
   actionListWorkItems,
   actionPrepareDraft,
   actionProposeStage,
+  actionReadContext,
   actionReviewStage,
   actionShowWorkItem,
   actionUpdateWiki,
@@ -13,9 +16,23 @@ import {
 const commands = {
   "prepare-draft": {
     summary:
-      "Create a temporary draft bundle for test-plan (--work-item <id> [--stage test-plan])",
+      "Prepare a session draftDir with context/ and optional test-plan bundle (--work-item <id> [--stage test-plan] [--context-only] [--draft-dir <dir>])",
     run: ({ flags }) =>
       actionPrepareDraft({ flags, actor: "qa", defaultStageId: "test-plan" }),
+  },
+  "read-context": {
+    summary:
+      "Read current work-item context/qa.md and its CID (--work-item <id>)",
+    run: ({ flags }) => actionReadContext({ flags, actor: "qa" }),
+  },
+  "commit-context": {
+    summary:
+      "CAS-commit context/draft.md into work-items/<id>/context/qa.md (--work-item <id> --from <draftDir> [--expected-cid <cid>] [--cleanup])",
+    run: ({ flags }) => actionCommitContext({ flags, actor: "qa" }),
+  },
+  "cleanup-draft": {
+    summary: "Remove a managed temporary draftDir (--from <draftDir>)",
+    run: ({ flags }) => actionCleanupDraft({ flags }),
   },
   "propose-test-plan": {
     summary:

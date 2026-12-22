@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import {
+  actionCleanupDraft,
+  actionCommitContext,
   actionCreateWorkItem,
   actionListWorkItems,
   actionPrepareDraft,
   actionProposeStage,
+  actionReadContext,
   actionReviewStage,
   actionShowWorkItem,
   actionUpdateWiki,
@@ -13,8 +16,22 @@ import {
 const commands = {
   "prepare-draft": {
     summary:
-      "Create a temporary draft bundle for implementation or deployment (--work-item <id> --stage implementation|deployment)",
+      "Prepare a session draftDir with context/ and optional stage bundle (--work-item <id> [--stage implementation|deployment] [--draft-dir <dir>])",
     run: ({ flags }) => actionPrepareDraft({ flags, actor: "dev" }),
+  },
+  "read-context": {
+    summary:
+      "Read current work-item context/dev.md and its CID (--work-item <id>)",
+    run: ({ flags }) => actionReadContext({ flags, actor: "dev" }),
+  },
+  "commit-context": {
+    summary:
+      "CAS-commit context/draft.md into work-items/<id>/context/dev.md (--work-item <id> --from <draftDir> [--expected-cid <cid>] [--cleanup])",
+    run: ({ flags }) => actionCommitContext({ flags, actor: "dev" }),
+  },
+  "cleanup-draft": {
+    summary: "Remove a managed temporary draftDir (--from <draftDir>)",
+    run: ({ flags }) => actionCleanupDraft({ flags }),
   },
   "propose-implementation": {
     summary:

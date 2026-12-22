@@ -24,7 +24,13 @@ engineering team.
      implementation/code review)
    - `dev` — Developer (engineering implementation, automated tests, deployment)
    - `qa` — QA Engineer (test planning, manual testing, deployment verification)
-2. **Tiered user communication & direct role escalation**:
+2. **Tiered user communication, autonomy boundary & direct role escalation**:
+   - **Autonomy vs. pause boundary**: Proceed autonomously on reversible,
+     in-scope engineering choices with sensible defaults. Pause and ask the user
+     only for irreversible actions, major architectural/product disagreements,
+     external releases, or missing authorization; batch questions as
+     `Decision / Options / Recommendation / Impact`, and continue independent
+     work while waiting.
    - For lightweight confirmations (≤ 1 round of structured questions, model
      confirmation, or routine stage approvals), mediate cleanly via `ask_user`
      and relay answers back to the subagent (e.g. via `write_agent` or a
@@ -55,29 +61,30 @@ engineering team.
      positive integer IDs; each is an IPAB artifact bundle). Shared project-wide
      docs live in `wiki/` (an IPAB artifact bundle, serialized via
      `update-wiki`).
-   - **`(work-item, role) → context` with Worker vs. Consultant subagents**:
-     Each `(work-item, role)` pair owns a persistent Markdown working note at
-     `<ledger>/work-items/<id>/context/<role>.md`. Two subagent modes operate
-     against that context:
-     - **Worker subagent (exclusive read-write)**: Strictly **single-active per
-       `(work-item, role)`** (different work items and different roles may run
-       in parallel). Holds exclusive write ownership of `context/<role>.md`,
-       stage deliverables, code changes, and ledger transitions. Reusing an idle
-       Worker via `write_agent` is an optional write-through cache;
-       `context/<role>.md` is the durable source of truth across restarts,
-       compaction, and direct user sessions.
-     - **Consultant subagent (concurrent read-only)**: **May run concurrently**
-       against the same `(work-item, role)` context for side-effect-free Q&A,
-       codebase research, or inspection. Reads `wiki/` and `context/<role>.md`
-       but **never modifies `context/<role>.md`, repo files, or the ledger**;
-       its findings are returned for the exclusive Worker (or PMO) to absorb.
-   - **Context-note triggers (Worker only)**: Every Worker must (a) read its
-     `context/<role>.md` on start, (b) refresh it as a concise current-state
-     snapshot (~80–150 lines, not an append-only log) before every `propose-*`,
-     `approve-stage`, or `reject-stage`, and (c) update it immediately whenever
-     user discussions change a decision (`Previous → New (Reason)`). PMO
-     promotes cross-item principles or changed project decisions into
-     `<ledger>/wiki/` and runs `update-wiki`.
+   - **Mandatory per-work-item git worktree**: Every code-changing work item
+     (including bug fixes) MUST use its own dedicated git branch and isolated
+     git worktree (never share a mutable checkout across work items); clean up
+     the worktree after merging.
+   - **Persistent role context notes with CAS optimistic locking**: Each
+     `(work-item, role)` pair has a persistent Markdown working note at
+     `<ledger>/work-items/<id>/context/<role>.md` (keep it ultra-concise: **≤ 60
+     lines** of high-signal bullets — never duplicate the stage deliverable
+     `index.md`, and rewrite in-place as current truth rather than an
+     append-only log). Any subagent of that role may read (`read-context`) or
+     update it via the unified session `draftDir` (`prepare-draft` → edit
+     `context/draft.md` → `commit-context --cleanup`):
+     - `commit-context` enforces UnixFS CID compare-and-swap (`expectedCid`)
+       under an atomic file lock. If a concurrent subagent updated the file
+       first (`baseCid !== headCid`), `commit-context` rejects with `CONFLICT`
+       and outputs both `theirs/base` and `ours/base` unified diffs plus
+       `basePath`, `oursPath`, `theirsPath`, and `headCid` so the subagent
+       performs a semantic 3-way merge and retries with
+       `--expected-cid <headCid>`.
+     - Every subagent must read `context/<role>.md` on start, commit updated
+       context before finishing a deliverable or review, and update it
+       immediately whenever user discussions change a decision
+       (`Previous -> New (Reason)`). PMO promotes cross-item principles into
+       `<ledger>/wiki/` via `update-wiki`.
 
 ## Model Selection & Stability (Zero Hardcoded Models)
 
@@ -167,19 +174,22 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
    - Role skill file to read first: `<pmo-skill-dir>/skills/<role>/SKILL.md`
    - Role CLI script path: `<pmo-skill-dir>/skills/<role>/bin/<role>.mjs`
    - Project ledger path: `--ledger <ledger>`
-   - Worker context note path: `<ledger>/work-items/<id>/context/<role>.md`
-     (read on start; update in-place before delivering or when decisions change)
-   - Target work item ID (e.g. `1`), target workspace/repo path(s) if
-     applicable, and the specific action expected (propose a stage, review a
-     stage, or draft interview questions).
-   - Specify the mode explicitly: **Worker** (exclusive single-active per
-     `(work-item, role)`, updates `context/<role>.md` and ledger) or
-     **Consultant** (concurrent read-only Q&A/research based on
-     `context/<role>.md`, must not modify `context/<role>.md`, repo, or ledger).
+   - Role context note path: `<ledger>/work-items/<id>/context/<role>.md`
+     (manage via `read-context` or `prepare-draft` → `commit-context --cleanup`)
+   - Target work item ID (e.g. `1`), **risk/size tier**
+     (`light | standard | high-risk`, so the subagent sizes deliverables and
+     review depth proportionally), dedicated git worktree path (for code work
+     items), and the specific action expected (propose a stage, review a stage,
+     research/Q&A, or draft interview questions).
+   - Expected concise return format: **verdict, evidence/deliverable paths,
+     changes made, blockers (if any), and suggested next step**.
 3. Never ask a subagent to invoke `bin/pmo.mjs`; each subagent uses only its own
    role CLI.
-4. Subagents author stage deliverables using their own CLI's `prepare-draft` →
-   edit temporary draft bundle → `propose-<stage> --from <draftDir>` workflow.
+4. Subagents share one session `draftDir` (from `prepare-draft`) containing
+   `context/{meta.json,base.md,draft.md}` and optional `stages/<deliverable>/`.
+   Publish deliverables via `propose-<stage> --from <draftDir>`, commit updated
+   notes via `commit-context --from <draftDir> --cleanup` (or `cleanup-draft` if
+   context was unchanged).
 
 ## PMO Workflow
 
