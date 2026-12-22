@@ -116,7 +116,9 @@ export async function withFileLock(targetPath, fn) {
           continue;
         }
         if (Date.now() > deadline) {
-          throw new Error(`Timed out acquiring context lock: ${lockPath}`);
+          throw new Error(`Timed out acquiring context lock: ${lockPath}`, {
+            cause: err,
+          });
         }
         sleepSync(20);
         continue;
@@ -270,7 +272,7 @@ export async function initContextInDraft({
   const publishedPath = getContextFilePath(ledgerDir, workItemId, role);
   let baseCid = null;
   let baseContent = "";
-  let draftContent = "";
+  let draftContent;
   let existed = false;
 
   if (existsSync(publishedPath)) {

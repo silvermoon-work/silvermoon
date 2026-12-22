@@ -48,6 +48,7 @@ export function readUserConfig() {
   } catch (err) {
     throw new Error(
       `Invalid JSON in PMO config (${configPath}): ${err.message}`,
+      { cause: err },
     );
   }
   return {
