@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import {
+  actionActivateWorkItem,
   actionAddDirective,
   actionConfigureTower,
   actionCreateWorkItem,
+  actionDeactivateWorkItem,
   actionInitProject,
   actionListRoleModels,
   actionListWorkItems,
@@ -36,8 +38,18 @@ const commands = {
   },
   "create-work-item": {
     summary:
-      "Create a work item (--title <text> [--kind feature|task|bug] [--parent <id>] [--skip <stages>])",
+      "Create a work item in backlog by default (--title <text> [--kind feature|task|bug] [--parent <id>] [--skip <stages>] [--activate] [--depends-on <ids>])",
     run: ({ flags }) => actionCreateWorkItem({ flags, actor: "pmo" }),
+  },
+  "activate-work-item": {
+    summary:
+      "Move a backlog work item into the active DAG (--work-item <id> [--depends-on <id1,id2>])",
+    run: ({ flags }) => actionActivateWorkItem({ flags, actor: "pmo" }),
+  },
+  "deactivate-work-item": {
+    summary:
+      "Return an active work item (and all transitive dependents) to backlog (--work-item <id> [--reason <text>])",
+    run: ({ flags }) => actionDeactivateWorkItem({ flags, actor: "pmo" }),
   },
   "file-bug": {
     summary:

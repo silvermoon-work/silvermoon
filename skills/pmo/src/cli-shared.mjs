@@ -45,7 +45,10 @@ import {
   normalizeWorkItemId,
   reduceEvents,
 } from "./tower.mjs";
-import { enforceDirectivesPiggyback } from "./dual-loop.mjs";
+import {
+  enforceDirectivesPiggyback,
+  validateActivationDeps,
+} from "./dual-loop.mjs";
 
 export function parseArgs(argv) {
   const positionals = [];
@@ -292,6 +295,15 @@ export async function actionCreateWorkItem({ flags, actor, forcedKind }) {
   }
 
   const id = state.nextWorkItemId;
+  const active = flags.activate === true;
+  const rawDeps = asArray(flags["depends-on"]);
+  if (rawDeps.length > 0 && !active) {
+    throw new Error(
+      "--depends-on requires --activate (or set dependencies later via activate-work-item).",
+    );
+  }
+  const dependsOn = active ? validateActivationDeps(state, id, rawDeps) : [];
+
   const wiDir = scaffoldWorkItemBundle(ledgerDir, {
     id,
     title,
@@ -311,6 +323,8 @@ export async function actionCreateWorkItem({ flags, actor, forcedKind }) {
       description,
       skippedStages,
       stageApprovers: defaults.stageApprovers,
+      active,
+      dependsOn,
     },
   });
   const nextState = loadState(ledgerDir);

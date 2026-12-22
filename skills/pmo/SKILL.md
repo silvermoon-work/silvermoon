@@ -248,7 +248,13 @@ env var) and `--json`:
 - `init-project --goal <text> [--project <slug>] [--ledger <path>]`
 - `set-role-model --role <pm|arch|dev|qa> --model <id> [--reason <text>]`
 - `list-role-models`
-- `create-work-item --title <text> [--kind feature|task|bug] [--parent <id>] [--related <id>] [--description <text>] [--skip <s1,s2>]`
+- `create-work-item --title <text> [--kind feature|task|bug] [--parent <id>] [--related <id>] [--description <text>] [--skip <s1,s2>] [--activate] [--depends-on <id1,id2>]`
+  _(enters `backlog` by default unless `--activate` is passed)_
+- `activate-work-item --work-item <id> [--depends-on <id1,id2>]` _(schedules a
+  backlog item into the active DAG; validates acyclicity and active/complete
+  dependencies)_
+- `deactivate-work-item --work-item <id> [--reason <text>]` _(returns an item
+  and all transitive dependents to `backlog`)_
 - `file-bug --title <text> [--parent <id>] [--related <id>] [--description <text>]`
 - `configure-tower --work-item <id> [--skip <s1,s2>] [--enable <s1,s2>]`
 - `set-stage-approvers --work-item <id> --stage <stage> (--approvers <r1,r2> | --none)`

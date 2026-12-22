@@ -958,7 +958,7 @@ test("Dual-loop control plane: next-action, pause/resume, piggyback directives g
     const ledger = init.ledgerDir;
     runCli(
       "pmo",
-      ["create-work-item", "--ledger", ledger, "--title", "WI1"],
+      ["create-work-item", "--ledger", ledger, "--title", "WI1", "--activate"],
       env,
     );
 
@@ -1198,7 +1198,7 @@ if (pkt.action === "propose") {
     // Create a fresh work item #2 so runner has a dispatchable step
     runCli(
       "pmo",
-      ["create-work-item", "--ledger", ledger, "--title", "WI2"],
+      ["create-work-item", "--ledger", ledger, "--title", "WI2", "--activate"],
       env,
     );
     let failErr = null;
@@ -1256,7 +1256,14 @@ test("Concurrent multi-work-item runner pool (--concurrency 3) + immediate per-i
     // WI#1 hits requirements user-gate fast; WI#2 & WI#3 have requirements auto-approved (0 approvers) and take longer in tech-design/implementation
     runCli(
       "pmo",
-      ["create-work-item", "--ledger", ledger, "--title", "WI1-FastUserGate"],
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI1-FastUserGate",
+        "--activate",
+      ],
       env,
     );
     runCli(
@@ -1269,6 +1276,7 @@ test("Concurrent multi-work-item runner pool (--concurrency 3) + immediate per-i
         "WI2-SlowBackground",
         "--skip",
         "test-plan,deployment,acceptance",
+        "--activate",
       ],
       env,
     );
@@ -1282,6 +1290,7 @@ test("Concurrent multi-work-item runner pool (--concurrency 3) + immediate per-i
         "WI3-SlowBackground",
         "--skip",
         "test-plan,deployment,acceptance",
+        "--activate",
       ],
       env,
     );
@@ -1432,6 +1441,192 @@ if (pkt.action === "propose") {
     );
     assert.equal(wi2.complete, true);
     assert.equal(wi3.complete, true);
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("Backlog & active DAG scheduling: default backlog, activate with dependsOn, cycle rejection, and cascading deactivate", () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-dag-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  try {
+    const init = runCli(
+      "pmo",
+      ["init-project", "--goal", "DAG test", "--project", "dag-demo"],
+      env,
+    );
+    const ledger = init.ledgerDir;
+
+    // 1. Newly created items default to backlog and are NOT scheduled
+    runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI1",
+        "--skip",
+        "tech-design,test-plan,implementation,deployment,acceptance",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI2"],
+      env,
+    );
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI3"],
+      env,
+    );
+
+    const naBacklog = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(naBacklog.kind, "need-user");
+    assert.equal(naBacklog.reason, "no-active-work-items");
+    assert.deepEqual(naBacklog.backlogIds, ["1", "2", "3"]);
+
+    // 2. Activating WI#2 depending on backlog WI#1 MUST fail
+    runCliExpectFail(
+      "pmo",
+      [
+        "activate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--depends-on",
+        "1",
+      ],
+      env,
+    );
+
+    // 3. Activate DAG: 1 -> 2 -> 3
+    runCli(
+      "pmo",
+      ["activate-work-item", "--ledger", ledger, "--work-item", "1"],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "activate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--depends-on",
+        "1",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "activate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "3",
+        "--depends-on",
+        "2",
+      ],
+      env,
+    );
+
+    // Only WI#1 is dispatchable because WI#2 waits on #1 and WI#3 waits on #2
+    const naDag = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(naDag.kind, "dispatch");
+    assert.equal(naDag.workItemId, "1");
+    assert.deepEqual(
+      naDag.parallelizable.map((d) => d.workItemId),
+      ["1"],
+    );
+
+    // 4. Cycle detection: activating #1 depending on #3 MUST fail
+    runCliExpectFail(
+      "pmo",
+      [
+        "activate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--depends-on",
+        "3",
+      ],
+      env,
+    );
+
+    // 5. Deactivating #1 cascades #1, #2, AND #3 all back to backlog!
+    const deact = runCli(
+      "pmo",
+      [
+        "deactivate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--reason",
+        "Reprioritize",
+      ],
+      env,
+    );
+    assert.deepEqual(deact.cascadedIds, ["2", "3"]);
+    for (const id of ["1", "2", "3"]) {
+      const wi = runCli(
+        "pmo",
+        ["show-work-item", "--ledger", ledger, "--work-item", id],
+        env,
+      );
+      assert.equal(wi.scheduleState, "backlog");
+      assert.deepEqual(wi.dependsOn, []);
+    }
+
+    // 6. Re-activate #1 and #2 (--depends-on 1), complete #1 -> #2 unlocks immediately!
+    runCli(
+      "pmo",
+      [
+        "set-stage-approvers",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "1",
+        "--stage",
+        "requirements",
+        "--none",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      ["activate-work-item", "--ledger", ledger, "--work-item", "1"],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "activate-work-item",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--depends-on",
+        "1",
+      ],
+      env,
+    );
+    draftAndPropose("pm", "propose-requirements", {
+      ledger,
+      workItem: "1",
+      stage: "requirements",
+      content: "# WI1 done",
+      env,
+    });
+    const naUnlocked = runCli("pmo", ["next-action", "--ledger", ledger], env);
+    assert.equal(naUnlocked.kind, "dispatch");
+    assert.equal(naUnlocked.workItemId, "2");
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }

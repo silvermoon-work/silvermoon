@@ -204,7 +204,46 @@ export function reduceEvents(events) {
           proposals: {},
           reviews: {}, // stageId -> cid -> approverRole -> { decision, comment/reason, ts, actor }
           rejectionCounts: {},
+          scheduleState: p.active === true ? "active" : "backlog",
+          dependsOn: Array.isArray(p.dependsOn)
+            ? [...new Set(p.dependsOn.map((d) => normalizeWorkItemId(d)))]
+            : [],
         });
+        break;
+      }
+      case "work_item.activated": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item) break;
+        item.scheduleState = "active";
+        item.dependsOn = Array.isArray(p.dependsOn)
+          ? [...new Set(p.dependsOn.map((d) => normalizeWorkItemId(d)))]
+          : [];
+        break;
+      }
+      case "work_item.deactivated": {
+        const rootId = normalizeWorkItemId(p.id);
+        if (!rawItems.has(rootId)) break;
+        // Cascade deactivation to all transitive dependents along dependsOn reverse edges
+        const toDeactivate = new Set([rootId]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const [candidateId, candidate] of rawItems.entries()) {
+            if (toDeactivate.has(candidateId)) continue;
+            if (
+              candidate.scheduleState === "active" &&
+              candidate.dependsOn.some((dep) => toDeactivate.has(dep))
+            ) {
+              toDeactivate.add(candidateId);
+              changed = true;
+            }
+          }
+        }
+        for (const tid of toDeactivate) {
+          const t = rawItems.get(tid);
+          t.scheduleState = "backlog";
+          t.dependsOn = [];
+        }
         break;
       }
       case "work_item.tower.configured": {
@@ -478,6 +517,9 @@ export function reduceEvents(events) {
       description: raw.description,
       createdAt: raw.createdAt,
       createdBy: raw.createdBy,
+      scheduleState: complete ? "active" : raw.scheduleState,
+      dependsOn: [...raw.dependsOn],
+      incompleteDeps: [],
       children: [...raw.children],
       incompleteChildren,
       complete,
@@ -491,6 +533,14 @@ export function reduceEvents(events) {
 
   for (const id of rawItems.keys()) {
     evaluateWorkItem(id);
+  }
+
+  // Populate incompleteDeps after all items are evaluated
+  for (const item of computed.values()) {
+    item.incompleteDeps = item.dependsOn.filter((depId) => {
+      const dep = computed.get(depId);
+      return !dep || !dep.complete;
+    });
   }
 
   return {

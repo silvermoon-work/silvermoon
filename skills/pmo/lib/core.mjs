@@ -9131,8 +9131,39 @@ function reduceEvents(events) {
           proposals: {},
           reviews: {},
           // stageId -> cid -> approverRole -> { decision, comment/reason, ts, actor }
-          rejectionCounts: {}
+          rejectionCounts: {},
+          scheduleState: p.active === true ? "active" : "backlog",
+          dependsOn: Array.isArray(p.dependsOn) ? [...new Set(p.dependsOn.map((d) => normalizeWorkItemId(d)))] : []
         });
+        break;
+      }
+      case "work_item.activated": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item) break;
+        item.scheduleState = "active";
+        item.dependsOn = Array.isArray(p.dependsOn) ? [...new Set(p.dependsOn.map((d) => normalizeWorkItemId(d)))] : [];
+        break;
+      }
+      case "work_item.deactivated": {
+        const rootId = normalizeWorkItemId(p.id);
+        if (!rawItems.has(rootId)) break;
+        const toDeactivate = /* @__PURE__ */ new Set([rootId]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const [candidateId, candidate] of rawItems.entries()) {
+            if (toDeactivate.has(candidateId)) continue;
+            if (candidate.scheduleState === "active" && candidate.dependsOn.some((dep) => toDeactivate.has(dep))) {
+              toDeactivate.add(candidateId);
+              changed = true;
+            }
+          }
+        }
+        for (const tid of toDeactivate) {
+          const t = rawItems.get(tid);
+          t.scheduleState = "backlog";
+          t.dependsOn = [];
+        }
         break;
       }
       case "work_item.tower.configured": {
@@ -9376,6 +9407,9 @@ function reduceEvents(events) {
       description: raw.description,
       createdAt: raw.createdAt,
       createdBy: raw.createdBy,
+      scheduleState: complete ? "active" : raw.scheduleState,
+      dependsOn: [...raw.dependsOn],
+      incompleteDeps: [],
       children: [...raw.children],
       incompleteChildren,
       complete,
@@ -9387,6 +9421,12 @@ function reduceEvents(events) {
   }
   for (const id of rawItems.keys()) {
     evaluateWorkItem(id);
+  }
+  for (const item of computed.values()) {
+    item.incompleteDeps = item.dependsOn.filter((depId) => {
+      const dep = computed.get(depId);
+      return !dep || !dep.complete;
+    });
   }
   return {
     project,
@@ -9482,9 +9522,26 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
       needUserItems: []
     };
   }
+  const activeIncomplete = incomplete.filter(
+    (wi) => wi.scheduleState === "active"
+  );
+  if (activeIncomplete.length === 0) {
+    return {
+      kind: "need-user",
+      reason: "no-active-work-items",
+      message: "All remaining work items are in backlog. Call activate-work-item to schedule them.",
+      backlogIds: incomplete.map((wi) => wi.id),
+      latestSeq,
+      parallelizable: [],
+      needUserItems: []
+    };
+  }
+  const readyByDeps = activeIncomplete.filter(
+    (wi) => (wi.incompleteDeps || []).length === 0
+  );
   const ordered = [
-    ...incomplete.filter((wi) => wi.incompleteChildren.length === 0),
-    ...incomplete.filter((wi) => wi.incompleteChildren.length > 0)
+    ...readyByDeps.filter((wi) => wi.incompleteChildren.length === 0),
+    ...readyByDeps.filter((wi) => wi.incompleteChildren.length > 0)
   ];
   const dispatches = [];
   const needUsers = [];
@@ -9660,6 +9717,104 @@ function enforceDirectivesPiggyback({
     }
   });
   return { blocked: false, ackedUpTo: ackSeq, pendingDirectives: [] };
+}
+function assertNoDependencyCycle(state, targetId, nextDeps) {
+  const visited = /* @__PURE__ */ new Set();
+  const stack = [...nextDeps];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (cur === targetId) {
+      throw new Error(
+        `Dependency cycle detected: activating work item ${targetId} with dependsOn=[${nextDeps.join(", ")}] creates a cycle.`
+      );
+    }
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const wi = state.workItems.get(cur);
+    if (wi && Array.isArray(wi.dependsOn)) {
+      for (const upstream of wi.dependsOn) stack.push(upstream);
+    }
+  }
+}
+function validateActivationDeps(state, targetId, rawDeps) {
+  const deps = [
+    ...new Set(
+      (rawDeps || []).map((s) => String(s).trim()).filter(Boolean).map((s) => normalizeWorkItemId(s))
+    )
+  ];
+  for (const depId of deps) {
+    if (depId === targetId) {
+      throw new Error(`Work item ${targetId} cannot depend on itself.`);
+    }
+    const dep = state.workItems.get(depId);
+    if (!dep) {
+      throw new Error(`Dependency work item "${depId}" does not exist.`);
+    }
+    if (!dep.complete && dep.scheduleState !== "active") {
+      throw new Error(
+        `Cannot activate work item ${targetId}: dependency "${depId}" is in backlog (activate "${depId}" first).`
+      );
+    }
+  }
+  assertNoDependencyCycle(state, targetId, deps);
+  return deps;
+}
+async function actionActivateWorkItem({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const { state } = loadState(ledgerDir);
+  const id = normalizeWorkItemId(flags["work-item"]);
+  const wi = state.workItems.get(id);
+  if (!wi) throw new Error(`Work item "${id}" does not exist.`);
+  if (wi.complete) {
+    throw new Error(`Work item "${id}" is already complete.`);
+  }
+  const rawDeps = typeof flags["depends-on"] === "string" ? flags["depends-on"].split(",") : Array.isArray(flags["depends-on"]) ? flags["depends-on"].flatMap((v) => String(v).split(",")) : [];
+  const dependsOn = validateActivationDeps(state, id, rawDeps);
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.activated",
+    actor,
+    payload: { id, dependsOn }
+  });
+  const updated = loadState(ledgerDir).state.workItems.get(id);
+  printOut(
+    flags,
+    { id, scheduleState: updated.scheduleState, dependsOn, event, workItem: updated },
+    (r) => `Activated work item ${r.id}${r.dependsOn.length ? ` (dependsOn=[${r.dependsOn.join(", ")}])` : ""}`
+  );
+}
+async function actionDeactivateWorkItem({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const { state } = loadState(ledgerDir);
+  const id = normalizeWorkItemId(flags["work-item"]);
+  const wi = state.workItems.get(id);
+  if (!wi) throw new Error(`Work item "${id}" does not exist.`);
+  if (wi.complete) {
+    throw new Error(`Cannot deactivate completed work item "${id}".`);
+  }
+  const reason = typeof flags.reason === "string" && flags.reason.trim() ? flags.reason.trim() : "";
+  const cascaded = /* @__PURE__ */ new Set([id]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [cid, item] of state.workItems.entries()) {
+      if (cascaded.has(cid) || item.complete) continue;
+      if (item.scheduleState === "active" && item.dependsOn.some((dep) => cascaded.has(dep))) {
+        cascaded.add(cid);
+        changed = true;
+      }
+    }
+  }
+  const cascadedIds = [...cascaded].filter((cid) => cid !== id).sort(compareWorkItemIds);
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.deactivated",
+    actor,
+    payload: { id, reason }
+  });
+  printOut(
+    flags,
+    { id, scheduleState: "backlog", cascadedIds, reason, event },
+    (r) => `Deactivated work item ${r.id} -> backlog${r.cascadedIds.length ? ` (cascaded to backlog: [${r.cascadedIds.join(", ")}])` : ""}`
+  );
 }
 async function actionAddDirective({ flags, actor }) {
   const ledgerDir = getLedger(flags);
@@ -10131,6 +10286,14 @@ async function actionCreateWorkItem({ flags, actor, forcedKind }) {
     skippedStages = [...new Set(requestedSkips)];
   }
   const id = state.nextWorkItemId;
+  const active = flags.activate === true;
+  const rawDeps = asArray(flags["depends-on"]);
+  if (rawDeps.length > 0 && !active) {
+    throw new Error(
+      "--depends-on requires --activate (or set dependencies later via activate-work-item)."
+    );
+  }
+  const dependsOn = active ? validateActivationDeps(state, id, rawDeps) : [];
   const wiDir = scaffoldWorkItemBundle(ledgerDir, {
     id,
     title,
@@ -10149,7 +10312,9 @@ async function actionCreateWorkItem({ flags, actor, forcedKind }) {
       relatedTo,
       description,
       skippedStages,
-      stageApprovers: defaults.stageApprovers
+      stageApprovers: defaults.stageApprovers,
+      active,
+      dependsOn
     }
   });
   const nextState = loadState2(ledgerDir);
@@ -10915,11 +11080,13 @@ export {
   STAGE_MAP,
   SUBAGENT_ROLES,
   VALID_KINDS,
+  actionActivateWorkItem,
   actionAddDirective,
   actionCleanupDraft,
   actionCommitContext,
   actionConfigureTower,
   actionCreateWorkItem,
+  actionDeactivateWorkItem,
   actionInitProject,
   actionListRoleModels,
   actionListWorkItems,
@@ -10972,6 +11139,7 @@ export {
   scaffoldStageBundle,
   scaffoldWorkItemBundle,
   slugifyProjectName,
+  validateActivationDeps,
   withFileLock,
   writeBundleManifest
 };
