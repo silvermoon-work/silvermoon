@@ -143,10 +143,16 @@ automatically achieves consensus):
   directory CID of its deliverable bundle and the `baseCid` of the nearest
   preceding active stage. Prior consensus stays intact during drafting and
   invalidates only when a new proposal is atomically published.
-- **On-demand tower configuration**: Use
-  `configure-tower --skip <stages> --enable <stages>` to tailor stages per work
-  item (e.g. skip `tech-design` for simple tasks or `deployment` for
-  non-deployed libraries).
+- **On-demand tower sizing & delegated `acceptance`**: Use
+  `configure-tower --skip <stages> --enable <stages>` and
+  `set-stage-approvers --stage <stage> (--approvers <r1,r2> | --none)` to tailor
+  each work item's stages and approvers. For simple tasks or internal child work
+  items that do not warrant manual user sign-off, `acceptance` may be
+  **delegated** (e.g. `set-stage-approvers --stage acceptance --approvers qa` or
+  `--none`, or skipped on child items so user sign-off rolls up to the parent
+  milestone). **Never silently remove `user` approval on a top-level work item**
+  — only delegate `acceptance` after explicit user confirmation during
+  iteration-workflow alignment.
 - **Work item hierarchy & children gate**: Work items form a tree via
   `--parent <id>`. `pm` may draft and propose `acceptance`, but if any child
   work item is incomplete, the state machine marks `acceptance` as `blocked`
@@ -187,9 +193,25 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
    them via `set-role-model` directly and report them in your first message; if
    any role requires provider inference (or mid-project replacement), confirm
    with the user first before pinning and dispatching subagents.
-3. **Create work items & configure towers**: Use `create-work-item` /
-   `file-bug`, `configure-tower`, and `set-stage-approvers`.
-4. **Orchestrate stage-by-stage**:
+3. **Create work items & align requirements first**: Use `create-work-item` /
+   `file-bug` and run `requirements` (when active) to establish clear scope.
+4. **Confirm iteration workflow after `requirements` is approved** (before
+   dispatching downstream `tech-design` / `test-plan` / `implementation`
+   Workers):
+   - Evaluate the necessity of each remaining stage and present a concise
+     tailoring proposal to the user for confirmation:
+     - `tech-design`: skip for straightforward tasks or routine bugs with no
+       architectural trade-offs.
+     - `test-plan`: skip when automated unit tests suffice; keep when manual,
+       end-to-end, or cross-environment verification is needed.
+     - `deployment`: skip for libraries, docs, or config changes with no
+       deployed runtime environment.
+     - `acceptance`: propose whether the user wants to sign off directly, or
+       **delegate `acceptance`** (e.g. to `qa` / `pm` / `--none`, or roll child
+       acceptance up to a parent milestone) for simple or internal items.
+   - Apply the confirmed workflow via `configure-tower` and
+     `set-stage-approvers` before dispatching downstream stages.
+5. **Orchestrate stage-by-stage**:
    - Dispatch proposer subagent → if `pm` returns interview questions, interview
      the user and relay answers back to `pm` → once proposed, dispatch assigned
      approver subagent(s) (or present to user and record `pmo approve-stage` /
