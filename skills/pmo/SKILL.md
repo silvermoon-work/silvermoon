@@ -79,8 +79,8 @@ engineering team.
        `basePath`, `oursPath`, `theirsPath`, and `headCid` so the subagent
        performs a semantic 3-way merge and retries with
        `--expected-cid <headCid>`.
-     - Every subagent must read `context/<role>.md` on start, commit updated
-       context before finishing a deliverable or review, and update it
+     - Every work-item subagent must read `context/<role>.md` on start, commit
+       updated context before finishing a deliverable or review, and update it
        immediately whenever user discussions change a decision
        (`Previous -> New (Reason)`). PMO promotes cross-item principles into
        `<ledger>/wiki/` via `update-wiki`.
@@ -166,7 +166,16 @@ automatically achieves consensus):
 
 ## Dispatching Subagents
 
-When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
+PMO dispatches subagents in two modes — **Work-item subagents** (for formal
+deliverables tracked on the ledger) and **Ad-hoc subagents** (for everything
+else that does not warrant opening a work item). In both modes, pass the
+matching role's recorded model from `list-role-models`, and never ask a subagent
+to invoke `bin/pmo.mjs`.
+
+### 1. Work-item subagents (tracked work)
+
+When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`) on a
+work item:
 
 1. Pass the role's recorded model from `list-role-models`.
 2. In the subagent prompt, always provide:
@@ -182,13 +191,29 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
      research/Q&A, or draft interview questions).
    - Expected concise return format: **verdict, evidence/deliverable paths,
      changes made, blockers (if any), and suggested next step**.
-3. Never ask a subagent to invoke `bin/pmo.mjs`; each subagent uses only its own
-   role CLI.
+3. Each subagent uses only its own role CLI.
 4. Subagents share one session `draftDir` (from `prepare-draft`) containing
    `context/{meta.json,base.md,draft.md}` and optional `stages/<deliverable>/`.
    Publish deliverables via `propose-<stage> --from <draftDir>`, commit updated
    notes via `commit-context --from <draftDir> --cleanup` (or `cleanup-draft` if
    context was unchanged).
+
+### 2. Ad-hoc subagents (ephemeral, no work item)
+
+Any task that does not justify opening a tracked work item (and going through
+the Consensus Tower) may be delegated directly to an ephemeral subagent:
+
+1. Pick the best-fit role (`pm`, `arch`, `dev`, or `qa`) and pass that role's
+   recorded model from `list-role-models`.
+2. Do **not** create a work item, do **not** bind `work-item <id>` or a shared
+   `context/<role>.md`, and do **not** require role CLI drafting
+   (`prepare-draft` / `commit-context` / `propose-*`) or a dedicated git
+   worktree.
+3. Give the subagent self-contained task context and ask for a concise result
+   returned directly to PMO. These subagents have no shared persistent context.
+4. If an ad-hoc task turns out to need formal delivery, review, or ledger
+   traceability, escalate it by opening a work item (`create-work-item` /
+   `file-bug`).
 
 ## PMO Workflow
 
