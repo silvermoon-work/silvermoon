@@ -270,7 +270,11 @@ env var) and `--json`:
 - `wait-event [--after-seq <n>] [--filter <csv>] [--timeout <sec>]` _(OS
   `select()`-style blocker over `events.jsonl` for reactive status updates)_
 - Deterministic Runner:
-  `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter <copilot|codex|claude|alias|cmd> [--repo <path>] [--max-steps <n>] [--dry-run]`
+  `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter <copilot|codex|claude|alias|cmd> [--repo <path>] [--concurrency <n>] [--watch] [--max-steps <n>] [--dry-run]`
+  - Runs different work items **concurrently** (up to `--concurrency`, default
+    `3`) while strictly serializing stages within each work item. Pair with
+    `wait-event --filter need-user` so PMO is woken immediately as soon as any
+    single work item hits a user gate while other work items keep running.
   - `--adapter` resolution order: (1) `~/.pmo/config.json` `adapters.<name>` →
     (2) builtin official adapters (`copilot`, `codex`, `claude`) → (3) raw shell
     command. On startup or step failure, `runner.mjs` emits structured

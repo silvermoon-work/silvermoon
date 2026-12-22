@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, watch } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -18,7 +18,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
 
 function printHelp() {
-  console.log(`PMO Deterministic Runner (Dual-Loop Execution Engine)
+  console.log(`PMO Deterministic Runner (Concurrent Dual-Loop Execution Engine)
 
 Usage:
   node bin/runner.mjs --ledger <path> --adapter <name-or-cmd> [options]
@@ -33,7 +33,9 @@ Options:
   --repo <path>            Target git repository path passed to adapter (PMO_REPO)
   --adapter <val>          Adapter alias (${BUILTIN_ADAPTER_NAMES.join("|")}|custom) or shell command
                            (also falls back to PMO_ADAPTER env var)
-  --max-steps <n>          Maximum dispatch iterations before stopping (default: 50)
+  --concurrency <n>        Max concurrent work items running in parallel (default: 3)
+  --watch                  Keep running while waiting on user gates, auto-resuming when events.jsonl changes
+  --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
   --dry-run                Print resolved adapter & next computed action without executing
   --json                   Print output and diagnostics as JSON
@@ -69,7 +71,7 @@ function buildTroubleshooting({
   }
   if (exitCode === 0 && !advanced && action) {
     hints.push(
-      `Adapter exited 0 without appending any ledger event. Ensure the "${action.role}" subagent called ${action.cliPath} to propose/approve/reject stage "${action.stage}".`,
+      `Adapter exited 0 without appending any ledger event for work item ${action.workItemId}. Ensure the "${action.role}" subagent called ${action.cliPath} to propose/approve/reject stage "${action.stage}".`,
     );
   }
   hints.push(
@@ -78,7 +80,95 @@ function buildTroubleshooting({
   return hints;
 }
 
-function main() {
+function countWorkItemEvents(events, workItemId) {
+  let n = 0;
+  for (const ev of events) {
+    const id = ev.payload?.id ?? ev.payload?.workItemId ?? null;
+    if (String(id) === String(workItemId)) n += 1;
+  }
+  return n;
+}
+
+function spawnAdapterAsync(adapterCmd, packet, childEnv) {
+  return new Promise((resolveRun) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolveRun(res);
+    };
+
+    let child;
+    try {
+      child = spawn(adapterCmd, {
+        shell: true,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+      return;
+    }
+
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (err) => {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+    });
+    child.on("close", (code, signal) => {
+      finish({ status: code, signal, error: null, stdout, stderr });
+    });
+
+    try {
+      child.stdin.end(JSON.stringify(packet));
+    } catch {
+      // ignore EPIPE if child exits immediately
+    }
+  });
+}
+
+function waitForLedgerChange(eventsPath, prevEventCount) {
+  return new Promise((resolveWait) => {
+    let done = false;
+    let watcher = null;
+    let poller = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (watcher) {
+        try {
+          watcher.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (poller) clearInterval(poller);
+      resolveWait();
+    };
+    const check = () => {
+      try {
+        const len = readEvents(dirname(eventsPath)).length;
+        if (len > prevEventCount) finish();
+      } catch {
+        // retry on next tick
+      }
+    };
+    try {
+      watcher = watch(eventsPath, () => check());
+    } catch {
+      // rely on poller
+    }
+    poller = setInterval(check, 250);
+  });
+}
+
+async function main() {
   const { flags } = parseArgs(process.argv.slice(2));
   if (flags.help) {
     printHelp();
@@ -86,7 +176,8 @@ function main() {
   }
 
   const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
-  if (!existsSync(join(ledgerDir, "events.jsonl"))) {
+  const eventsPath = join(ledgerDir, "events.jsonl");
+  if (!existsSync(eventsPath)) {
     throw new Error(`Project ledger not initialized: ${ledgerDir}`);
   }
 
@@ -96,6 +187,11 @@ function main() {
       ? flags.adapter.trim()
       : (process.env.PMO_ADAPTER || "").trim();
   const dryRun = flags["dry-run"] === true;
+  const watchMode = flags.watch === true;
+  const concurrency = Math.max(
+    1,
+    flags.concurrency ? Number.parseInt(String(flags.concurrency), 10) || 3 : 3,
+  );
   const maxSteps = flags["max-steps"]
     ? Number.parseInt(String(flags["max-steps"]), 10)
     : 50;
@@ -113,118 +209,158 @@ function main() {
           configPath: getUserConfigPath(),
         };
 
+  if (dryRun) {
+    const state = reduceEvents(readEvents(ledgerDir));
+    const action = computeNextAction(state, { ledgerDir, maxRejections });
+    const summary = {
+      status: action.kind,
+      adapter: adapterInfo,
+      concurrency,
+      stepsExecuted: 0,
+      maxConcurrentObserved: 0,
+      action,
+      history: [],
+    };
+    if (flags.json) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log(
+        `RUNNER_DRY_RUN: kind=${action.kind} parallelizable=${action.parallelizable.length} adapter=${adapterInfo.requested || "(none)"} [${adapterInfo.source}]`,
+      );
+    }
+    return;
+  }
+
   const history = [];
+  const active = new Map(); // workItemId -> Promise
+  let stepCounter = 0;
+  let maxConcurrentObserved = 0;
+  let failureReport = null;
 
-  for (let step = 1; step <= maxSteps; step += 1) {
-    const eventsBefore = readEvents(ledgerDir);
-    const stateBefore = reduceEvents(eventsBefore);
-    const action = computeNextAction(stateBefore, {
-      ledgerDir,
-      maxRejections,
-    });
+  while (true) {
+    const eventsNow = readEvents(ledgerDir);
+    const stateNow = reduceEvents(eventsNow);
+    const action = computeNextAction(stateNow, { ledgerDir, maxRejections });
 
-    if (dryRun || action.kind !== "dispatch") {
-      const summary = {
-        status: action.kind,
-        adapter: adapterInfo,
-        stepsExecuted: history.length,
-        action,
-        history,
-      };
-      if (flags.json) {
-        console.log(JSON.stringify(summary, null, 2));
-      } else {
-        console.log(
-          `RUNNER_STOPPED: kind=${action.kind} steps=${history.length} seq=${action.latestSeq} adapter=${adapterInfo.requested || "(none)"} [${adapterInfo.source}]`,
+    // Launch ready work items up to concurrency limit (unless paused/escalated/failed)
+    if (
+      !failureReport &&
+      action.kind === "dispatch" &&
+      stepCounter < maxSteps
+    ) {
+      const candidates = (action.parallelizable || [action]).filter(
+        (cand) => !active.has(cand.workItemId),
+      );
+      for (const cand of candidates) {
+        if (active.size >= concurrency || stepCounter >= maxSteps) break;
+        stepCounter += 1;
+        const step = stepCounter;
+        const wiEventsBefore = countWorkItemEvents(eventsNow, cand.workItemId);
+        const totalBefore = eventsNow.length;
+
+        const packet = { step, ledgerDir, repoDir, ...cand };
+        const childEnv = {
+          ...process.env,
+          PMO_LEDGER: ledgerDir,
+          PMO_REPO: repoDir,
+          PMO_WORK_ITEM: String(cand.workItemId),
+          PMO_STAGE: String(cand.stage),
+          PMO_ROLE: String(cand.role),
+          PMO_ACTION: String(cand.action),
+          PMO_MODEL: String(cand.model || ""),
+          PMO_SKILL_PATH: String(cand.skillPath || ""),
+          PMO_CLI_PATH: String(cand.cliPath || ""),
+          PMO_CONTEXT_PATH: String(cand.contextPath || ""),
+        };
+
+        const p = spawnAdapterAsync(adapterInfo.command, packet, childEnv).then(
+          (run) => {
+            active.delete(cand.workItemId);
+            const eventsAfter = readEvents(ledgerDir);
+            const wiEventsAfter = countWorkItemEvents(
+              eventsAfter,
+              cand.workItemId,
+            );
+            const advanced = wiEventsAfter > wiEventsBefore;
+            const spawnError = run.error ? run.error.message : null;
+            const stepRecord = {
+              step,
+              workItemId: cand.workItemId,
+              stage: cand.stage,
+              role: cand.role,
+              action: cand.action,
+              model: cand.model,
+              exitCode: run.status,
+              signal: run.signal || null,
+              spawnError,
+              eventsBefore: totalBefore,
+              eventsAfter: eventsAfter.length,
+              advanced,
+            };
+            history.push(stepRecord);
+
+            if (
+              (run.error || run.status !== 0 || !advanced) &&
+              !failureReport
+            ) {
+              const reason = run.error
+                ? `Adapter spawn error: ${run.error.message}`
+                : run.status !== 0
+                  ? `Adapter exited with code ${run.status}`
+                  : "Adapter finished without recording any ledger transition event";
+              failureReport = {
+                status: "escalate",
+                reason,
+                adapter: adapterInfo,
+                concurrency,
+                maxConcurrentObserved,
+                stepsExecuted: history.length,
+                lastStep: stepRecord,
+                stdoutTail: (run.stdout || "").trim().slice(-1000),
+                stderrTail: (run.stderr || "").trim().slice(-1000),
+                troubleshooting: buildTroubleshooting({
+                  adapterInfo,
+                  exitCode: run.status,
+                  spawnError,
+                  advanced,
+                  action: cand,
+                }),
+                history,
+              };
+            }
+          },
         );
+        active.set(cand.workItemId, p);
+        if (active.size > maxConcurrentObserved) {
+          maxConcurrentObserved = active.size;
+        }
       }
-      return;
     }
 
-    const packet = {
-      step,
-      ledgerDir,
-      repoDir,
-      ...action,
-    };
+    if (active.size > 0) {
+      await Promise.race(active.values());
+      continue;
+    }
 
-    const childEnv = {
-      ...process.env,
-      PMO_LEDGER: ledgerDir,
-      PMO_REPO: repoDir,
-      PMO_WORK_ITEM: String(action.workItemId),
-      PMO_STAGE: String(action.stage),
-      PMO_ROLE: String(action.role),
-      PMO_ACTION: String(action.action),
-      PMO_MODEL: String(action.model || ""),
-      PMO_SKILL_PATH: String(action.skillPath || ""),
-      PMO_CLI_PATH: String(action.cliPath || ""),
-      PMO_CONTEXT_PATH: String(action.contextPath || ""),
-    };
-
-    const run = spawnSync(adapterInfo.command, {
-      shell: true,
-      input: JSON.stringify(packet),
-      encoding: "utf8",
-      env: childEnv,
-    });
-
-    const eventsAfter = readEvents(ledgerDir);
-    const advanced = eventsAfter.length > eventsBefore.length;
-    const spawnError = run.error ? run.error.message : null;
-    const stepRecord = {
-      step,
-      workItemId: action.workItemId,
-      stage: action.stage,
-      role: action.role,
-      action: action.action,
-      model: action.model,
-      exitCode: run.status,
-      signal: run.signal || null,
-      spawnError,
-      eventsBefore: eventsBefore.length,
-      eventsAfter: eventsAfter.length,
-      advanced,
-    };
-    history.push(stepRecord);
-
-    if (run.error || run.status !== 0 || !advanced) {
-      const reason = run.error
-        ? `Adapter spawn error: ${run.error.message}`
-        : run.status !== 0
-          ? `Adapter exited with code ${run.status}`
-          : "Adapter finished without recording any ledger transition event";
-      const troubleshooting = buildTroubleshooting({
-        adapterInfo,
-        exitCode: run.status,
-        spawnError,
-        advanced,
-        action,
-      });
-      const summary = {
-        status: "escalate",
-        reason,
-        adapter: adapterInfo,
-        stepsExecuted: history.length,
-        lastStep: stepRecord,
-        stdoutTail: (run.stdout || "").trim().slice(-1000),
-        stderrTail: (run.stderr || "").trim().slice(-1000),
-        troubleshooting,
-        history,
-      };
+    // All in-flight children settled
+    if (failureReport) {
+      failureReport.maxConcurrentObserved = maxConcurrentObserved;
+      failureReport.stepsExecuted = history.length;
       if (flags.json) {
-        console.log(JSON.stringify(summary, null, 2));
+        console.log(JSON.stringify(failureReport, null, 2));
       } else {
         console.error(
           [
-            `RUNNER_ESCALATE: ${summary.reason}`,
+            `RUNNER_ESCALATE: ${failureReport.reason}`,
             `  adapter:     ${adapterInfo.requested} (source=${adapterInfo.source})`,
             `  command:     ${adapterInfo.command}`,
             `  configPath:  ${adapterInfo.configPath}`,
-            `  step:        wi=${action.workItemId} stage=${action.stage} role=${action.role} action=${action.action} exit=${run.status}`,
-            summary.stderrTail ? `  stderr:\n${summary.stderrTail}` : null,
+            `  step:        wi=${failureReport.lastStep.workItemId} stage=${failureReport.lastStep.stage} role=${failureReport.lastStep.role} action=${failureReport.lastStep.action} exit=${failureReport.lastStep.exitCode}`,
+            failureReport.stderrTail
+              ? `  stderr:\n${failureReport.stderrTail}`
+              : null,
             "  troubleshooting:",
-            ...troubleshooting.map((h) => `    - ${h}`),
+            ...failureReport.troubleshooting.map((h) => `    - ${h}`),
           ]
             .filter(Boolean)
             .join("\n"),
@@ -233,24 +369,47 @@ function main() {
       process.exitCode = 1;
       return;
     }
-  }
 
-  const finalSummary = {
-    status: "max-steps-reached",
-    adapter: adapterInfo,
-    stepsExecuted: history.length,
-    history,
-  };
-  if (flags.json) {
-    console.log(JSON.stringify(finalSummary, null, 2));
-  } else {
-    console.log(`RUNNER_STOPPED: max-steps-reached (${history.length})`);
+    const latestEvents = readEvents(ledgerDir);
+    const latestAction = computeNextAction(reduceEvents(latestEvents), {
+      ledgerDir,
+      maxRejections,
+    });
+
+    if (
+      watchMode &&
+      latestAction.kind === "need-user" &&
+      stepCounter < maxSteps
+    ) {
+      await waitForLedgerChange(eventsPath, latestEvents.length);
+      continue;
+    }
+
+    const status =
+      latestAction.kind === "dispatch" && stepCounter >= maxSteps
+        ? "max-steps-reached"
+        : latestAction.kind;
+    const summary = {
+      status,
+      adapter: adapterInfo,
+      concurrency,
+      maxConcurrentObserved,
+      stepsExecuted: history.length,
+      action: latestAction,
+      history,
+    };
+    if (flags.json) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log(
+        `RUNNER_STOPPED: status=${summary.status} steps=${summary.stepsExecuted} maxConcurrent=${maxConcurrentObserved} seq=${latestAction.latestSeq}`,
+      );
+    }
+    return;
   }
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   const { flags } = parseArgs(process.argv.slice(2));
   const payload = {
     status: "startup-error",
@@ -268,4 +427,4 @@ try {
     for (const h of payload.troubleshooting) console.error(`  - ${h}`);
   }
   process.exit(1);
-}
+});

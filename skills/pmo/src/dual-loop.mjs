@@ -55,6 +55,7 @@ export function computeNextAction(
       reason: state.runner.reason || "Paused by PMO",
       latestSeq,
       parallelizable: [],
+      needUserItems: [],
     };
   }
 
@@ -71,6 +72,7 @@ export function computeNextAction(
       message: "No work items created yet. PMO should create a work item.",
       latestSeq,
       parallelizable: [],
+      needUserItems: [],
     };
   }
 
@@ -80,6 +82,7 @@ export function computeNextAction(
       completedCount: allItems.length,
       latestSeq,
       parallelizable: [],
+      needUserItems: [],
     };
   }
 
@@ -198,13 +201,25 @@ export function computeNextAction(
   }
 
   if (escalations.length > 0) {
-    return { ...escalations[0], parallelizable: dispatches };
+    return {
+      ...escalations[0],
+      parallelizable: dispatches,
+      needUserItems: needUsers,
+    };
   }
   if (dispatches.length > 0) {
-    return { ...dispatches[0], parallelizable: dispatches };
+    return {
+      ...dispatches[0],
+      parallelizable: dispatches,
+      needUserItems: needUsers,
+    };
   }
   if (needUsers.length > 0) {
-    return { ...needUsers[0], parallelizable: [] };
+    return {
+      ...needUsers[0],
+      parallelizable: [],
+      needUserItems: needUsers,
+    };
   }
 
   return {
@@ -213,6 +228,7 @@ export function computeNextAction(
     message: "No dispatchable stages found; PMO inspection required.",
     latestSeq,
     parallelizable: [],
+    needUserItems: [],
   };
 }
 
@@ -440,8 +456,28 @@ function evaluateWaitMatch(ledgerDir, afterSeq, filters, maxRejections) {
       reasons.push(`event:${ev.type}@${ev.seq}`);
     }
   }
-  if (filters.has("need-user") && next.kind === "need-user") {
-    reasons.push(`need-user:${next.workItemId || "-"}:${next.stage || "-"}`);
+  const prevState = reduceEvents(events.filter((e) => e.seq <= afterSeq));
+  const prevNext = computeNextAction(prevState, { ledgerDir, maxRejections });
+
+  if (filters.has("need-user")) {
+    const prevNeedKeys = new Set(
+      (prevNext.needUserItems || []).map(
+        (n) => `${n.workItemId}:${n.stage}:${n.cid || ""}`,
+      ),
+    );
+    for (const item of next.needUserItems || []) {
+      const key = `${item.workItemId}:${item.stage}:${item.cid || ""}`;
+      if (!prevNeedKeys.has(key)) {
+        reasons.push(`need-user:${item.workItemId}:${item.stage}`);
+      }
+    }
+    if (
+      reasons.length === 0 &&
+      next.kind === "need-user" &&
+      prevNext.kind !== "need-user"
+    ) {
+      reasons.push(`need-user:${next.workItemId || "-"}:${next.stage || "-"}`);
+    }
   }
   if (filters.has("escalate") && next.kind === "escalate") {
     reasons.push(`escalate:${next.workItemId}:${next.stage}`);
@@ -453,8 +489,6 @@ function evaluateWaitMatch(ledgerDir, afterSeq, filters, maxRejections) {
     reasons.push("done");
   }
   if (filters.has("work-item-complete")) {
-    // Detect any work item completed by new events
-    const prevState = reduceEvents(events.filter((e) => e.seq <= afterSeq));
     for (const [id, wi] of state.workItems.entries()) {
       const prevWi = prevState.workItems.get(id);
       if (wi.complete && (!prevWi || !prevWi.complete)) {

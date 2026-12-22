@@ -41,7 +41,7 @@ const prompt = [
     ? `Previous rejection reason to address: ${pkt.rejectionReason}`
     : "",
   directiveBlock,
-  "Record the resulting transition on the ledger via your role CLI before finishing.",
+  "Record the resulting transition on the ledger via your role CLI before finishing, and always clean up your temporary draftDir (commit-context --cleanup or cleanup-draft --from <draftDir>).",
 ]
   .filter(Boolean)
   .join("\n\n");

@@ -1233,3 +1233,206 @@ if (pkt.action === "propose") {
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test("Concurrent multi-work-item runner pool (--concurrency 3) + immediate per-item wait-event need-user while others keep running", async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-concurrent-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  const runnerBin = join(rootDir, "bin", "runner.mjs");
+  try {
+    const init = runCli(
+      "pmo",
+      [
+        "init-project",
+        "--goal",
+        "3-item concurrent test",
+        "--project",
+        "conc-3",
+      ],
+      env,
+    );
+    const ledger = init.ledgerDir;
+
+    // Create 3 independent work items:
+    // WI#1 hits requirements user-gate fast; WI#2 & WI#3 have requirements auto-approved (0 approvers) and take longer in tech-design/implementation
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI1-FastUserGate"],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI2-SlowBackground",
+        "--skip",
+        "test-plan,deployment,acceptance",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI3-SlowBackground",
+        "--skip",
+        "test-plan,deployment,acceptance",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "set-stage-approvers",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--stage",
+        "requirements",
+        "--none",
+      ],
+      env,
+    );
+    runCli(
+      "pmo",
+      [
+        "set-stage-approvers",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "3",
+        "--stage",
+        "requirements",
+        "--none",
+      ],
+      env,
+    );
+
+    const statusBefore = runCli(
+      "pmo",
+      ["next-action", "--ledger", ledger],
+      env,
+    );
+    assert.equal(statusBefore.parallelizable.length, 3);
+
+    // Mock adapter: WI#1 finishes fast (50ms), WI#2 & WI#3 sleep 400ms per step so concurrency & early wake are provable
+    const adapterPath = join(tempHome, "conc-adapter.mjs");
+    writeFileSync(
+      adapterPath,
+      `import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+let raw = "";
+for await (const c of process.stdin) raw += c;
+const pkt = JSON.parse(raw);
+const delay = pkt.workItemId === "1" ? 40 : 350;
+await new Promise((r) => setTimeout(r, delay));
+const run = (args) => JSON.parse(execFileSync(process.execPath, [pkt.cliPath, ...args, "--ledger", pkt.ledgerDir, "--json"], { encoding: "utf8" }));
+if (pkt.action === "propose") {
+  const d = run(["prepare-draft", "--work-item", pkt.workItemId, "--stage", pkt.stage]);
+  writeFileSync(join(d.stageDir, "index.md"), "# Auto " + pkt.workItemId + "/" + pkt.stage, "utf8");
+  run(["propose-" + pkt.stage, "--work-item", pkt.workItemId, "--from", d.draftDir]);
+  run(["cleanup-draft", "--from", d.draftDir]);
+} else if (pkt.action === "review") {
+  run(["approve-stage", "--work-item", pkt.workItemId, "--stage", pkt.stage]);
+}
+`,
+      "utf8",
+    );
+
+    // Start wait-event watching for per-item need-user BEFORE starting runner
+    const waitChild = spawn(
+      process.execPath,
+      [
+        CLI.pmo,
+        "wait-event",
+        "--ledger",
+        ledger,
+        "--after-seq",
+        String(statusBefore.latestSeq),
+        "--filter",
+        "need-user",
+        "--timeout",
+        "15",
+        "--json",
+      ],
+      { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let waitOut = "";
+    waitChild.stdout.on("data", (c) => {
+      waitOut += String(c);
+    });
+    const waitDone = new Promise((r) =>
+      waitChild.on("close", (code) => r({ code, at: Date.now() })),
+    );
+
+    // Start concurrent runner (--concurrency 3)
+    const runnerChild = spawn(
+      process.execPath,
+      [
+        runnerBin,
+        "--ledger",
+        ledger,
+        "--concurrency",
+        "3",
+        "--adapter",
+        `"${process.execPath}" "${adapterPath}"`,
+        "--json",
+      ],
+      { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let runnerOut = "";
+    runnerChild.stdout.on("data", (c) => {
+      runnerOut += String(c);
+    });
+    const runnerDone = new Promise((r) =>
+      runnerChild.on("close", (code) => r({ code, at: Date.now() })),
+    );
+
+    // wait-event MUST wake up for WI#1 while runner is still executing WI#2 and WI#3!
+    const waitResult = await waitDone;
+    assert.equal(waitResult.code, 0);
+    const waitJson = JSON.parse(waitOut);
+    assert.equal(waitJson.matched, true);
+    assert.ok(
+      waitJson.reasons.includes("need-user:1:requirements"),
+      `Expected immediate per-item wake for WI#1, got: ${waitJson.reasons.join(", ")}`,
+    );
+
+    const runnerResult = await runnerDone;
+    assert.equal(runnerResult.code, 0);
+    const runnerJson = JSON.parse(runnerOut);
+    assert.ok(
+      runnerJson.maxConcurrentObserved >= 2,
+      `Expected true parallelism (>=2), observed: ${runnerJson.maxConcurrentObserved}`,
+    );
+    assert.equal(runnerJson.status, "need-user");
+    assert.equal(runnerJson.action.workItemId, "1");
+    assert.ok(
+      waitResult.at <= runnerResult.at,
+      "wait-event should wake before or as runner finishes background work items",
+    );
+
+    // WI#2 and WI#3 must have completed in the background while WI#1 waited for user!
+    const wi2 = runCli(
+      "pmo",
+      ["show-work-item", "--ledger", ledger, "--work-item", "2"],
+      env,
+    );
+    const wi3 = runCli(
+      "pmo",
+      ["show-work-item", "--ledger", ledger, "--work-item", "3"],
+      env,
+    );
+    assert.equal(wi2.complete, true);
+    assert.equal(wi3.complete, true);
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
