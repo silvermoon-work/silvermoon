@@ -39,14 +39,71 @@ export function getUserConfigPath() {
 export function readUserConfig() {
   const configPath = getUserConfigPath();
   if (!existsSync(configPath)) {
-    return { models: {} };
+    return { models: {}, adapters: {}, configPath, exists: false };
   }
-  const raw = readFileSync(configPath, "utf8");
-  const parsed = JSON.parse(raw);
+  const raw = readFileSync(configPath, "utf8").replace(/^\uFEFF/, "");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in PMO config (${configPath}): ${err.message}`,
+    );
+  }
   return {
     projectsDir: parsed.projectsDir ? resolve(parsed.projectsDir) : undefined,
     models:
       parsed.models && typeof parsed.models === "object" ? parsed.models : {},
+    adapters:
+      parsed.adapters && typeof parsed.adapters === "object"
+        ? parsed.adapters
+        : {},
+    configPath,
+    exists: true,
+  };
+}
+
+export const BUILTIN_ADAPTER_NAMES = ["copilot", "codex", "claude"];
+
+export function resolveAdapter(rawAdapter, { skillRoot }) {
+  const requested = String(rawAdapter || "").trim();
+  const userConfig = readUserConfig();
+  if (!requested) {
+    throw new Error(
+      `Missing --adapter <name-or-command>. Pass a builtin (${BUILTIN_ADAPTER_NAMES.join(", ")}), an alias from ${userConfig.configPath} ("adapters"), or a shell command.`,
+    );
+  }
+
+  // Tier 1: ~/.pmo/config.json adapters[name]
+  if (
+    typeof userConfig.adapters[requested] === "string" &&
+    userConfig.adapters[requested].trim()
+  ) {
+    return {
+      requested,
+      command: userConfig.adapters[requested].trim(),
+      source: "user-config",
+      configPath: userConfig.configPath,
+    };
+  }
+
+  // Tier 2: Built-in official harness adapters
+  if (BUILTIN_ADAPTER_NAMES.includes(requested)) {
+    const execScript = join(skillRoot, "bin", "adapter-exec.mjs");
+    return {
+      requested,
+      command: `"${process.execPath}" "${execScript}" ${requested}`,
+      source: "builtin",
+      configPath: userConfig.configPath,
+    };
+  }
+
+  // Tier 3: Raw shell command
+  return {
+    requested,
+    command: requested,
+    source: "shell",
+    configPath: userConfig.configPath,
   };
 }
 

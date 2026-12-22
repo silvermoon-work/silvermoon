@@ -270,4 +270,10 @@ env var) and `--json`:
 - `wait-event [--after-seq <n>] [--filter <csv>] [--timeout <sec>]` _(OS
   `select()`-style blocker over `events.jsonl` for reactive status updates)_
 - Deterministic Runner:
-  `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter "<cmd>" [--repo <path>] [--max-steps <n>] [--dry-run]`
+  `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter <copilot|codex|claude|alias|cmd> [--repo <path>] [--max-steps <n>] [--dry-run]`
+  - `--adapter` resolution order: (1) `~/.pmo/config.json` `adapters.<name>` →
+    (2) builtin official adapters (`copilot`, `codex`, `claude`) → (3) raw shell
+    command. On startup or step failure, `runner.mjs` emits structured
+    diagnostics (`adapter.source`, `configPath`, `command`, `exitCode`,
+    `stderrTail`, `troubleshooting[]`) so PMO can immediately report or fix the
+    root cause.

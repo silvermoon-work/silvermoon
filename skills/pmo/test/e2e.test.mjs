@@ -1165,6 +1165,70 @@ if (pkt.action === "propose") {
     assert.equal(runnerRes.status, "need-user");
     assert.equal(runnerRes.action.stage, "acceptance");
     assert.equal(runnerRes.stepsExecuted, 7); // test-plan(propose+review), impl(propose+review), deploy(propose+review), acceptance(propose)
+
+    // 6. Verify 3-tier adapter resolution (builtin -> user-config override) & troubleshooting diagnostics on failure
+    const dryBuiltin = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          runnerBin,
+          "--ledger",
+          ledger,
+          "--adapter",
+          "copilot",
+          "--dry-run",
+          "--json",
+        ],
+        { env: { ...process.env, ...env }, encoding: "utf8" },
+      ),
+    );
+    assert.equal(dryBuiltin.adapter.source, "builtin");
+    assert.ok(dryBuiltin.adapter.command.includes("adapter-exec.mjs"));
+
+    // Override "copilot" in user config.json with a failing command to test Tier 1 + troubleshooting
+    writeFileSync(
+      join(tempHome, "config.json"),
+      JSON.stringify({
+        adapters: {
+          copilot: `"${process.execPath}" -e "console.error('simulated-adapter-crash'); process.exit(42)"`,
+        },
+      }),
+      "utf8",
+    );
+    // Create a fresh work item #2 so runner has a dispatchable step
+    runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "WI2"],
+      env,
+    );
+    let failErr = null;
+    try {
+      execFileSync(
+        process.execPath,
+        [runnerBin, "--ledger", ledger, "--adapter", "copilot", "--json"],
+        {
+          env: { ...process.env, ...env },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (err) {
+      failErr = err;
+    }
+    assert.ok(
+      failErr && failErr.status === 1,
+      "Expected runner failure exit 1",
+    );
+    const diag = JSON.parse(failErr.stdout);
+    assert.equal(diag.status, "escalate");
+    assert.equal(diag.adapter.source, "user-config");
+    assert.equal(diag.adapter.configPath, join(tempHome, "config.json"));
+    assert.equal(diag.lastStep.exitCode, 42);
+    assert.ok(diag.stderrTail.includes("simulated-adapter-crash"));
+    assert.ok(
+      diag.troubleshooting.some((h) => h.includes("adapters.copilot")),
+      `Expected troubleshooting to cite config entry: ${diag.troubleshooting.join(" | ")}`,
+    );
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }

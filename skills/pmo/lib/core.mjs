@@ -8326,13 +8326,56 @@ function getUserConfigPath() {
 function readUserConfig() {
   const configPath = getUserConfigPath();
   if (!existsSync(configPath)) {
-    return { models: {} };
+    return { models: {}, adapters: {}, configPath, exists: false };
   }
-  const raw = readFileSync(configPath, "utf8");
-  const parsed = JSON.parse(raw);
+  const raw = readFileSync(configPath, "utf8").replace(/^\uFEFF/, "");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Invalid JSON in PMO config (${configPath}): ${err.message}`
+    );
+  }
   return {
     projectsDir: parsed.projectsDir ? resolve(parsed.projectsDir) : void 0,
-    models: parsed.models && typeof parsed.models === "object" ? parsed.models : {}
+    models: parsed.models && typeof parsed.models === "object" ? parsed.models : {},
+    adapters: parsed.adapters && typeof parsed.adapters === "object" ? parsed.adapters : {},
+    configPath,
+    exists: true
+  };
+}
+var BUILTIN_ADAPTER_NAMES = ["copilot", "codex", "claude"];
+function resolveAdapter(rawAdapter, { skillRoot }) {
+  const requested = String(rawAdapter || "").trim();
+  const userConfig = readUserConfig();
+  if (!requested) {
+    throw new Error(
+      `Missing --adapter <name-or-command>. Pass a builtin (${BUILTIN_ADAPTER_NAMES.join(", ")}), an alias from ${userConfig.configPath} ("adapters"), or a shell command.`
+    );
+  }
+  if (typeof userConfig.adapters[requested] === "string" && userConfig.adapters[requested].trim()) {
+    return {
+      requested,
+      command: userConfig.adapters[requested].trim(),
+      source: "user-config",
+      configPath: userConfig.configPath
+    };
+  }
+  if (BUILTIN_ADAPTER_NAMES.includes(requested)) {
+    const execScript = join2(skillRoot, "bin", "adapter-exec.mjs");
+    return {
+      requested,
+      command: `"${process.execPath}" "${execScript}" ${requested}`,
+      source: "builtin",
+      configPath: userConfig.configPath
+    };
+  }
+  return {
+    requested,
+    command: requested,
+    source: "shell",
+    configPath: userConfig.configPath
   };
 }
 function getDefaultProjectsDir() {
@@ -10411,7 +10454,15 @@ async function actionReadContext({ flags, actor }) {
   }));
   printResult(
     flags,
-    { id, role: actor, path: filePath, exists: exists2, cid, content, pendingDirectives },
+    {
+      id,
+      role: actor,
+      path: filePath,
+      exists: exists2,
+      cid,
+      content,
+      pendingDirectives
+    },
     (r) => {
       const dirLines = r.pendingDirectives.length > 0 ? [
         "",
@@ -10826,6 +10877,7 @@ async function runRoleCli({ roleName, description, commands, argv }) {
 export {
   ALL_ROLES,
   APPROVER_ROLES,
+  BUILTIN_ADAPTER_NAMES,
   EVENTS_FILENAME,
   ROLE_CONTEXT_TEMPLATES,
   ROLE_PROFILES,
@@ -10882,6 +10934,7 @@ export {
   readEvents,
   readUserConfig,
   reduceEvents,
+  resolveAdapter,
   resolveEffectiveRoleModels,
   resolveLedgerDir,
   runRoleCli,

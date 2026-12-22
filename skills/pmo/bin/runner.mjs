@@ -1,34 +1,81 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  BUILTIN_ADAPTER_NAMES,
   computeNextAction,
+  getUserConfigPath,
   parseArgs,
   readEvents,
   reduceEvents,
+  resolveAdapter,
   resolveLedgerDir,
 } from "../lib/core.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const skillRoot = resolve(__dirname, "..");
 
 function printHelp() {
   console.log(`PMO Deterministic Runner (Dual-Loop Execution Engine)
 
 Usage:
-  node bin/runner.mjs --ledger <path> --adapter "<command>" [options]
+  node bin/runner.mjs --ledger <path> --adapter <name-or-cmd> [options]
+
+Adapter Resolution Order:
+  1. ~/.pmo/config.json "adapters.<name>" (user override or custom alias)
+  2. Builtin official adapters: ${BUILTIN_ADAPTER_NAMES.join(", ")}
+  3. Raw shell command (executed directly)
 
 Options:
   --ledger <path>          Project ledger directory (or --project <slug> / PMO_LEDGER)
   --repo <path>            Target git repository path passed to adapter (PMO_REPO)
-  --adapter <cmd>          Shell command invoked per dispatch step.
-                           Receives the JSON dispatch packet on stdin and env vars:
-                           PMO_LEDGER, PMO_REPO, PMO_WORK_ITEM, PMO_STAGE, PMO_ROLE,
-                           PMO_ACTION, PMO_MODEL, PMO_SKILL_PATH, PMO_CLI_PATH, PMO_CONTEXT_PATH.
+  --adapter <val>          Adapter alias (${BUILTIN_ADAPTER_NAMES.join("|")}|custom) or shell command
+                           (also falls back to PMO_ADAPTER env var)
   --max-steps <n>          Maximum dispatch iterations before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
-  --dry-run                Print the next computed action without executing adapter
-  --json                   Print final exit summary as JSON
+  --dry-run                Print resolved adapter & next computed action without executing
+  --json                   Print output and diagnostics as JSON
   -h, --help               Show this help message
 `);
+}
+
+function buildTroubleshooting({
+  adapterInfo,
+  exitCode,
+  spawnError,
+  advanced,
+  action,
+}) {
+  const hints = [];
+  if (spawnError || exitCode === 127 || exitCode === 9009) {
+    hints.push(
+      `Adapter command failed to start (exit=${exitCode}${spawnError ? `, error=${spawnError}` : ""}). Verify the executable is installed and on PATH.`,
+    );
+  }
+  if (adapterInfo.source === "user-config") {
+    hints.push(
+      `Adapter "${adapterInfo.requested}" came from user config (${adapterInfo.configPath} -> adapters.${adapterInfo.requested}). Check or fix that entry.`,
+    );
+  } else if (adapterInfo.source === "builtin") {
+    hints.push(
+      `Using builtin "${adapterInfo.requested}" adapter. You can override its command in ${adapterInfo.configPath} under "adapters.${adapterInfo.requested}".`,
+    );
+  } else {
+    hints.push(
+      `Adapter was executed as a raw shell command ("${adapterInfo.command}"). Check quoting, executable path, or register a named alias in ${adapterInfo.configPath}.`,
+    );
+  }
+  if (exitCode === 0 && !advanced && action) {
+    hints.push(
+      `Adapter exited 0 without appending any ledger event. Ensure the "${action.role}" subagent called ${action.cliPath} to propose/approve/reject stage "${action.stage}".`,
+    );
+  }
+  hints.push(
+    `Run runner.mjs with --dry-run --json to inspect the resolved adapter and next dispatch packet.`,
+  );
+  return hints;
 }
 
 function main() {
@@ -44,7 +91,10 @@ function main() {
   }
 
   const repoDir = flags.repo ? resolve(String(flags.repo)) : process.cwd();
-  const adapterCmd = typeof flags.adapter === "string" ? flags.adapter.trim() : "";
+  const rawAdapter =
+    typeof flags.adapter === "string" && flags.adapter.trim()
+      ? flags.adapter.trim()
+      : (process.env.PMO_ADAPTER || "").trim();
   const dryRun = flags["dry-run"] === true;
   const maxSteps = flags["max-steps"]
     ? Number.parseInt(String(flags["max-steps"]), 10)
@@ -53,9 +103,15 @@ function main() {
     ? Number.parseInt(String(flags["max-rejections"]), 10)
     : 3;
 
-  if (!dryRun && !adapterCmd) {
-    throw new Error("Missing required --adapter <cmd> (or pass --dry-run).");
-  }
+  const adapterInfo =
+    rawAdapter || !dryRun
+      ? resolveAdapter(rawAdapter, { skillRoot })
+      : {
+          requested: null,
+          command: null,
+          source: "unset",
+          configPath: getUserConfigPath(),
+        };
 
   const history = [];
 
@@ -70,6 +126,7 @@ function main() {
     if (dryRun || action.kind !== "dispatch") {
       const summary = {
         status: action.kind,
+        adapter: adapterInfo,
         stepsExecuted: history.length,
         action,
         history,
@@ -78,7 +135,7 @@ function main() {
         console.log(JSON.stringify(summary, null, 2));
       } else {
         console.log(
-          `RUNNER_STOPPED: kind=${action.kind} steps=${history.length} seq=${action.latestSeq}`,
+          `RUNNER_STOPPED: kind=${action.kind} steps=${history.length} seq=${action.latestSeq} adapter=${adapterInfo.requested || "(none)"} [${adapterInfo.source}]`,
         );
       }
       return;
@@ -105,7 +162,7 @@ function main() {
       PMO_CONTEXT_PATH: String(action.contextPath || ""),
     };
 
-    const run = spawnSync(adapterCmd, {
+    const run = spawnSync(adapterInfo.command, {
       shell: true,
       input: JSON.stringify(packet),
       encoding: "utf8",
@@ -114,35 +171,64 @@ function main() {
 
     const eventsAfter = readEvents(ledgerDir);
     const advanced = eventsAfter.length > eventsBefore.length;
+    const spawnError = run.error ? run.error.message : null;
     const stepRecord = {
       step,
       workItemId: action.workItemId,
       stage: action.stage,
       role: action.role,
       action: action.action,
+      model: action.model,
       exitCode: run.status,
+      signal: run.signal || null,
+      spawnError,
       eventsBefore: eventsBefore.length,
       eventsAfter: eventsAfter.length,
       advanced,
     };
     history.push(stepRecord);
 
-    if (run.status !== 0 || !advanced) {
+    if (run.error || run.status !== 0 || !advanced) {
+      const reason = run.error
+        ? `Adapter spawn error: ${run.error.message}`
+        : run.status !== 0
+          ? `Adapter exited with code ${run.status}`
+          : "Adapter finished without recording any ledger transition event";
+      const troubleshooting = buildTroubleshooting({
+        adapterInfo,
+        exitCode: run.status,
+        spawnError,
+        advanced,
+        action,
+      });
       const summary = {
         status: "escalate",
-        reason:
-          run.status !== 0
-            ? `Adapter exited with code ${run.status}`
-            : "Adapter finished without recording any ledger transition event",
+        reason,
+        adapter: adapterInfo,
         stepsExecuted: history.length,
         lastStep: stepRecord,
-        stderr: (run.stderr || "").trim().slice(0, 1000),
+        stdoutTail: (run.stdout || "").trim().slice(-1000),
+        stderrTail: (run.stderr || "").trim().slice(-1000),
+        troubleshooting,
         history,
       };
       if (flags.json) {
         console.log(JSON.stringify(summary, null, 2));
       } else {
-        console.error(`RUNNER_ESCALATE: ${summary.reason}`);
+        console.error(
+          [
+            `RUNNER_ESCALATE: ${summary.reason}`,
+            `  adapter:     ${adapterInfo.requested} (source=${adapterInfo.source})`,
+            `  command:     ${adapterInfo.command}`,
+            `  configPath:  ${adapterInfo.configPath}`,
+            `  step:        wi=${action.workItemId} stage=${action.stage} role=${action.role} action=${action.action} exit=${run.status}`,
+            summary.stderrTail ? `  stderr:\n${summary.stderrTail}` : null,
+            "  troubleshooting:",
+            ...troubleshooting.map((h) => `    - ${h}`),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
       }
       process.exitCode = 1;
       return;
@@ -151,6 +237,7 @@ function main() {
 
   const finalSummary = {
     status: "max-steps-reached",
+    adapter: adapterInfo,
     stepsExecuted: history.length,
     history,
   };
@@ -164,6 +251,21 @@ function main() {
 try {
   main();
 } catch (err) {
-  console.error(`Error: ${err.message}`);
+  const { flags } = parseArgs(process.argv.slice(2));
+  const payload = {
+    status: "startup-error",
+    error: err.message,
+    configPath: getUserConfigPath(),
+    troubleshooting: [
+      `Verify --ledger points to an initialized PMO project and --adapter is a valid alias (${BUILTIN_ADAPTER_NAMES.join(", ")}), user config entry, or shell command.`,
+      `Inspect ${getUserConfigPath()} if custom adapters or models are configured.`,
+    ],
+  };
+  if (flags.json) {
+    console.error(JSON.stringify(payload, null, 2));
+  } else {
+    console.error(`RUNNER_STARTUP_ERROR: ${payload.error}`);
+    for (const h of payload.troubleshooting) console.error(`  - ${h}`);
+  }
   process.exit(1);
 }
