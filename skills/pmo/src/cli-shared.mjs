@@ -162,6 +162,9 @@ function formatWorkItemHuman(wi) {
   if (wi.relatedTo) {
     lines.push(`  related: ${wi.relatedTo}`);
   }
+  if (wi.repo) {
+    lines.push(`  repo: ${wi.repo}`);
+  }
   lines.push("  Consensus Tower (base -> tip):");
   for (const st of wi.stages) {
     lines.push(formatStageLine(st));
@@ -285,6 +288,10 @@ export async function actionCreateWorkItem({ flags, actor, forcedKind }) {
   }
   const description =
     typeof flags.description === "string" ? flags.description.trim() : "";
+  const repo =
+    typeof flags.repo === "string" && flags.repo.trim()
+      ? resolve(flags.repo.trim())
+      : null;
 
   const defaults = defaultTowerConfig(kind);
   let skippedStages = defaults.skippedStages;
@@ -320,6 +327,7 @@ export async function actionCreateWorkItem({ flags, actor, forcedKind }) {
       kind,
       parentId,
       relatedTo,
+      repo,
       description,
       skippedStages,
       stageApprovers: defaults.stageApprovers,
@@ -334,6 +342,32 @@ export async function actionCreateWorkItem({ flags, actor, forcedKind }) {
     { id, dir: wiDir, event, workItem: wi },
     (r) =>
       `Created ${r.id} (${r.workItem.kind}) at ${r.dir}\n${formatWorkItemHuman(r.workItem)}`,
+  );
+}
+
+export async function actionSetWorkItemRepo({ flags, actor }) {
+  const ledgerDir = getLedger(flags);
+  const state = loadState(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID"),
+  );
+  if (!state.workItems.has(id)) {
+    throw new Error(`Work item "${id}" does not exist.`);
+  }
+  const clear = flags.clear === true;
+  const repo = clear
+    ? null
+    : resolve(requireString(flags, "repo", "target git repository path"));
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.repo.set",
+    actor,
+    payload: { id, repo },
+  });
+  const updated = loadState(ledgerDir).workItems.get(id);
+  printResult(flags, { id, repo, event, workItem: updated }, (r) =>
+    r.repo
+      ? `Set repo for work item ${r.id} -> ${r.repo} (seq=${r.event.seq})`
+      : `Cleared repo for work item ${r.id} (seq=${r.event.seq})`,
   );
 }
 

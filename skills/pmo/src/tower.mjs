@@ -195,6 +195,8 @@ export function reduceEvents(events) {
           kind,
           parentId: p.parentId ? normalizeWorkItemId(p.parentId) : null,
           relatedTo: p.relatedTo ? normalizeWorkItemId(p.relatedTo) : null,
+          repo:
+            typeof p.repo === "string" && p.repo.trim() ? p.repo.trim() : null,
           description: p.description || "",
           createdAt: ev.ts,
           createdBy: ev.actor,
@@ -244,6 +246,13 @@ export function reduceEvents(events) {
           t.scheduleState = "backlog";
           t.dependsOn = [];
         }
+        break;
+      }
+      case "work_item.repo.set": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item) break;
+        item.repo =
+          typeof p.repo === "string" && p.repo.trim() ? p.repo.trim() : null;
         break;
       }
       case "work_item.tower.configured": {
@@ -513,6 +522,7 @@ export function reduceEvents(events) {
       title: raw.title,
       kind: raw.kind,
       parentId: raw.parentId,
+      repo: raw.repo,
       relatedTo: raw.relatedTo,
       description: raw.description,
       createdAt: raw.createdAt,

@@ -30,7 +30,7 @@ Adapter Resolution Order:
 
 Options:
   --ledger <path>          Project ledger directory (or --project <slug>)
-  --repo <path>            Target git repository path passed to adapter (PMO_REPO)
+  --repo <path>            Default target git repository path passed to adapter (PMO_REPO); overridden by each work item's own repo when set
   --adapter <val>          Adapter alias (${BUILTIN_ADAPTER_NAMES.join("|")}|custom) or shell command
                            (also falls back to PMO_ADAPTER env var)
   --concurrency <n>        Max concurrent work items running in parallel (default: 3)
@@ -181,7 +181,9 @@ async function main() {
     throw new Error(`Project ledger not initialized: ${ledgerDir}`);
   }
 
-  const repoDir = flags.repo ? resolve(String(flags.repo)) : process.cwd();
+  const defaultRepoDir = flags.repo
+    ? resolve(String(flags.repo))
+    : process.cwd();
   const rawAdapter =
     typeof flags.adapter === "string" && flags.adapter.trim()
       ? flags.adapter.trim()
@@ -258,11 +260,14 @@ async function main() {
         const wiEventsBefore = countWorkItemEvents(eventsNow, cand.workItemId);
         const totalBefore = eventsNow.length;
 
-        const packet = { step, ledgerDir, repoDir, ...cand };
+        const itemRepoDir = cand.repo
+          ? resolve(String(cand.repo))
+          : defaultRepoDir;
+        const packet = { step, ledgerDir, repoDir: itemRepoDir, ...cand };
         const childEnv = {
           ...process.env,
           PMO_LEDGER: ledgerDir,
-          PMO_REPO: repoDir,
+          PMO_REPO: itemRepoDir,
           PMO_WORK_ITEM: String(cand.workItemId),
           PMO_STAGE: String(cand.stage),
           PMO_ROLE: String(cand.role),
@@ -286,6 +291,7 @@ async function main() {
             const stepRecord = {
               step,
               workItemId: cand.workItemId,
+              repoDir: itemRepoDir,
               stage: cand.stage,
               role: cand.role,
               action: cand.action,

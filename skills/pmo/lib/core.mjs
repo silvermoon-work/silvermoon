@@ -8033,6 +8033,7 @@ function reduceEvents(events) {
           kind,
           parentId: p.parentId ? normalizeWorkItemId(p.parentId) : null,
           relatedTo: p.relatedTo ? normalizeWorkItemId(p.relatedTo) : null,
+          repo: typeof p.repo === "string" && p.repo.trim() ? p.repo.trim() : null,
           description: p.description || "",
           createdAt: ev.ts,
           createdBy: ev.actor,
@@ -8075,6 +8076,12 @@ function reduceEvents(events) {
           t.scheduleState = "backlog";
           t.dependsOn = [];
         }
+        break;
+      }
+      case "work_item.repo.set": {
+        const item = rawItems.get(normalizeWorkItemId(p.id));
+        if (!item) break;
+        item.repo = typeof p.repo === "string" && p.repo.trim() ? p.repo.trim() : null;
         break;
       }
       case "work_item.tower.configured": {
@@ -8314,6 +8321,7 @@ function reduceEvents(events) {
       title: raw.title,
       kind: raw.kind,
       parentId: raw.parentId,
+      repo: raw.repo,
       relatedTo: raw.relatedTo,
       description: raw.description,
       createdAt: raw.createdAt,
@@ -8494,6 +8502,7 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
         action: "propose",
         workItemId: wi.id,
         workItemTitle: wi.title,
+        repo: wi.repo || null,
         stage: nextStage.id,
         deliverable: nextStage.deliverable,
         status: nextStage.status,
@@ -8521,6 +8530,7 @@ function computeNextAction(state, { ledgerDir, skillRoot = resolveSkillRoot(), m
           action: "review",
           workItemId: wi.id,
           workItemTitle: wi.title,
+          repo: wi.repo || null,
           stage: nextStage.id,
           deliverable: nextStage.deliverable,
           cid: nextStage.currentCid,
@@ -9103,6 +9113,9 @@ function formatWorkItemHuman(wi) {
   if (wi.relatedTo) {
     lines.push(`  related: ${wi.relatedTo}`);
   }
+  if (wi.repo) {
+    lines.push(`  repo: ${wi.repo}`);
+  }
   lines.push("  Consensus Tower (base -> tip):");
   for (const st of wi.stages) {
     lines.push(formatStageLine(st));
@@ -9206,6 +9219,7 @@ async function actionCreateWorkItem({ flags, actor, forcedKind }) {
     throw new Error(`Related work item "${relatedTo}" does not exist.`);
   }
   const description = typeof flags.description === "string" ? flags.description.trim() : "";
+  const repo = typeof flags.repo === "string" && flags.repo.trim() ? resolve4(flags.repo.trim()) : null;
   const defaults = defaultTowerConfig(kind);
   let skippedStages = defaults.skippedStages;
   if (flags.skip !== void 0) {
@@ -9238,6 +9252,7 @@ async function actionCreateWorkItem({ flags, actor, forcedKind }) {
       kind,
       parentId,
       relatedTo,
+      repo,
       description,
       skippedStages,
       stageApprovers: defaults.stageApprovers,
@@ -9252,6 +9267,29 @@ async function actionCreateWorkItem({ flags, actor, forcedKind }) {
     { id, dir: wiDir, event, workItem: wi },
     (r) => `Created ${r.id} (${r.workItem.kind}) at ${r.dir}
 ${formatWorkItemHuman(r.workItem)}`
+  );
+}
+async function actionSetWorkItemRepo({ flags, actor }) {
+  const ledgerDir = getLedger2(flags);
+  const state = loadState2(ledgerDir);
+  const id = normalizeWorkItemId(
+    requireString(flags, "work-item", "work item ID")
+  );
+  if (!state.workItems.has(id)) {
+    throw new Error(`Work item "${id}" does not exist.`);
+  }
+  const clear = flags.clear === true;
+  const repo = clear ? null : resolve4(requireString(flags, "repo", "target git repository path"));
+  const event = appendEvent(ledgerDir, {
+    type: "work_item.repo.set",
+    actor,
+    payload: { id, repo }
+  });
+  const updated = loadState2(ledgerDir).workItems.get(id);
+  printResult(
+    flags,
+    { id, repo, event, workItem: updated },
+    (r) => r.repo ? `Set repo for work item ${r.id} -> ${r.repo} (seq=${r.event.seq})` : `Cleared repo for work item ${r.id} (seq=${r.event.seq})`
   );
 }
 async function actionConfigureTower({ flags, actor }) {
@@ -10106,6 +10144,7 @@ export {
   actionReviewStage,
   actionSetRoleModel,
   actionSetStageApprovers,
+  actionSetWorkItemRepo,
   actionShowStatus,
   actionShowWorkItem,
   actionUpdateWiki,

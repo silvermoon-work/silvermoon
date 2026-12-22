@@ -257,11 +257,24 @@ the Consensus Tower) may be delegated directly to an ephemeral subagent:
        acceptance up to a parent milestone) for simple or internal items.
    - Apply the confirmed workflow via `configure-tower` and
      `set-stage-approvers` before dispatching downstream stages.
-5. **Orchestrate stage-by-stage**:
-   - Dispatch proposer subagent → if `pm` returns interview questions, interview
-     the user and relay answers back to `pm` → once proposed, dispatch assigned
-     approver subagent(s) (or present to user and record `pmo approve-stage` /
-     `pmo reject-stage`).
+5. **Orchestrate stage-by-stage (choose Manual Dispatch vs. `runner.mjs`)**:
+   - **When to use `bin/runner.mjs` (preferred for batch / multi-item work)**:
+     Whenever there are **≥ 2 active work items** that can progress
+     concurrently, or the user authorizes **autonomous / batch execution**
+     across stages or items, start `runner.mjs --watch` in the background (with
+     `--concurrency <n>` and `--adapter <...>`) and wake reactively via
+     `pmo.mjs wait-event --filter need-user` instead of manually dispatching
+     every stage with `task`. For multi-repo projects, bind each work item to
+     its local repository via `create-work-item --repo <path>` or
+     `set-work-item-repo --work-item <id> --repo <path>` so `runner.mjs` routes
+     each item to its own repo automatically.
+   - **When to dispatch manually (`task`)**: Use manual `task` dispatch for a
+     single high-interaction work item (e.g. active requirements interview or
+     complex architecture trade-offs) or ad-hoc ephemeral tasks.
+   - Regardless of mode: dispatch proposer subagent → if `pm` returns interview
+     questions, interview the user and relay answers back to `pm` → once
+     proposed, dispatch assigned approver subagent(s) (or present to user and
+     record `pmo approve-stage` / `pmo reject-stage`).
    - On rejection, verify that the approver has recorded a `stage.rejected`
      event on the ledger before dispatching the proposer to revise and
      re-propose. Never relay verbal revision requests from an approver without
@@ -277,14 +290,17 @@ All commands accept `--ledger <path>` (or `--project <slug>`) and `--json`:
 - `init-project --goal <text> [--project <slug>] [--ledger <path>]`
 - `set-role-model --role <pm|arch|dev|qa> --model <id> [--reason <text>]`
 - `list-role-models`
-- `create-work-item --title <text> [--kind feature|task|bug] [--parent <id>] [--related <id>] [--description <text>] [--skip <s1,s2>] [--activate] [--depends-on <id1,id2>]`
-  _(enters `backlog` by default unless `--activate` is passed)_
+- `create-work-item --title <text> [--kind feature|task|bug] [--parent <id>] [--related <id>] [--repo <path>] [--description <text>] [--skip <s1,s2>] [--activate] [--depends-on <id1,id2>]`
+  _(enters `backlog` by default unless `--activate` is passed; `--repo` binds
+  the work item to a local repository path for multi-repo runner dispatch)_
+- `set-work-item-repo --work-item <id> (--repo <path> | --clear)` _(set or clear
+  a work item's target local repository path)_
 - `activate-work-item --work-item <id> [--depends-on <id1,id2>]` _(schedules a
   backlog item into the active DAG; validates acyclicity and active/complete
   dependencies)_
 - `deactivate-work-item --work-item <id> [--reason <text>]` _(returns an item
   and all transitive dependents to `backlog`)_
-- `file-bug --title <text> [--parent <id>] [--related <id>] [--description <text>]`
+- `file-bug --title <text> [--parent <id>] [--related <id>] [--repo <path>] [--description <text>]`
 - `configure-tower --work-item <id> [--skip <s1,s2>] [--enable <s1,s2>]`
 - `set-stage-approvers --work-item <id> --stage <stage> (--approvers <r1,r2> | --none)`
 - `approve-stage --work-item <id> --stage <stage> [--cid <cid>] [--comment <text>]`
@@ -307,9 +323,11 @@ All commands accept `--ledger <path>` (or `--project <slug>`) and `--json`:
 - Deterministic Runner:
   `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter <copilot|codex|claude|alias|cmd> [--repo <path>] [--concurrency <n>] [--watch] [--max-steps <n>] [--dry-run]`
   - Runs different work items **concurrently** (up to `--concurrency`, default
-    `3`) while strictly serializing stages within each work item. Pair with
-    `wait-event --filter need-user` so PMO is woken immediately as soon as any
-    single work item hits a user gate while other work items keep running.
+    `3`) while strictly serializing stages within each work item. Each work item
+    runs against its own `repo` when set, falling back to the runner's `--repo`
+    (or cwd) when unset. Pair with `wait-event --filter need-user` so PMO is
+    woken immediately as soon as any single work item hits a user gate while
+    other work items keep running.
   - `--adapter` resolution order: (1) `~/.pmo/config.json` `adapters.<name>` →
     (2) builtin official adapters (`copilot`, `codex`, `claude`) → (3) raw shell
     command. On startup or step failure, `runner.mjs` emits structured

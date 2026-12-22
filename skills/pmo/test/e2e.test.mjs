@@ -1684,3 +1684,177 @@ test("Backlog & active DAG scheduling: default backlog, activate with dependsOn,
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test("Per-work-item --repo routing in runner.mjs and set-work-item-repo", () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-multirepo-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  const runnerBin = join(rootDir, "bin", "runner.mjs");
+  try {
+    const repoA = join(tempHome, "repo-a");
+    const repoB = join(tempHome, "repo-b");
+    const repoDefault = join(tempHome, "repo-default");
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(repoB, { recursive: true });
+    mkdirSync(repoDefault, { recursive: true });
+
+    const init = runCli(
+      "pmo",
+      ["init-project", "--goal", "Multi-repo runner", "--project", "mrepo"],
+      env,
+    );
+    const ledger = init.ledgerDir;
+
+    // WI#1 specifies --repo at creation time
+    const wi1 = runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI1-RepoA",
+        "--repo",
+        repoA,
+        "--skip",
+        "tech-design,test-plan,implementation,deployment,acceptance",
+        "--activate",
+      ],
+      env,
+    );
+    assert.equal(wi1.workItem.repo, repoA);
+
+    // WI#2 sets repo afterwards via set-work-item-repo
+    const wi2 = runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI2-RepoB",
+        "--skip",
+        "tech-design,test-plan,implementation,deployment,acceptance",
+        "--activate",
+      ],
+      env,
+    );
+    assert.equal(wi2.workItem.repo, null);
+    const wi2Set = runCli(
+      "pmo",
+      [
+        "set-work-item-repo",
+        "--ledger",
+        ledger,
+        "--work-item",
+        "2",
+        "--repo",
+        repoB,
+      ],
+      env,
+    );
+    assert.equal(wi2Set.repo, repoB);
+    assert.equal(wi2Set.workItem.repo, repoB);
+
+    // WI#3 has no repo -> falls back to runner's --repo
+    runCli(
+      "pmo",
+      [
+        "create-work-item",
+        "--ledger",
+        ledger,
+        "--title",
+        "WI3-Default",
+        "--skip",
+        "tech-design,test-plan,implementation,deployment,acceptance",
+        "--activate",
+      ],
+      env,
+    );
+
+    // Auto-approve requirements for all 3 so runner completes them in one pass
+    for (const id of ["1", "2", "3"]) {
+      runCli(
+        "pmo",
+        [
+          "set-stage-approvers",
+          "--ledger",
+          ledger,
+          "--work-item",
+          id,
+          "--stage",
+          "requirements",
+          "--none",
+        ],
+        env,
+      );
+    }
+
+    const observedLog = join(tempHome, "observed-repos.jsonl");
+    const adapterPath = join(tempHome, "repo-adapter.mjs");
+    writeFileSync(
+      adapterPath,
+      `import { execFileSync } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+let raw = "";
+for await (const c of process.stdin) raw += c;
+const pkt = JSON.parse(raw);
+appendFileSync(${JSON.stringify(observedLog)}, JSON.stringify({
+  workItemId: pkt.workItemId,
+  packetRepoDir: pkt.repoDir,
+  envRepo: process.env.PMO_REPO,
+}) + "\\n", "utf8");
+const run = (args) => JSON.parse(execFileSync(process.execPath, [pkt.cliPath, ...args, "--ledger", pkt.ledgerDir, "--json"], { encoding: "utf8" }));
+const d = run(["prepare-draft", "--work-item", pkt.workItemId, "--stage", pkt.stage]);
+writeFileSync(join(d.stageDir, "index.md"), "# Auto " + pkt.workItemId, "utf8");
+run(["propose-" + pkt.stage, "--work-item", pkt.workItemId, "--from", d.draftDir]);
+run(["cleanup-draft", "--from", d.draftDir]);
+`,
+      "utf8",
+    );
+
+    const runnerRes = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          runnerBin,
+          "--ledger",
+          ledger,
+          "--repo",
+          repoDefault,
+          "--concurrency",
+          "3",
+          "--adapter",
+          `"${process.execPath}" "${adapterPath}"`,
+          "--json",
+        ],
+        { env: { ...process.env, ...env }, encoding: "utf8" },
+      ),
+    );
+    assert.equal(runnerRes.status, "done");
+    assert.equal(runnerRes.stepsExecuted, 3);
+
+    const records = readFileSync(observedLog, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    const byId = Object.fromEntries(records.map((r) => [r.workItemId, r]));
+    assert.equal(byId["1"].packetRepoDir, repoA);
+    assert.equal(byId["1"].envRepo, repoA);
+    assert.equal(byId["2"].packetRepoDir, repoB);
+    assert.equal(byId["2"].envRepo, repoB);
+    assert.equal(byId["3"].packetRepoDir, repoDefault);
+    assert.equal(byId["3"].envRepo, repoDefault);
+
+    // Clearing repo resets wi.repo back to null
+    const cleared = runCli(
+      "pmo",
+      ["set-work-item-repo", "--ledger", ledger, "--work-item", "2", "--clear"],
+      env,
+    );
+    assert.equal(cleared.repo, null);
+    assert.equal(cleared.workItem.repo, null);
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});

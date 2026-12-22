@@ -14,6 +14,7 @@ import {
   actionReviewStage,
   actionSetRoleModel,
   actionSetStageApprovers,
+  actionSetWorkItemRepo,
   actionShowStatus,
   actionShowWorkItem,
   actionUpdateWiki,
@@ -38,8 +39,13 @@ const commands = {
   },
   "create-work-item": {
     summary:
-      "Create a work item in backlog by default (--title <text> [--kind feature|task|bug] [--parent <id>] [--skip <stages>] [--activate] [--depends-on <ids>])",
+      "Create a work item in backlog by default (--title <text> [--kind feature|task|bug] [--parent <id>] [--repo <path>] [--skip <stages>] [--activate] [--depends-on <ids>])",
     run: ({ flags }) => actionCreateWorkItem({ flags, actor: "pmo" }),
+  },
+  "set-work-item-repo": {
+    summary:
+      "Set or clear a work item's target repository path (--work-item <id> (--repo <path> | --clear))",
+    run: ({ flags }) => actionSetWorkItemRepo({ flags, actor: "pmo" }),
   },
   "activate-work-item": {
     summary:
@@ -53,7 +59,7 @@ const commands = {
   },
   "file-bug": {
     summary:
-      "File a bug work item (--title <text> [--parent <id>] [--related <id>] [--description <text>])",
+      "File a bug work item (--title <text> [--parent <id>] [--related <id>] [--repo <path>] [--description <text>])",
     run: ({ flags }) =>
       actionCreateWorkItem({ flags, actor: "pmo", forcedKind: "bug" }),
   },
