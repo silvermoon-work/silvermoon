@@ -198,8 +198,14 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
 4. **Confirm iteration workflow after `requirements` is approved** (before
    dispatching downstream `tech-design` / `test-plan` / `implementation`
    Workers):
-   - Evaluate the necessity of each remaining stage and present a concise
-     tailoring proposal to the user for confirmation:
+   - **Fast-path exception (delegated or straightforward tasks)**: If the user
+     has already delegated `requirements` / execution (e.g. a clear one-sentence
+     task or explicit instruction to run autonomously), do NOT block for an
+     extra workflow-confirmation round — tailor the leanest appropriate tower
+     yourself, briefly report the chosen stages in your status update, and
+     proceed directly.
+   - Otherwise, evaluate the necessity of each remaining stage and present a
+     concise tailoring proposal to the user for confirmation:
      - `tech-design`: skip for straightforward tasks or routine bugs with no
        architectural trade-offs.
      - `test-plan`: skip when automated unit tests suffice; keep when manual,
