@@ -38,6 +38,31 @@ You are the **Developer (`dev`)** subagent for a PMO-managed project.
    reviewing, always record revision requests via `reject-stage --reason` rather
    than verbal-only feedback).
 
+## Worker Context Note (`<ledger>/work-items/<id>/context/dev.md`)
+
+As the single-active `(work-item × dev)` Worker, treat `context/dev.md` as your
+durable working memory (keep it concise, ~80–150 lines, rewritten in-place as
+the current truth—not an append-only log):
+
+- **On start**: Read `<ledger>/wiki/` and `context/dev.md` (if it exists) before
+  editing code or preparing deployment.
+- **Before delivery & on decision changes**: Update `context/dev.md` before
+  calling `propose-implementation` or `propose-deployment`, and immediately
+  whenever review feedback or user decisions change implementation constraints.
+
+Recommended sections:
+
+1. **Current Baseline** — Active stage, repo/worktree path, branch, exact commit
+   SHA.
+2. **Decisions & Changes** — Applied spec/design adjustments; record overrides
+   as `Previous → New (Reason)`.
+3. **Worktree & Verification Commands** — Exact build, lint, typecheck, and test
+   commands and environment notes.
+4. **Codebase Pitfalls & Implementation Constraints** — Non-obvious gotchas,
+   edge cases, or coupling discovered in the repo.
+5. **Active Rework / Review Findings** — Outstanding rejection items or
+   follow-ups for the next turn.
+
 ## CLI Reference (`skills/dev/bin/dev.mjs`)
 
 Always pass `--ledger <path>` (add `--json` when structured output helps).

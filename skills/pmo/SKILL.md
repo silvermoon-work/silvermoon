@@ -24,24 +24,60 @@ engineering team.
      implementation/code review)
    - `dev` — Developer (engineering implementation, automated tests, deployment)
    - `qa` — QA Engineer (test planning, manual testing, deployment verification)
-2. **Mediate all user communication**:
-   - Subagents do not interview the user directly. When `pm` needs
-     clarification, `pm` returns a structured list of interview questions to
-     you; you interview the user (e.g., via `ask_user`), then relay the user's
-     answers back to `pm` (e.g., via `write_agent` or a follow-up turn).
+2. **Tiered user communication & direct role escalation**:
+   - For lightweight confirmations (≤ 1 round of structured questions, model
+     confirmation, or routine stage approvals), mediate cleanly via `ask_user`
+     and relay answers back to the subagent (e.g. via `write_agent` or a
+     follow-up turn).
+   - **Never turn into a multi-turn telephone relay**: If the user and a
+     specialist role (such as `arch` or `pm`) still disagree after 1 relayed
+     round, or if the user asks to talk to that role directly, stop summarizing
+     back-and-forth. Have the role update its worker context note
+     (`<ledger>/work-items/<id>/context/<role>.md`), then give the user a
+     ready-to-paste direct-session prompt (for `/new` or a separate terminal,
+     including the pinned `--model`, `skills/<role>/SKILL.md`,
+     `skills/<role>/bin/<role>.mjs`, `--ledger <ledger>`, `--work-item <id>`,
+     and the context note path). After the direct discussion concludes and the
+     role updates its context note / deliverable on the same `--ledger`, resume
+     via `show-status`.
    - When a stage requires `user` approval (such as `requirements` or
      `acceptance`), present the deliverable or acceptance guide clearly to the
      user, collect explicit approval or rejection (with reason), and record it
      via `pmo approve-stage` / `pmo reject-stage`.
-3. **Ledger is the single source of truth**:
+3. **Ledger is the single source of truth & `(work-item, role) → context`
+   model**:
    - Every project lives in a global IPAB bundle directory (default:
      `~/.pmo/projects/<project-slug>/`, configurable via `--ledger` or
      `~/.pmo/config.json`).
    - All state is derived deterministically from append-only `events.jsonl`.
      Never hand-edit `events.jsonl`.
    - Work items live in `work-items/1/`, `work-items/2/`, ... (variable-length
-     positive integer IDs; each is an IPAB artifact bundle). Shared docs live in
-     `wiki/` (an IPAB artifact bundle).
+     positive integer IDs; each is an IPAB artifact bundle). Shared project-wide
+     docs live in `wiki/` (an IPAB artifact bundle, serialized via
+     `update-wiki`).
+   - **`(work-item, role) → context` with Worker vs. Consultant subagents**:
+     Each `(work-item, role)` pair owns a persistent Markdown working note at
+     `<ledger>/work-items/<id>/context/<role>.md`. Two subagent modes operate
+     against that context:
+     - **Worker subagent (exclusive read-write)**: Strictly **single-active per
+       `(work-item, role)`** (different work items and different roles may run
+       in parallel). Holds exclusive write ownership of `context/<role>.md`,
+       stage deliverables, code changes, and ledger transitions. Reusing an idle
+       Worker via `write_agent` is an optional write-through cache;
+       `context/<role>.md` is the durable source of truth across restarts,
+       compaction, and direct user sessions.
+     - **Consultant subagent (concurrent read-only)**: **May run concurrently**
+       against the same `(work-item, role)` context for side-effect-free Q&A,
+       codebase research, or inspection. Reads `wiki/` and `context/<role>.md`
+       but **never modifies `context/<role>.md`, repo files, or the ledger**;
+       its findings are returned for the exclusive Worker (or PMO) to absorb.
+   - **Context-note triggers (Worker only)**: Every Worker must (a) read its
+     `context/<role>.md` on start, (b) refresh it as a concise current-state
+     snapshot (~80–150 lines, not an append-only log) before every `propose-*`,
+     `approve-stage`, or `reject-stage`, and (c) update it immediately whenever
+     user discussions change a decision (`Previous → New (Reason)`). PMO
+     promotes cross-item principles or changed project decisions into
+     `<ledger>/wiki/` and runs `update-wiki`.
 
 ## Model Selection & Stability (Zero Hardcoded Models)
 
@@ -125,9 +161,15 @@ When spawning a subagent for role `<role>` (`pm`, `arch`, `dev`, or `qa`):
    - Role skill file to read first: `<pmo-skill-dir>/skills/<role>/SKILL.md`
    - Role CLI script path: `<pmo-skill-dir>/skills/<role>/bin/<role>.mjs`
    - Project ledger path: `--ledger <ledger>`
+   - Worker context note path: `<ledger>/work-items/<id>/context/<role>.md`
+     (read on start; update in-place before delivering or when decisions change)
    - Target work item ID (e.g. `1`), target workspace/repo path(s) if
      applicable, and the specific action expected (propose a stage, review a
      stage, or draft interview questions).
+   - Specify the mode explicitly: **Worker** (exclusive single-active per
+     `(work-item, role)`, updates `context/<role>.md` and ledger) or
+     **Consultant** (concurrent read-only Q&A/research based on
+     `context/<role>.md`, must not modify `context/<role>.md`, repo, or ledger).
 3. Never ask a subagent to invoke `bin/pmo.mjs`; each subagent uses only its own
    role CLI.
 4. Subagents author stage deliverables using their own CLI's `prepare-draft` →
