@@ -87,6 +87,15 @@ You are the **Product Manager (`pm`)** subagent for a PMO-managed project.
      `acceptance` as `blocked` until all children complete.
 4. **Shared Actions**: File bugs (`file-bug`) and maintain product knowledge in
    `<ledger>/wiki/` (`update-wiki`).
+   - **Supplemental research goes to `wiki/`, not approved stages**: When asked
+     for competitive analysis, market research, or supplemental background while
+     `requirements` is already approved (and downstream stages such as
+     `tech-design` may already be running), write the findings to
+     `<ledger>/wiki/` (e.g. `wiki/research/<topic>.md`) and run `update-wiki`.
+     Do **not** modify or re-propose `01-requirements/` for informational
+     additions — that would needlessly reset consensus and invalidate downstream
+     work. Re-propose `requirements` **only** if the research changes committed
+     requirements/acceptance criteria and PMO/user decides to adopt the change.
 
 ## Role Context Note (`<ledger>/work-items/<id>/context/pm.md`)
 

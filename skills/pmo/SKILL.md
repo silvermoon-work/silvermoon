@@ -189,6 +189,16 @@ automatically achieves consensus):
   directory CID of its deliverable bundle and the `baseCid` of the nearest
   preceding active stage. Prior consensus stays intact during drafting and
   invalidates only when a new proposal is atomically published.
+- **Supplemental research & reference docs belong in `wiki/` (do not reset
+  approved stages)**: Ad-hoc or parallel supplemental research (such as
+  competitive analysis, user background notes, benchmark reports, or ADRs) MUST
+  be written to `<ledger>/wiki/` via `update-wiki` rather than modifying or
+  re-proposing an already-approved stage bundle. Updating `wiki/` never resets
+  or invalidates Consensus Tower stages; if an active downstream role (e.g.
+  `arch` working on `tech-design`) should consult it, send a `post-directive`
+  pointing to the wiki file. Re-propose an approved stage **only** when the
+  findings genuinely change its committed scope, requirements, or acceptance
+  criteria and the user approves adopting that change.
 - **On-demand tower sizing & delegated `acceptance`**: Use
   `configure-tower --skip <stages> --enable <stages>` and
   `set-stage-approvers --stage <stage> (--approvers <r1,r2> | --none)` to tailor
