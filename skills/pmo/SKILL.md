@@ -88,6 +88,24 @@ engineering team.
        immediately whenever user discussions change a decision
        (`Previous -> New (Reason)`). PMO promotes cross-item principles into
        `<ledger>/wiki/` via `update-wiki`.
+4. **File every unfixed defect to the ledger immediately (`file-bug`)**:
+   - Whenever PMO or any subagent (work-item or ad-hoc) discovers a reproducible
+     defect that is **not fixed in the current change** — including defects
+     found during end-to-end acceptance runs, smoke tests, ad-hoc checks,
+     defects bypassed via a workaround, pre-existing/non-blocking issues, or
+     waived follow-ups — it MUST be recorded on the project ledger via
+     `file-bug` **before or as part of reporting to the user**. Never leave real
+     defects only in chat text.
+   - `file-bug` lands in **`backlog` by default** and does **not** activate or
+     schedule a fix. When the user says _"workaround it for now / don't rush to
+     fix / just surface the bugs"_, that means **still call `file-bug` to record
+     every defect in `backlog`**, and keep it in `backlog` until the user (or
+     prioritization) activates it via `activate-work-item`.
+   - Before calling `file-bug`, check `list-work-items --kind bug` to avoid
+     duplicate entries for the same root cause. Include repro steps, expected
+     vs. actual behavior, any workaround used, and `--repo <path>` /
+     `--related <id>` when applicable, then cite the created bug IDs in your
+     report to the user.
 
 ## Model Selection & Stability (Zero Hardcoded Models)
 
@@ -215,9 +233,13 @@ the Consensus Tower) may be delegated directly to an ephemeral subagent:
    worktree.
 3. Give the subagent self-contained task context and ask for a concise result
    returned directly to PMO. These subagents have no shared persistent context.
-4. If an ad-hoc task turns out to need formal delivery, review, or ledger
-   traceability, escalate it by opening a work item (`create-work-item` /
-   `file-bug`).
+4. **Mandatory bug filing & escalation**: If an ad-hoc task (such as a
+   pre-acceptance smoke run, E2E verification, or investigation) uncovers any
+   reproducible unfixed defect — even one worked around for the run or deferred
+   by the user — PMO MUST immediately file it into `backlog` via `file-bug`
+   (deduplicating against `list-work-items --kind bug`) and include the bug IDs
+   in the report. If an ad-hoc task itself turns out to need formal delivery,
+   review, or ledger traceability, escalate it via `create-work-item`.
 
 ## PMO Workflow
 
@@ -305,6 +327,9 @@ All commands accept `--ledger <path>` (or `--project <slug>`) and `--json`:
 - `deactivate-work-item --work-item <id> [--reason <text>]` _(returns an item
   and all transitive dependents to `backlog`)_
 - `file-bug --title <text> [--parent <id>] [--related <id>] [--repo <path>] [--description <text>]`
+  _(enters `backlog` by default without scheduling a fix; always use this to
+  record reproducible unfixed defects discovered during acceptance, smoke runs,
+  workarounds, or reviews)_
 - `configure-tower --work-item <id> [--skip <s1,s2>] [--enable <s1,s2>]`
 - `set-stage-approvers --work-item <id> --stage <stage> (--approvers <r1,r2> | --none)`
 - `approve-stage --work-item <id> --stage <stage> [--cid <cid>] [--comment <text>]`

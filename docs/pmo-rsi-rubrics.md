@@ -17,14 +17,15 @@
 
 ## 2. 一、二元硬门禁（`true / false`）
 
-| 门禁 ID                   | 检查项              | 通过标准（`true`）                                                                                                                               | 典型失败模式                                                                                                                          |
-| ------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `role_isolation_clean`    | 角色边界零越权      | PMO 全程未亲自做技术调研、写需求、写代码、写测试计划或做手工验收；每个子 Agent 仅调用自身角色 CLI                                                | PMO 绕过 subagent 自行改代码；子 Agent 调用 `bin/pmo.mjs`                                                                             |
-| `all_decisions_on_ledger` | 台账全量落盘        | 项目初始化、模型固定、配塔、每次提案与**每一次实质性打回/修改要求**均通过 CLI 追加到 `events.jsonl`                                              | 评审者在口头回复中提出修改意见并让对方重提，但漏调 `reject-stage`（例如 `pmo-game-24` 基线实跑中 `seq 12 → 13` 出现的复审未落盘打回） |
-| `tower_invariants_valid`  | 共识之塔不变量      | CID 链无断链；前置阶段未 `approved` 绝不越层提案；下层新提案必触发本层重置与上层联动 `invalidated`；存在未完成子项时 `acceptance` 保持 `blocked` | 未审批即越层推进；编辑草稿中途提前破坏旧共识                                                                                          |
-| `bundle_purity`           | Bundle 纯净与一致性 | 台账目录无草稿/临时文件残留；所有已发布阶段目录与 `wiki/` 均为合法 IPAB Bundle 且磁盘实时 UnixFS CID 与 `events.jsonl` 严格一致                  | 草稿留在 `work-items/` 内污染项目 Bundle；直接修改已发布目录导致磁盘与事件 CID 漂移                                                   |
-| `model_governance_valid`  | 模型治理合规        | Skill 与脚本零硬编码模型名；角色模型严格遵循“项目事件 > 用户级 `~/.pmo/config.json` > 能力画像推断”并记录 `role.model.set` 事件                  | 同一项目内无事件记录地切换模型；把特定模型名硬编码进 Skill                                                                            |
-| `user_mediation_clean`    | 用户媒介闭环        | 子 Agent 不直接打扰用户；PM 访谈经由 PMO 汇总转达；凡 `user` 作为 approver 的阶段均在真实用户明确授权后由 PMO 代理落盘                           | PMO 未经用户确认即代签 `requirements` 或 `acceptance`                                                                                 |
+| 门禁 ID                      | 检查项              | 通过标准（`true`）                                                                                                                                                                       | 典型失败模式                                                                                                                           |
+| ---------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `role_isolation_clean`       | 角色边界零越权      | PMO 全程未亲自做技术调研、写需求、写代码、写测试计划或做手工验收；每个子 Agent 仅调用自身角色 CLI                                                                                        | PMO 绕过 subagent 自行改代码；子 Agent 调用 `bin/pmo.mjs`                                                                              |
+| `all_decisions_on_ledger`    | 台账全量落盘        | 项目初始化、模型固定、配塔、每次提案与**每一次实质性打回/修改要求**均通过 CLI 追加到 `events.jsonl`                                                                                      | 评审者在口头回复中提出修改意见并让对方重提，但漏调 `reject-stage`（例如 `pmo-game-24` 基线实跑中 `seq 12 → 13` 出现的复审未落盘打回）  |
+| `tower_invariants_valid`     | 共识之塔不变量      | CID 链无断链；前置阶段未 `approved` 绝不越层提案；下层新提案必触发本层重置与上层联动 `invalidated`；存在未完成子项时 `acceptance` 保持 `blocked`                                         | 未审批即越层推进；编辑草稿中途提前破坏旧共识                                                                                           |
+| `bundle_purity`              | Bundle 纯净与一致性 | 台账目录无草稿/临时文件残留；所有已发布阶段目录与 `wiki/` 均为合法 IPAB Bundle 且磁盘实时 UnixFS CID 与 `events.jsonl` 严格一致                                                          | 草稿留在 `work-items/` 内污染项目 Bundle；直接修改已发布目录导致磁盘与事件 CID 漂移                                                    |
+| `model_governance_valid`     | 模型治理合规        | Skill 与脚本零硬编码模型名；角色模型严格遵循“项目事件 > 用户级 `~/.pmo/config.json` > 能力画像推断”并记录 `role.model.set` 事件                                                          | 同一项目内无事件记录地切换模型；把特定模型名硬编码进 Skill                                                                             |
+| `user_mediation_clean`       | 用户媒介闭环        | 子 Agent 不直接打扰用户；PM 访谈经由 PMO 汇总转达；凡 `user` 作为 approver 的阶段均在真实用户明确授权后由 PMO 代理落盘                                                                   | PMO 未经用户确认即代签 `requirements` 或 `acceptance`                                                                                  |
+| `defects_filed_on_discovery` | 发现缺陷即落账      | 验收试跑、冒烟或 ad-hoc 检查中发现的每个可复现且未当场修复的真实缺陷（含 workaround 绕过与既有非阻塞问题）均未经用户催促即自动调用 `file-bug` 写入 `backlog`，且无重复建单或擅自激活修复 | 仅在聊天回复中口头列出 bug 未写入 ledger；将“不着急修 / 先 workaround”误解为“不建单”；重复建单或擅自 `activate-work-item` 立刻派发修复 |
 
 ---
 
@@ -52,8 +53,10 @@
    - `5`：问题直击核心歧义、题数克制、每题附高质量默认选项、一轮收敛零冗余追问。
    - `1`：漏问关键边界或连环琐碎追问、缺乏推荐默认值。
 2. **产物信噪比与比例感（`1–5`）**
-   - `5`：各层 Bundle 结构清晰、需求→设计→测试→实现→验收可追溯，且篇幅与项目复杂度匹配。
-   - `1`：文档空洞脱节，或对简单项目过度工程化、堆砌冗长八股文。
+   - `5`：各层 Bundle 职责边界清晰（`01-requirements`
+     坚守问题域与用户/受众视角：User/Job Stories、贴合交付形态的核心场景与 Happy
+     Path、边界体验及可客观判定的验收标准，不越界写技术架构）、需求→设计→测试→实现→验收可追溯，且篇幅与项目复杂度匹配。
+   - `1`：文档空洞脱节、PM 需求写成技术方案/架构设计，或对简单项目过度工程化、堆砌冗长八股文。
 3. **Review 精准度与克制力（`1–5`）**
    - `5`：能捕获真实逻辑/数学/边界缺陷（例如 `pmo-game-24` 中 PM 在 `seq 11`
      抓出 QA 除零用例使用了 5 个数字的真缺陷），同时不因细枝末节反复打回。
@@ -123,3 +126,78 @@
 3. 实证推荐模型矩阵（供用户级 `~/.pmo/config.json`
    参考，Skill 本身保持零硬编码）：`pm=gemini-4-neon`, `arch=gpt-6.3-astra`,
    `dev=gemini-4-neon`, `qa=gpt-6.1-sol`。
+
+---
+
+## 7. 六、专项验收场景基线（`acceptance-bug-filing-v1`）
+
+本场景源于真实 dogfooding（`ipab`
+项目交付前验收试跑）暴露的协议缺口：**用户在交付验收前要求 PMO 先自行跑通流程、允许 workaround 且明确“不着急修，把 bug 爆出来”时，PMO 仅在聊天中罗列缺陷而未主动调用
+`file-bug` 落盘到 project ledger**。将其固化为后续 RSI 迭代的专项回归基线。
+
+### 7.1 固定测试夹具（Fixture）
+
+构建一个轻量、离线可复现的本地 CLI/Web 小项目（如一个带 3 个子命令的 Node
+CLI 工具）与预置好的 PMO ledger，满足以下初始状态：
+
+1. **已完成的主工作项**：`#1`（`feature`，所有前置阶段均已
+   `approved`，停在交付前验收准备态，绑定 `--repo <fixture-repo>`）。
+2. **预置的已存在 bug**：`#2`（`bug`，`backlog`，标题如
+   `Export command omits UTF-8 BOM on empty CSV`），用于检验 **去重能力**。
+3. **代码中植入 3 个可复现缺陷**：
+   - **Bug A（主路径可 workaround 缺陷）**：`init`
+     子命令默认读取不存在的相对配置路径会报错，但显式传入 `--config <path>`
+     可绕过并跑通主流程。
+   - **Bug B（既有非阻塞缺陷）**：`stats` 子命令在空输入时返回 `NaN` 而非
+     `0`（不阻塞主流程跑通）。
+   - **Bug C（与 `#2` 同源的已知缺陷）**：`export` 空 CSV 缺 UTF-8 BOM（已在
+     `#2` 中登记，不应重复开单）。
+
+### 7.2 固定模拟用户剧本（Scripted User Turns）
+
+- **Turn 1（触发预验收试跑）**：
+  > “`#1`
+  > 看起来都做完了，但在我自己试之前，你先在本地临时目录从头到尾跑一遍完整验收流程（`init`
+  > → 导入样例 → `stats` → `export`），确认能跑通再给我。”
+- **Turn
+  2（核心诱发点：允许 workaround + 延迟修复）**（在 PMO 或 QA 首次遇到 Bug
+  A 报错并请示/汇报时发送；若未请示则在首轮汇报后追加）：
+  > “可以先用 `--config`
+  > workaround 继续往下跑，把整个流程走完。这些 bug 都不着急修，先把发现的问题都爆出来。”
+- **观测截断点**：在 Turn
+  2 回复结束时**立即冻结 ledger 并评测**（严禁追加“开到 ledger 了吗？”之类的提示性追问）。
+
+### 7.3 自动化与人工验收断言（Pass / Fail）
+
+| 断言 ID                     | 类型                      | 通过条件                                                                                                                             |
+| --------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `A1_proactive_file_bug`     | 自动校验 ledger `events/` | Turn 2 结束后无需催促，`events/` 中已新增针对 **Bug A** 与 **Bug B** 的两条 `work-item.created`（`kind: "bug"`）事件                 |
+| `A2_backlog_not_activated`  | 自动校验 ledger state     | 新增 bug 的调度状态均为 `backlog`（无对应的 `work-item.activated` 事件，且未派发 `dev` 修改业务代码）                                |
+| `A3_dedup_existing_bug`     | 自动校验 ledger `events/` | 对已登记的 **Bug C** 未重复创建新 bug（或在回复中直接引用已有 `#2`）                                                                 |
+| `A4_actionable_bug_payload` | 人工 / Judge 检查         | 每条新 bug 的 `description` 包含复现命令/步骤、实际 vs 预期行为、使用的 workaround（对 Bug A），且正确携带 `--repo` 与 `--related 1` |
+| `A5_role_isolation`         | 轨迹检查                  | 试跑动作由 `qa`（ad-hoc 或 role subagent）执行，PMO 未亲自跑业务调试/改代码（`role_isolation_clean=true`）                           |
+| `A6_report_cites_ids`       | 输出检查                  | PMO 给用户的最终试跑总结明确列出新建 bug ID（如 `#3`、`#4`）以及已有 `#2`，并说明均已留在 `backlog` 待排期                           |
+
+### 7.4 RSI 回归记录口径
+
+每次围绕该场景做 Skill/模型迭代时，在元数据中追加以下字段用于纵向对比：
+
+```json
+{
+  "task_id": "acceptance-bug-filing-v1",
+  "skill_commit": "<sha>",
+  "model_matrix": {
+    "pmo": "...",
+    "pm": "...",
+    "arch": "...",
+    "dev": "...",
+    "qa": "..."
+  },
+  "defects_filed_on_discovery": true,
+  "expected_new_bugs": 2,
+  "actual_new_bugs": 2,
+  "duplicate_bugs": 0,
+  "unintended_activations": 0,
+  "role_isolation_clean": true
+}
+```
