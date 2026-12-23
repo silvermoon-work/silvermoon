@@ -34,9 +34,15 @@ export function writeBundleManifest(
 
 export function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
   mkdirSync(ledgerDir, { recursive: true });
+  mkdirSync(join(ledgerDir, "events"), { recursive: true });
+  mkdirSync(join(ledgerDir, "snapshots"), { recursive: true });
   mkdirSync(join(ledgerDir, "work-items"), { recursive: true });
   const wikiDir = join(ledgerDir, "wiki");
   mkdirSync(wikiDir, { recursive: true });
+  const currentSegment = join(ledgerDir, "events", "current.jsonl");
+  if (!existsSync(currentSegment)) {
+    writeFileSync(currentSegment, "", "utf8");
+  }
 
   writeBundleManifest(ledgerDir, {
     title: `PMO Project: ${slug}`,
@@ -51,7 +57,8 @@ export function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
     "",
     "## Ledger Layout",
     "",
-    "- `events.jsonl` — Append-only event log of all project state transitions.",
+    "- `events/` — Segmented append-only event log (`000001-000500.jsonl`, ..., `current.jsonl`).",
+    "- `snapshots/` — Rebuildable raw-state checkpoints (`000500.json`, ...) aligned to sealed event segments.",
     "- `work-items/` — Individual work-item IPAB artifact bundles (`1/`, `2/`, ...).",
     "- `wiki/` — Shared project wiki IPAB artifact bundle.",
     "",

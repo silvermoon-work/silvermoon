@@ -144,7 +144,8 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
     assert.equal(ledger, join(tempHome, "projects", "demo-app"));
     assert.equal(existsSync(join(ledger, ".bundle.yaml")), true);
     assert.equal(existsSync(join(ledger, ".bundle-type.yaml")), true);
-    assert.equal(existsSync(join(ledger, "events.jsonl")), true);
+    assert.equal(existsSync(join(ledger, "events", "current.jsonl")), true);
+    assert.equal(existsSync(join(ledger, "snapshots")), true);
     assert.equal(existsSync(join(ledger, "wiki", ".bundle.yaml")), true);
     assert.equal(init.roleModels.arch.model, "flagship-reasoning-v1");
     assert.equal(init.roleModels.arch.source, "user-config");
@@ -729,8 +730,8 @@ test("PMO full lifecycle: bundle deliverables, isolated drafts, models, Consensu
     );
     assert.match(wikiRes.cid, /^bafy/);
 
-    // 12. Verify events.jsonl is append-only with monotonic seq
-    const lines = readFileSync(join(ledger, "events.jsonl"), "utf8")
+    // 12. Verify events/current.jsonl is append-only with monotonic seq
+    const lines = readFileSync(join(ledger, "events", "current.jsonl"), "utf8")
       .trim()
       .split(/\r?\n/);
     assert.ok(lines.length >= 20);
@@ -1854,6 +1855,216 @@ run(["cleanup-draft", "--from", d.draftDir]);
     );
     assert.equal(cleared.repo, null);
     assert.equal(cleared.workItem.repo, null);
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("Segmented event log rollover, snapshot loading, and schemaVersion mismatch fallback", () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-seg-e2e-"));
+  const env = { PMO_HOME: tempHome, PMO_EVENT_SEGMENT_SIZE: "5" };
+  try {
+    const init = runCli(
+      "pmo",
+      ["init-project", "--goal", "Test segmented events", "--project", "seg"],
+      env,
+    );
+    const ledger = init.ledgerDir;
+
+    // Generate 11 more events (total 12: seq 1..12 -> 2 sealed segments of 5 + 2 in current.jsonl)
+    for (let i = 1; i <= 11; i++) {
+      runCli(
+        "pmo",
+        ["create-work-item", "--ledger", ledger, "--title", `Item ${i}`],
+        env,
+      );
+    }
+
+    assert.equal(
+      existsSync(join(ledger, "events", "000001-000005.jsonl")),
+      true,
+    );
+    assert.equal(
+      existsSync(join(ledger, "events", "000006-000010.jsonl")),
+      true,
+    );
+    assert.equal(existsSync(join(ledger, "snapshots", "000005.json")), true);
+    assert.equal(existsSync(join(ledger, "snapshots", "000010.json")), true);
+
+    const currentLines = readFileSync(
+      join(ledger, "events", "current.jsonl"),
+      "utf8",
+    )
+      .trim()
+      .split(/\r?\n/);
+    assert.equal(currentLines.length, 2);
+    assert.equal(JSON.parse(currentLines[0]).seq, 11);
+    assert.equal(JSON.parse(currentLines[1]).seq, 12);
+
+    const statusBefore = runCli(
+      "pmo",
+      ["show-status", "--ledger", ledger],
+      env,
+    );
+    assert.equal(statusBefore.eventCount, 12);
+    assert.equal(statusBefore.workItems.length, 11);
+
+    // Corrupt / bump schemaVersion on latest snapshot -> must fall back cleanly to earlier snapshot/full replay
+    const snap10Path = join(ledger, "snapshots", "000010.json");
+    const snap10 = JSON.parse(readFileSync(snap10Path, "utf8"));
+    assert.equal(snap10.schemaVersion, 1);
+    assert.equal(snap10.seq, 10);
+    writeFileSync(
+      snap10Path,
+      JSON.stringify({ ...snap10, schemaVersion: 999 }, null, 2),
+      "utf8",
+    );
+
+    const statusAfterMismatch = runCli(
+      "pmo",
+      ["show-status", "--ledger", ledger],
+      env,
+    );
+    assert.equal(statusAfterMismatch.eventCount, 12);
+    assert.equal(statusAfterMismatch.workItems.length, 11);
+
+    // Remove all snapshots -> full replay from sealed segments + current.jsonl still matches
+    rmSync(join(ledger, "snapshots"), { recursive: true, force: true });
+    const statusFullReplay = runCli(
+      "pmo",
+      ["show-status", "--ledger", ledger],
+      env,
+    );
+    assert.equal(statusFullReplay.eventCount, 12);
+    assert.equal(statusFullReplay.workItems.length, 11);
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("Standalone bin/migrate-ledger.mjs converts legacy events.jsonl into segmented events/ and snapshots/", () => {
+  const tempHome = mkdtempSync(join(tmpdir(), "pmo-migrate-e2e-"));
+  const env = { PMO_HOME: tempHome };
+  const migrateBin = join(rootDir, "bin", "migrate-ledger.mjs");
+  try {
+    const ledger = join(tempHome, "projects", "legacy-demo");
+    mkdirSync(ledger, { recursive: true });
+
+    const legacyEvents = [
+      {
+        seq: 1,
+        ts: "2026-01-01T00:00:00.000Z",
+        type: "project.initialized",
+        actor: "pmo",
+        payload: { slug: "legacy-demo", goal: "Migrate legacy ledger" },
+      },
+      {
+        seq: 2,
+        ts: "2026-01-01T00:00:01.000Z",
+        type: "role.model.set",
+        actor: "pmo",
+        payload: { role: "dev", model: "dev-model-v1", reason: "pin" },
+      },
+    ];
+    for (let i = 1; i <= 10; i++) {
+      legacyEvents.push({
+        seq: i + 2,
+        ts: `2026-01-01T00:00:${String(i + 1).padStart(2, "0")}.000Z`,
+        type: "work_item.created",
+        actor: "pmo",
+        payload: {
+          id: String(i),
+          title: `Legacy WI ${i}`,
+          kind: "feature",
+          repo: i === 1 ? "D:\\repos\\alpha" : null,
+          active: i === 1,
+        },
+      });
+    }
+    writeFileSync(
+      join(ledger, "events.jsonl"),
+      `${legacyEvents.map((e) => JSON.stringify(e)).join("\n")}\n`,
+      "utf8",
+    );
+
+    // Direct CLI access before migration must fail with a migration hint
+    const failErr = runCliExpectFail(
+      "pmo",
+      ["show-status", "--ledger", ledger],
+      env,
+    );
+    assert.match(failErr, /migrate-ledger\.mjs/);
+
+    // Dry run should not create events/ or remove events.jsonl
+    const dryRes = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          migrateBin,
+          "--ledger",
+          ledger,
+          "--segment-size",
+          "5",
+          "--dry-run",
+          "--json",
+        ],
+        { env: { ...process.env, ...env }, encoding: "utf8" },
+      ),
+    );
+    assert.equal(dryRes.dryRun, true);
+    assert.equal(dryRes.totalEvents, 12);
+    assert.equal(dryRes.sealedSegments.length, 2);
+    assert.equal(dryRes.currentSegmentEvents, 2);
+    assert.equal(existsSync(join(ledger, "events")), false);
+
+    // Actual migration with --keep-backup
+    const migRes = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          migrateBin,
+          "--ledger",
+          ledger,
+          "--segment-size",
+          "5",
+          "--keep-backup",
+          "--json",
+        ],
+        { env: { ...process.env, ...env }, encoding: "utf8" },
+      ),
+    );
+    assert.equal(migRes.verified, true);
+    assert.equal(existsSync(join(ledger, "events.jsonl")), false);
+    assert.equal(existsSync(join(ledger, "events.jsonl.bak")), true);
+    assert.equal(
+      existsSync(join(ledger, "events", "000001-000005.jsonl")),
+      true,
+    );
+    assert.equal(
+      existsSync(join(ledger, "events", "000006-000010.jsonl")),
+      true,
+    );
+    assert.equal(existsSync(join(ledger, "events", "current.jsonl")), true);
+    assert.equal(existsSync(join(ledger, "snapshots", "000005.json")), true);
+    assert.equal(existsSync(join(ledger, "snapshots", "000010.json")), true);
+
+    const status = runCli("pmo", ["show-status", "--ledger", ledger], env);
+    assert.equal(status.eventCount, 12);
+    assert.equal(status.workItems.length, 10);
+    const wi1 = status.workItems.find((w) => w.id === "1");
+    assert.equal(wi1.repo, "D:\\repos\\alpha");
+    assert.equal(wi1.scheduleState, "active");
+
+    // Verify new events can be appended seamlessly after migration
+    const wi11 = runCli(
+      "pmo",
+      ["create-work-item", "--ledger", ledger, "--title", "Post-migration WI"],
+      env,
+    );
+    assert.equal(wi11.workItem.id, "11");
+    const statusAfter = runCli("pmo", ["show-status", "--ledger", ledger], env);
+    assert.equal(statusAfter.eventCount, 13);
+    assert.equal(statusAfter.workItems.length, 11);
   } finally {
     rmSync(tempHome, { recursive: true, force: true });
   }

@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, watch } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { watch } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
+  assertLedgerInitialized,
   computeNextAction,
+  getEventsDir,
+  getLatestSeq,
   getUserConfigPath,
+  loadLedgerState,
   parseArgs,
-  readEvents,
-  reduceEvents,
+  readEventsAfter,
   resolveAdapter,
   resolveLedgerDir,
 } from "../lib/core.mjs";
@@ -34,7 +37,7 @@ Options:
   --adapter <val>          Adapter alias (${BUILTIN_ADAPTER_NAMES.join("|")}|custom) or shell command
                            (also falls back to PMO_ADAPTER env var)
   --concurrency <n>        Max concurrent work items running in parallel (default: 3)
-  --watch                  Keep running while waiting on user gates, auto-resuming when events.jsonl changes
+  --watch                  Keep running while waiting on user gates, auto-resuming when events/ changes
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
   --dry-run                Print resolved adapter & next computed action without executing
@@ -133,7 +136,8 @@ function spawnAdapterAsync(adapterCmd, packet, childEnv) {
   });
 }
 
-function waitForLedgerChange(eventsPath, prevEventCount) {
+function waitForLedgerChange(ledgerDir, prevSeq) {
+  const eventsDir = getEventsDir(ledgerDir);
   return new Promise((resolveWait) => {
     let done = false;
     let watcher = null;
@@ -153,14 +157,13 @@ function waitForLedgerChange(eventsPath, prevEventCount) {
     };
     const check = () => {
       try {
-        const len = readEvents(dirname(eventsPath)).length;
-        if (len > prevEventCount) finish();
+        if (getLatestSeq(ledgerDir) > prevSeq) finish();
       } catch {
         // retry on next tick
       }
     };
     try {
-      watcher = watch(eventsPath, () => check());
+      watcher = watch(eventsDir, () => check());
     } catch {
       // rely on poller
     }
@@ -176,10 +179,7 @@ async function main() {
   }
 
   const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
-  const eventsPath = join(ledgerDir, "events.jsonl");
-  if (!existsSync(eventsPath)) {
-    throw new Error(`Project ledger not initialized: ${ledgerDir}`);
-  }
+  assertLedgerInitialized(ledgerDir);
 
   const defaultRepoDir = flags.repo
     ? resolve(String(flags.repo))
@@ -212,7 +212,7 @@ async function main() {
         };
 
   if (dryRun) {
-    const state = reduceEvents(readEvents(ledgerDir));
+    const state = loadLedgerState(ledgerDir);
     const action = computeNextAction(state, { ledgerDir, maxRejections });
     const summary = {
       status: action.kind,
@@ -240,8 +240,7 @@ async function main() {
   let failureReport = null;
 
   while (true) {
-    const eventsNow = readEvents(ledgerDir);
-    const stateNow = reduceEvents(eventsNow);
+    const stateNow = loadLedgerState(ledgerDir);
     const action = computeNextAction(stateNow, { ledgerDir, maxRejections });
 
     // Launch ready work items up to concurrency limit (unless paused/escalated/failed)
@@ -257,8 +256,8 @@ async function main() {
         if (active.size >= concurrency || stepCounter >= maxSteps) break;
         stepCounter += 1;
         const step = stepCounter;
-        const wiEventsBefore = countWorkItemEvents(eventsNow, cand.workItemId);
-        const totalBefore = eventsNow.length;
+        const seqBefore = stateNow.latestSeq;
+        const totalBefore = stateNow.eventCount;
 
         const itemRepoDir = cand.repo
           ? resolve(String(cand.repo))
@@ -281,12 +280,12 @@ async function main() {
         const p = spawnAdapterAsync(adapterInfo.command, packet, childEnv).then(
           (run) => {
             active.delete(cand.workItemId);
-            const eventsAfter = readEvents(ledgerDir);
-            const wiEventsAfter = countWorkItemEvents(
-              eventsAfter,
+            const newEvents = readEventsAfter(ledgerDir, seqBefore);
+            const wiEventsDelta = countWorkItemEvents(
+              newEvents,
               cand.workItemId,
             );
-            const advanced = wiEventsAfter > wiEventsBefore;
+            const advanced = wiEventsDelta > 0;
             const spawnError = run.error ? run.error.message : null;
             const stepRecord = {
               step,
@@ -300,7 +299,7 @@ async function main() {
               signal: run.signal || null,
               spawnError,
               eventsBefore: totalBefore,
-              eventsAfter: eventsAfter.length,
+              eventsAfter: totalBefore + newEvents.length,
               advanced,
             };
             history.push(stepRecord);
@@ -376,8 +375,8 @@ async function main() {
       return;
     }
 
-    const latestEvents = readEvents(ledgerDir);
-    const latestAction = computeNextAction(reduceEvents(latestEvents), {
+    const latestState = loadLedgerState(ledgerDir);
+    const latestAction = computeNextAction(latestState, {
       ledgerDir,
       maxRejections,
     });
@@ -387,7 +386,7 @@ async function main() {
       latestAction.kind === "need-user" &&
       stepCounter < maxSteps
     ) {
-      await waitForLedgerChange(eventsPath, latestEvents.length);
+      await waitForLedgerChange(ledgerDir, latestState.latestSeq);
       continue;
     }
 

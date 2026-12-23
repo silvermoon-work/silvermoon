@@ -54,8 +54,12 @@ engineering team.
    model**:
    - Every project lives in a global IPAB bundle directory (default:
      `~/.pmo/projects/<project-slug>/`, overridable via `--ledger`).
-   - All state is derived deterministically from append-only `events.jsonl`.
-     Never hand-edit `events.jsonl`.
+   - All state is derived deterministically from segmented append-only logs
+     under `events/` (`000001-000500.jsonl`, ..., `current.jsonl`) with
+     rebuildable raw-state checkpoints in `snapshots/` (`000500.json`, ...).
+     Never hand-edit `events/` or `snapshots/`. Legacy single-file
+     `events.jsonl` ledgers can be converted once via
+     `node <pmo-skill-dir>/bin/migrate-ledger.mjs --ledger <path>`.
    - Work items live in `work-items/1/`, `work-items/2/`, ... (variable-length
      positive integer IDs; each is an IPAB artifact bundle). Shared project-wide
      docs live in `wiki/` (an IPAB artifact bundle, serialized via
@@ -93,7 +97,7 @@ or resuming a project:
 1. Run `node <pmo-skill-dir>/bin/pmo.mjs list-role-models --ledger <ledger>` to
    inspect effective models.
 2. Resolution precedence:
-   - **Project ledger event** (`role.model.set` in `events.jsonl`) — highest
+   - **Project ledger event** (`role.model.set` in `events/`) — highest
      priority, preserves stability within the project.
    - **User-level config** (`~/.pmo/config.json`, e.g.
      `{ "models": { "pm": "...", "arch": "...", "dev": "...", "qa": "..." } }`).
@@ -116,7 +120,7 @@ or resuming a project:
      explicit confirmation (or overrides) BEFORE calling `set-role-model` and
      BEFORE dispatching any subagent.
    - **Resuming an existing project** whose models are already pinned in
-     `events.jsonl`: Keep them without re-asking.
+     `events/`: Keep them without re-asking.
 4. After resolving/confirming, record each pinned/updated role via:
    ```sh
    node <pmo-skill-dir>/bin/pmo.mjs set-role-model --ledger <ledger> --role <pm|arch|dev|qa> --model <model-id> --reason "<why>"
@@ -319,7 +323,7 @@ All commands accept `--ledger <path>` (or `--project <slug>`) and `--json`:
   enforce `--ack-directives <seq>`)_
 - `pause-runner [--reason <text>]` / `resume-runner [--reason <text>]`
 - `wait-event [--after-seq <n>] [--filter <csv>] [--timeout <sec>]` _(OS
-  `select()`-style blocker over `events.jsonl` for reactive status updates)_
+  `select()`-style blocker over `events/` for reactive status updates)_
 - Deterministic Runner:
   `node <pmo-skill-dir>/bin/runner.mjs --ledger <path> --adapter <copilot|codex|claude|alias|cmd> [--repo <path>] [--concurrency <n>] [--watch] [--max-steps <n>] [--dry-run]`
   - Runs different work items **concurrently** (up to `--concurrency`, default

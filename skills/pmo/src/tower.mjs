@@ -60,6 +60,7 @@ export const STAGES = [
 export const STAGE_MAP = new Map(STAGES.map((s) => [s.id, s]));
 export const VALID_KINDS = ["feature", "task", "bug"];
 export const APPROVER_ROLES = ["user", "pm", "arch", "dev", "qa"];
+export const SNAPSHOT_SCHEMA_VERSION = 1;
 
 export function formatWorkItemId(num) {
   if (!Number.isInteger(num) || num < 1) {
@@ -127,21 +128,126 @@ export function defaultTowerConfig(kind = "feature") {
   return { skippedStages: [...skipped], stageApprovers: approvers };
 }
 
-export function reduceEvents(events) {
-  const project = {
-    slug: null,
-    goal: null,
-    initializedAt: null,
+export function createEmptyRawState() {
+  return {
+    project: {
+      slug: null,
+      goal: null,
+      initializedAt: null,
+    },
+    roleModels: {},
+    wiki: {},
+    runner: { paused: false, reason: null, updatedAt: null, seq: 0 },
+    directives: [],
+    directiveMap: new Map(),
+    rawItems: new Map(),
+    maxWorkItemNum: 0,
+    latestSeq: 0,
+    eventCount: 0,
   };
-  const roleModels = {};
-  const wiki = {};
-  const runner = { paused: false, reason: null, updatedAt: null, seq: 0 };
-  const directives = [];
-  const directiveMap = new Map();
-  const rawItems = new Map();
-  let maxWorkItemNum = 0;
+}
+
+export function serializeRawState(rawState) {
+  const serializedItems = [];
+  for (const item of rawState.rawItems.values()) {
+    serializedItems.push({
+      id: item.id,
+      title: item.title,
+      kind: item.kind,
+      parentId: item.parentId,
+      relatedTo: item.relatedTo,
+      repo: item.repo,
+      description: item.description,
+      createdAt: item.createdAt,
+      createdBy: item.createdBy,
+      skippedStages: [...item.skippedSet].sort(),
+      stageApprovers: item.stageApprovers,
+      proposals: item.proposals,
+      reviews: item.reviews,
+      rejectionCounts: item.rejectionCounts,
+      scheduleState: item.scheduleState,
+      dependsOn: item.dependsOn,
+    });
+  }
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    seq: rawState.latestSeq,
+    eventCount: rawState.eventCount,
+    project: rawState.project,
+    roleModels: rawState.roleModels,
+    wiki: rawState.wiki,
+    runner: rawState.runner,
+    directives: rawState.directives,
+    maxWorkItemNum: rawState.maxWorkItemNum,
+    rawItems: serializedItems,
+  };
+}
+
+export function deserializeRawState(snapshot) {
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    snapshot.schemaVersion !== SNAPSHOT_SCHEMA_VERSION ||
+    !Number.isInteger(snapshot.seq) ||
+    snapshot.seq < 0
+  ) {
+    return null;
+  }
+  const cloned = structuredClone(snapshot);
+  const rawState = createEmptyRawState();
+  rawState.project = cloned.project || rawState.project;
+  rawState.roleModels = cloned.roleModels || {};
+  rawState.wiki = cloned.wiki || {};
+  rawState.runner = cloned.runner || rawState.runner;
+  rawState.directives = Array.isArray(cloned.directives)
+    ? cloned.directives
+    : [];
+  for (const d of rawState.directives) {
+    rawState.directiveMap.set(d.seq, d);
+  }
+  rawState.maxWorkItemNum = Number.isInteger(cloned.maxWorkItemNum)
+    ? cloned.maxWorkItemNum
+    : 0;
+  rawState.latestSeq = cloned.seq;
+  rawState.eventCount = Number.isInteger(cloned.eventCount)
+    ? cloned.eventCount
+    : cloned.seq;
+  for (const item of Array.isArray(cloned.rawItems) ? cloned.rawItems : []) {
+    rawState.rawItems.set(item.id, {
+      ...item,
+      repo:
+        typeof item.repo === "string" && item.repo.trim()
+          ? item.repo.trim()
+          : null,
+      children: [],
+      skippedSet: new Set(
+        Array.isArray(item.skippedStages) ? item.skippedStages : [],
+      ),
+    });
+  }
+  return rawState;
+}
+
+export function applyEventsToRawState(rawState, events) {
+  const {
+    project,
+    roleModels,
+    wiki,
+    runner,
+    directives,
+    directiveMap,
+    rawItems,
+  } = rawState;
 
   for (const ev of events) {
+    if (Number.isInteger(ev.seq) && ev.seq <= rawState.latestSeq) {
+      continue;
+    }
+    if (Number.isInteger(ev.seq) && ev.seq > rawState.latestSeq) {
+      rawState.latestSeq = ev.seq;
+    }
+    rawState.eventCount += 1;
+
     const p = ev.payload || {};
     switch (ev.type) {
       case "project.initialized": {
@@ -173,7 +279,7 @@ export function reduceEvents(events) {
       case "work_item.created": {
         const id = normalizeWorkItemId(p.id);
         const num = Number.parseInt(id, 10);
-        if (num > maxWorkItemNum) maxWorkItemNum = num;
+        if (num > rawState.maxWorkItemNum) rawState.maxWorkItemNum = num;
         const kind = VALID_KINDS.includes(p.kind) ? p.kind : "feature";
         const defaults = defaultTowerConfig(kind);
         const skippedSet = new Set(
@@ -370,7 +476,16 @@ export function reduceEvents(events) {
     }
   }
 
-  // Link children
+  return rawState;
+}
+
+export function finalizeState(rawState) {
+  const { project, roleModels, wiki, runner, directives, rawItems } = rawState;
+
+  // Link children freshly on every evaluation (never persisted in snapshots)
+  for (const item of rawItems.values()) {
+    item.children = [];
+  }
   for (const item of rawItems.values()) {
     if (item.parentId && rawItems.has(item.parentId)) {
       rawItems.get(item.parentId).children.push(item.id);
@@ -560,10 +675,18 @@ export function reduceEvents(events) {
     runner,
     directives,
     workItems: computed,
-    nextWorkItemId: formatWorkItemId(maxWorkItemNum + 1),
-    eventCount: events.length,
-    latestSeq: events.length > 0 ? events[events.length - 1].seq : 0,
+    nextWorkItemId: formatWorkItemId(rawState.maxWorkItemNum + 1),
+    eventCount: rawState.eventCount,
+    latestSeq: rawState.latestSeq,
   };
+}
+
+export function reduceEvents(events, baseSnapshot = null) {
+  const rawState =
+    (baseSnapshot ? deserializeRawState(baseSnapshot) : null) ||
+    createEmptyRawState();
+  applyEventsToRawState(rawState, events);
+  return finalizeState(rawState);
 }
 
 export function getPendingDirectives(state, workItemId, role) {

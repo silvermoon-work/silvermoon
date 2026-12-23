@@ -26,7 +26,11 @@ import {
   resolveLedgerDir,
   slugifyProjectName,
 } from "./config.mjs";
-import { appendEvent, readEvents } from "./events.mjs";
+import {
+  appendEvent,
+  isLedgerInitialized,
+  loadLedgerState,
+} from "./events.mjs";
 import {
   ensureValidStageBundle,
   scaffoldProjectBundle,
@@ -43,7 +47,6 @@ import {
   getPendingDirectives,
   getPreviousActiveStage,
   normalizeWorkItemId,
-  reduceEvents,
 } from "./tower.mjs";
 import {
   enforceDirectivesPiggyback,
@@ -123,8 +126,7 @@ function getLedger(flags) {
 }
 
 function loadState(ledgerDir) {
-  const events = readEvents(ledgerDir);
-  return reduceEvents(events);
+  return loadLedgerState(ledgerDir);
 }
 
 function formatJson(data) {
@@ -187,7 +189,10 @@ export async function actionInitProject({ flags, actor }) {
     typeof flags.ledger === "string" ? flags.ledger : undefined,
     slug,
   );
-  if (existsSync(join(ledgerDir, "events.jsonl"))) {
+  if (
+    isLedgerInitialized(ledgerDir) ||
+    existsSync(join(ledgerDir, "events.jsonl"))
+  ) {
     throw new Error(`Project ledger already initialized at ${ledgerDir}`);
   }
   scaffoldProjectBundle(ledgerDir, { slug, goal });

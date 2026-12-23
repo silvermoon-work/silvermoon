@@ -1,4 +1,4 @@
-import { existsSync, watch } from "node:fs";
+import { watch } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -7,12 +7,17 @@ import {
   resolveLedgerDir,
 } from "./config.mjs";
 import { getContextFilePath } from "./context.mjs";
-import { appendEvent, readEvents } from "./events.mjs";
+import {
+  appendEvent,
+  getEventsDir,
+  getLatestSeq,
+  loadLedgerState,
+  readEventsAfter,
+} from "./events.mjs";
 import {
   compareWorkItemIds,
   getPendingDirectives,
   normalizeWorkItemId,
-  reduceEvents,
 } from "./tower.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,12 +32,7 @@ function getLedger(flags) {
 }
 
 function loadState(ledgerDir) {
-  const eventsPath = join(ledgerDir, "events.jsonl");
-  if (!existsSync(eventsPath)) {
-    throw new Error(`Project ledger not initialized (missing ${eventsPath}).`);
-  }
-  const events = readEvents(ledgerDir);
-  return { events, state: reduceEvents(events) };
+  return { state: loadLedgerState(ledgerDir) };
 }
 
 function printOut(flags, jsonValue, humanFormatter) {
@@ -601,11 +601,13 @@ function parseFilterSet(raw) {
 }
 
 function evaluateWaitMatch(ledgerDir, afterSeq, filters, maxRejections) {
-  const events = readEvents(ledgerDir);
-  const newEvents = events.filter((e) => e.seq > afterSeq);
+  const latestSeq = getLatestSeq(ledgerDir);
+  if (latestSeq <= afterSeq) return null;
+
+  const newEvents = readEventsAfter(ledgerDir, afterSeq);
   if (newEvents.length === 0) return null;
 
-  const state = reduceEvents(events);
+  const state = loadLedgerState(ledgerDir);
   const next = computeNextAction(state, { ledgerDir, maxRejections });
   const reasons = [];
 
@@ -617,7 +619,7 @@ function evaluateWaitMatch(ledgerDir, afterSeq, filters, maxRejections) {
       reasons.push(`event:${ev.type}@${ev.seq}`);
     }
   }
-  const prevState = reduceEvents(events.filter((e) => e.seq <= afterSeq));
+  const prevState = loadLedgerState(ledgerDir, { upToSeq: afterSeq });
   const prevNext = computeNextAction(prevState, { ledgerDir, maxRejections });
 
   if (filters.has("need-user")) {
@@ -685,7 +687,7 @@ export async function actionWaitEvent({ flags }) {
     ? Number.parseInt(String(flags["max-rejections"]), 10)
     : 3;
   const filters = parseFilterSet(flags.filter);
-  const eventsPath = join(ledgerDir, "events.jsonl");
+  const eventsDir = getEventsDir(ledgerDir);
 
   // Immediate check before blocking (avoid race)
   const immediate = evaluateWaitMatch(
@@ -740,7 +742,7 @@ export async function actionWaitEvent({ flags }) {
     }
 
     try {
-      watcher = watch(eventsPath, () => probe());
+      watcher = watch(eventsDir, () => probe());
     } catch {
       // Fallback to poller only if fs.watch fails
     }

@@ -33,6 +33,10 @@ const roleTargets = [
     dest: join(rootDir, "bin", "runner.mjs"),
   },
   {
+    src: join(rootDir, "src", "roles", "migrate-ledger.mjs"),
+    dest: join(rootDir, "bin", "migrate-ledger.mjs"),
+  },
+  {
     src: join(rootDir, "src", "roles", "adapter-exec.mjs"),
     dest: join(rootDir, "bin", "adapter-exec.mjs"),
   },
