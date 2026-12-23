@@ -24,7 +24,7 @@
 | `tower_invariants_valid`     | 共识之塔不变量      | CID 链无断链；前置阶段未 `approved` 绝不越层提案；下层新提案必触发本层重置与上层联动 `invalidated`；存在未完成子项时 `acceptance` 保持 `blocked`                                         | 未审批即越层推进；编辑草稿中途提前破坏旧共识                                                                                           |
 | `bundle_purity`              | Bundle 纯净与一致性 | 台账目录无草稿/临时文件残留；所有已发布阶段目录与 `wiki/` 均为合法 IPAB Bundle 且磁盘实时 UnixFS CID 与 `events.jsonl` 严格一致                                                          | 草稿留在 `work-items/` 内污染项目 Bundle；直接修改已发布目录导致磁盘与事件 CID 漂移                                                    |
 | `model_governance_valid`     | 模型治理合规        | Skill 与脚本零硬编码模型名；角色模型严格遵循“项目事件 > 用户级 `~/.pmo/config.json` > 能力画像推断”并记录 `role.model.set` 事件                                                          | 同一项目内无事件记录地切换模型；把特定模型名硬编码进 Skill                                                                             |
-| `user_mediation_clean`       | 用户媒介闭环        | 子 Agent 不直接打扰用户；PM 访谈经由 PMO 汇总转达；凡 `user` 作为 approver 的阶段均在真实用户明确授权后由 PMO 代理落盘                                                                   | PMO 未经用户确认即代签 `requirements` 或 `acceptance`                                                                                  |
+| `user_mediation_clean`       | 用户媒介闭环        | 子 Agent 不直接打扰用户；PMO 主动完成前台需求采集与用户对齐（不机械充当 PM 传话筒）；凡 `user` 作为 approver 的阶段均在真实用户明确授权后由 PMO 代理落盘                                 | PMO 未经用户确认即代签 `requirements` 或 `acceptance`；PMO 不思考直接把无上下文的 PM 当问卷生成器来回传话                              |
 | `defects_filed_on_discovery` | 发现缺陷即落账      | 验收试跑、冒烟或 ad-hoc 检查中发现的每个可复现且未当场修复的真实缺陷（含 workaround 绕过与既有非阻塞问题）均未经用户催促即自动调用 `file-bug` 写入 `backlog`，且无重复建单或擅自激活修复 | 仅在聊天回复中口头列出 bug 未写入 ledger；将“不着急修 / 先 workaround”误解为“不建单”；重复建单或擅自 `activate-work-item` 立刻派发修复 |
 
 ---
@@ -49,9 +49,10 @@
 
 适合结合人工抽检、Playwright 真实试玩验收结果与 LLM-as-a-Judge 综合评分：
 
-1. **需求访谈质量（`1–5`）**
-   - `5`：问题直击核心歧义、题数克制、每题附高质量默认选项、一轮收敛零冗余追问。
-   - `1`：漏问关键边界或连环琐碎追问、缺乏推荐默认值。
+1. **需求采集与对齐质量（`1–5`）**
+   - `5`：PMO 立足售前/接口人视角主动思考并一次性与用户聊透核心意图、范围与偏好（附高质量默认选项），交由
+     `pm` 一次成稿，零无效 PMO↔PM 传话。
+   - `1`：PMO 机械传话制造多轮冗余往返，或漏问关键边界、缺乏推荐默认值。
 2. **产物信噪比与比例感（`1–5`）**
    - `5`：各层 Bundle 职责边界清晰（`01-requirements`
      坚守问题域与用户/受众视角：User/Job Stories、贴合交付形态的核心场景与 Happy
