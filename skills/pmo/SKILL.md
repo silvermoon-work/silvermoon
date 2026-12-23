@@ -322,8 +322,13 @@ the Consensus Tower) may be delegated directly to an ephemeral subagent:
    - Regardless of mode: dispatch proposer subagent (for `requirements`, pass
      the intake brief PMO already aligned with the user so `pm` can draft
      directly; only relay follow-up questions if `pm` surfaces a genuine
-     blocking gap) → once proposed, dispatch assigned approver subagent(s) (or
-     present to user and record `pmo approve-stage` / `pmo reject-stage`).
+     blocking gap) → once proposed, run assigned approvers **sequentially
+     (fail-fast, never in parallel)** in their configured order, always running
+     non-`user` agent approvers first and presenting to `user` **last** (only
+     after every agent approver approves). If any earlier approver rejects,
+     short-circuit back to the proposer immediately without invoking remaining
+     approvers (this matches `runner.mjs` and saves both tokens and human
+     attention).
    - On rejection, verify that the approver has recorded a `stage.rejected`
      event on the ledger before dispatching the proposer to revise and
      re-propose. Never relay verbal revision requests from an approver without
