@@ -527,7 +527,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `set-workspace`       |          ✓           |        —         | 设置或更新任务的 `workspace`（递增 `workspaceRevision`）                                      |
 |                   | `activate-task`       |          ✓           |        —         | 激活任务（支持 `--template / --tower` 原子绑定并激活）                                        |
 |                   | `deactivate-task`     |          ✓           |        —         | 移回 `backlog`（保留 `dependsOn`，递增 `dispatchEpoch`）                                      |
-|                   | `close-task`          |          ✓           |        —         | 按 `--resolution` 和必填 `--reason <file                                                      | ->` 核销 backlog 或 active，不生成共识 |
+|                   | `close-task`          |          ✓           |        —         | 按 `--resolution` 和必填 `--reason <file\|->` 核销 backlog 或 active，不生成共识              |
 | **塔与阶段调整**  | `configure-tower`     |          ✓           |        —         | 裁剪任务塔（`--skip` / `--enable`；已完成任务需 `--reopen`）                                  |
 |                   | `enable-stage`        |          —           |        ✓         | 单调收紧：仅允许重新启用被跳过的 stage                                                        |
 |                   | `set-stage-approvers` |          ✓           |        —         | 完整设置某 stage 的 approvers（递增 `approvalPolicyRevision`）                                |

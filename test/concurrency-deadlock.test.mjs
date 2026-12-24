@@ -32,6 +32,7 @@ import {
   updateWiki,
   withExclusiveLock,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -69,14 +70,7 @@ async function closureFixture(name) {
   for (const role of ["pm", "arch"]) {
     await setRoleModel({ ledgerDir, harness: "copilot", role, model: "test" });
   }
-  const env = {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key]) => !key.startsWith("SILVERMOON_"),
-      ),
-    ),
-    SILVERMOON_HOME: home,
-  };
+  const env = cliEnv({ SILVERMOON_HOME: home });
   const bin = join(skillRoot, "bin", "silvermoon.mjs");
   return {
     ledgerDir,
@@ -759,7 +753,7 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
             "-",
             "--json",
           ],
-          { stdio: ["pipe", "pipe", "pipe"] },
+          { env: cliEnv(), stdio: ["pipe", "pipe", "pipe"] },
         );
         child.stdin.end(`Concurrent directive #${idx}`);
         let out = "";

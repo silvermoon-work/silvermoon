@@ -44,6 +44,7 @@ import {
   updateWiki,
   withExclusiveLock,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -69,7 +70,7 @@ function makeDraft(dir, text) {
 function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...envExtra },
+    env: cliEnv(envExtra),
     ...(input !== undefined ? { input } : {}),
   });
   return {
@@ -94,12 +95,7 @@ function initGitRepo(repoDir) {
 describe("closure source, reference, and terminal-state guards", () => {
   it("TC-C1–C3: leaves an effective dispatch unchanged on failure and disallows every reopening path only for closed", async () => {
     const ledgerDir = join(tmpRoot, "ledger-closed-guards");
-    const cleanEnv = Object.fromEntries(
-      Object.keys(process.env)
-        .filter((key) => key.startsWith("SILVERMOON_"))
-        .map((key) => [key, undefined]),
-    );
-    cleanEnv.SILVERMOON_HOME = join(tmpRoot, "closed-guards-home");
+    const env = { SILVERMOON_HOME: join(tmpRoot, "closed-guards-home") };
     await initProject({ ledgerDir, slug: "closure-guards", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
     await setRoleModel({
@@ -217,7 +213,7 @@ describe("closure source, reference, and terminal-state guards", () => {
           closed.id,
           "--json",
         ],
-        cleanEnv,
+        env,
       );
       assert.notEqual(result.status, 0);
       assert.equal(JSON.parse(result.stderr).code, "INVALID_STATE");
@@ -999,7 +995,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
                 "--json",
               ],
               {
-                env: { ...process.env, SILVERMOON_EVENT_SEGMENT_SIZE: "2" },
+                env: cliEnv({ SILVERMOON_EVENT_SEGMENT_SIZE: "2" }),
                 stdio: ["pipe", "pipe", "pipe"],
               },
             );

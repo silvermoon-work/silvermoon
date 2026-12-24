@@ -22,6 +22,7 @@ import {
   resolveObject,
   setTower,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -41,7 +42,7 @@ after(() => {
 function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...envExtra },
+    env: cliEnv(envExtra),
     ...(input !== undefined ? { input } : {}),
   });
   return {
@@ -494,25 +495,32 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
       0,
     );
 
-    // Worker creates a task -> forced into backlog without a tower
-    const wTask = runCli(
-      silvermoonBin,
-      [
-        "worker",
-        "--as",
-        "researcher",
-        "--ledger",
-        ledgerDir,
-        "create-task",
-        "--title",
-        "Market Analysis",
-        "--kind",
-        "research",
-        "--json",
-      ],
-      env,
-    );
-    assert.equal(wTask.status, 0);
+    // A standalone worker must ignore the outer dispatch, even in a local test run.
+    const hadDispatch = process.env.SILVERMOON_DISPATCH_ID !== undefined;
+    process.env.SILVERMOON_DISPATCH_ID ??= "unrelated-test-dispatch";
+    let wTask;
+    try {
+      wTask = runCli(
+        silvermoonBin,
+        [
+          "worker",
+          "--as",
+          "researcher",
+          "--ledger",
+          ledgerDir,
+          "create-task",
+          "--title",
+          "Market Analysis",
+          "--kind",
+          "research",
+          "--json",
+        ],
+        env,
+      );
+    } finally {
+      if (!hadDispatch) delete process.env.SILVERMOON_DISPATCH_ID;
+    }
+    assert.equal(wTask.status, 0, wTask.stderr);
     assert.equal(wTask.json().status, "backlog");
     assert.equal(wTask.json().hasTower, false);
     const taskId = wTask.json().id;

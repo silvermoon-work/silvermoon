@@ -29,7 +29,9 @@ import {
   readEvents,
   readTextInputs,
   setRoleModel,
+  TEXT_INPUT_SPECS,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -57,17 +59,9 @@ function runBin(
   args,
   { envExtra = {}, input = undefined, cwd = undefined } = {},
 ) {
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!k.startsWith("SILVERMOON_")) env[k] = v;
-  }
-  for (const [k, v] of Object.entries(envExtra)) {
-    if (v === undefined) delete env[k];
-    else env[k] = v;
-  }
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env,
+    env: cliEnv(envExtra),
     ...(cwd ? { cwd } : {}),
     ...(input !== undefined ? { input } : {}),
   });
@@ -90,17 +84,9 @@ function runWithOpenStdin(
   args,
   { envExtra = {}, timeoutMs = 3000 } = {},
 ) {
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!k.startsWith("SILVERMOON_")) env[k] = v;
-  }
-  for (const [k, v] of Object.entries(envExtra)) {
-    if (v === undefined) delete env[k];
-    else env[k] = v;
-  }
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [script, ...args], {
-      env,
+      env: cliEnv(envExtra),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -489,6 +475,9 @@ describe("close-task CLI", () => {
 
 describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
   it("unit: TEXT_INPUT_SPECS, parseArgs (-), decodeStrictUtf8, planTextInputs, multi-chunk & EACCES readTextInputs", async () => {
+    assert.equal(Object.values(TEXT_INPUT_SPECS.master).flat().length, 13);
+    assert.equal(Object.values(TEXT_INPUT_SPECS.worker).flat().length, 3);
+
     // parseArgs recognizes standalone "-" for text-candidate flags
     const p1 = parseArgs([
       "add-directive",
@@ -1949,10 +1938,9 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
       "INVALID_UTF8",
     );
 
-    const badStdinRes = spawnSync(
-      process.execPath,
+    const badStdinRes = runBin(
+      silvermoonBin,
       [
-        silvermoonBin,
         "add-directive",
         "--ledger",
         ledger,
@@ -1963,13 +1951,13 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
         "--json",
       ],
       {
-        env: { ...process.env, SILVERMOON_HOME: home },
+        envExtra: env,
         input: Buffer.from([0x80, 0x81, 0x82]),
       },
     );
     assert.equal(badStdinRes.status, 1);
     assert.equal(
-      parseStderrJson(String(badStdinRes.stderr).trim(), "bad utf8 stdin").code,
+      parseStderrJson(badStdinRes.stderr, "bad utf8 stdin").code,
       "INVALID_UTF8",
     );
 
