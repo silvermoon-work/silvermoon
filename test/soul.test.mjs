@@ -954,13 +954,24 @@ describe("Soul Prompt (two-layer persona & isolation)", () => {
       seen.add("arch:review");
       runWorkerApprove(pkt);
 
-      // 5. dev propose (deployment) -> qa review
+      // 5. dev propose (landing) -> automatic consensus
       next = await computeNextAction(loadLedgerState(ledger), {
         ledgerDir: ledger,
         adapter: "copilot",
         skillRoot,
       });
       pkt = assertNoLeak(next, "dev", "propose");
+      assert.equal(pkt.stageId, "landing");
+      runWorkerPropose(pkt, "landing v1");
+
+      // 6. dev propose (deployment) -> qa review
+      next = await computeNextAction(loadLedgerState(ledger), {
+        ledgerDir: ledger,
+        adapter: "copilot",
+        skillRoot,
+      });
+      pkt = assertNoLeak(next, "dev", "propose");
+      assert.equal(pkt.stageId, "deployment");
       runWorkerPropose(pkt, "deploy v1");
 
       next = await computeNextAction(loadLedgerState(ledger), {

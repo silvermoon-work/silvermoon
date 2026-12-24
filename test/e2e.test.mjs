@@ -1,14 +1,31 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  approveStage,
   cleanupTaskWorktree,
+  computeNextAction,
+  configureTower,
+  createTask,
+  importPreset,
+  initProject,
   loadLedgerState,
+  normalizeTowerSpec,
+  proposeStage,
+  rejectStage,
   resolveAdapter,
   resolveBoundModel,
+  setRoleModel,
+  setStageApprovers,
 } from "../lib/core.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -221,7 +238,22 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(run1.status, 0);
     const run1Json = run1.json();
     assert.equal(run1Json.stopReason, "user-approval");
-    assert.ok(run1Json.dispatches.length >= 5);
+    assert.deepEqual(
+      run1Json.dispatches.map(({ stageId, action, role }) => [
+        stageId,
+        action,
+        role,
+      ]),
+      [
+        ["requirements", "propose", "pm"],
+        ["implementation", "propose", "dev"],
+        ["implementation", "review", "arch"],
+        ["landing", "propose", "dev"],
+        ["deployment", "propose", "dev"],
+        ["deployment", "review", "qa"],
+        ["acceptance", "propose", "pm"],
+      ],
+    );
     assert.ok(
       run1Json.dispatches.every(
         (d) => d.outcome === "completed" && d.matchedEvent !== null,
@@ -292,7 +324,229 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(exp.status, 0);
     assert.ok(existsSync(join(exportDir, "pack.json")));
     assert.ok(existsSync(join(exportDir, ".bundle.yaml")));
+
+    const roundTripDir = join(tmpRoot, "ledger-round-trip");
+    const init = runCli(
+      silvermoonBin,
+      [
+        "init-project",
+        "--ledger",
+        roundTripDir,
+        "--slug",
+        "round-trip",
+        "--goal",
+        "-",
+      ],
+      env,
+      "Reimport exported contracts",
+    );
+    assert.equal(init.status, 0, init.stderr);
+    const reloaded = runCli(
+      silvermoonBin,
+      ["import-preset", "--ledger", roundTripDir, "--preset", exportDir],
+      env,
+    );
+    assert.equal(reloaded.status, 0, reloaded.stderr);
+    const roundTrip = loadLedgerState(roundTripDir);
+    for (const id of ["feature", "bug"]) {
+      assert.deepEqual(
+        roundTrip.templates.get(id).towerSpec,
+        st.templates.get(id).towerSpec,
+      );
+    }
+    for (const role of ["dev", "pm"]) {
+      const frozenRole = (dir, state) =>
+        readFileSync(
+          join(dir, "objects", state.roles.get(role).cid, "index.md"),
+          "utf8",
+        );
+      assert.equal(
+        frozenRole(roundTripDir, roundTrip),
+        frozenRole(ledgerDir, st),
+      );
+    }
   });
+
+  for (const templateId of ["feature", "bug"]) {
+    it(`${templateId}: reviewed implementation must land before acceptance without deployment`, async () => {
+      const ledgerDir = join(tmpRoot, `landing-${templateId}`);
+      await initProject({
+        ledgerDir,
+        slug: `landing-${templateId}`,
+        goal: "Verify landing gate",
+      });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      const { towerSpec } =
+        loadLedgerState(ledgerDir).templates.get(templateId);
+      const raw = JSON.parse(
+        readFileSync(
+          join(
+            skillRoot,
+            "presets",
+            "software-dev",
+            "templates",
+            templateId,
+            "template.json",
+          ),
+          "utf8",
+        ),
+      );
+      assert.deepEqual(towerSpec, normalizeTowerSpec(raw));
+      const isBug = templateId === "bug";
+      assert.deepEqual(
+        towerSpec.stages.map(
+          ({ id, deliverable, proposer, approvers, skipped }) => [
+            id,
+            deliverable,
+            proposer,
+            approvers,
+            skipped,
+          ],
+        ),
+        [
+          [
+            "requirements",
+            "01-requirements",
+            "pm",
+            isBug ? [] : ["user"],
+            false,
+          ],
+          ["tech-design", "02-tech-design", "arch", ["user"], isBug],
+          ["test-plan", "03-test-plan", "qa", ["pm"], isBug],
+          ["implementation", "04-implementation", "dev", ["arch"], false],
+          ["landing", "05-landing", "dev", [], false],
+          ["deployment", "06-deployment", "dev", ["qa"], false],
+          ["acceptance", "07-acceptance", "pm", ["user"], false],
+        ],
+      );
+      const [, , , , landing, deployment, acceptance] = towerSpec.stages;
+      assert.ok(landing.propose.inputs.includes("04-implementation/"));
+      assert.ok(deployment.propose.inputs.includes("05-landing/"));
+      assert.deepEqual(acceptance.propose.inputs, [
+        "01-requirements/",
+        "04-implementation/",
+        "05-landing/",
+        "06-deployment/ (if enabled)",
+      ]);
+      assert.equal(acceptance.waitForChildren, true);
+      for (const obligation of [
+        /baseRef/,
+        /origin\/main/,
+        /PR.*CI.*actual merge/,
+        /local only; no origin; not pushed/,
+        /after landing.*pinned to that SHA/,
+        /Do not propose if blocked/,
+      ]) {
+        assert.match(landing.propose.instructions, obligation);
+      }
+      assert.match(
+        landing.propose.output,
+        /commands\/exit codes\/logs tied to the landed SHA/,
+      );
+
+      for (const role of ["pm", "arch", "qa", "dev"]) {
+        await setRoleModel({
+          ledgerDir,
+          harness: "copilot",
+          role,
+          model: "test-model",
+        });
+      }
+      const { id: taskId } = await createTask({
+        ledgerDir,
+        templateId,
+        title: "Test reviewed landing",
+        workspace: { mode: "none" },
+        activate: true,
+      });
+      const scope = { ledgerDir, taskId };
+      await configureTower({ ...scope, skip: ["deployment"] });
+      if (!isBug) {
+        await setStageApprovers({
+          ...scope,
+          stageId: "implementation",
+          approvers: ["qa"],
+          addOnly: true,
+        });
+      }
+      const fromDir = join(tmpRoot, `fixture-${templateId}`);
+      mkdirSync(fromDir);
+      writeFileSync(
+        join(fromDir, "index.md"),
+        "# Mock delivery (no Git operation)\n",
+      );
+      const task = () => loadLedgerState(ledgerDir).tasks.get(taskId);
+      const stage = (id) =>
+        task().tower.stages.find(({ stageId }) => stageId === id);
+      const propose = (stageId, role) =>
+        proposeStage({ ...scope, stageId, role, fromDir });
+      const review = (stageId, approver) => ({
+        ...scope,
+        stageId,
+        approver,
+        actor: approver === "user" ? "silvermoon" : approver,
+        proposalId: stage(stageId).currentProposalId,
+      });
+      const expectDispatch = async (stageId, action, ...roles) => {
+        const next = await computeNextAction(loadLedgerState(ledgerDir), {
+          ledgerDir,
+          adapter: "copilot",
+          skillRoot,
+        });
+        assert.equal(next.kind, "dispatch");
+        assert.deepEqual(
+          next.parallelizable.map((packet) => [
+            packet.stageId,
+            packet.action,
+            packet.role,
+          ]),
+          roles.map((role) => [stageId, action, role]),
+        );
+      };
+
+      await propose("requirements", "pm");
+      if (!isBug) {
+        await approveStage({
+          ...review("requirements", "user"),
+          confirmation: "Confirmed",
+        });
+        await propose("tech-design", "arch");
+        await approveStage({
+          ...review("tech-design", "user"),
+          confirmation: "Confirmed",
+        });
+        await propose("test-plan", "qa");
+        await approveStage(review("test-plan", "pm"));
+      }
+      await propose("implementation", "dev");
+      await expectDispatch(
+        "implementation",
+        "review",
+        ...(isBug ? ["arch"] : ["arch", "qa"]),
+      );
+      await approveStage(review("implementation", "arch"));
+      if (!isBug) {
+        await expectDispatch("implementation", "review", "qa");
+        await rejectStage({
+          ...review("implementation", "qa"),
+          reason: "Fix regression",
+        });
+        await expectDispatch("implementation", "propose", "dev");
+        await propose("implementation", "dev");
+        await approveStage(review("implementation", "arch"));
+        await expectDispatch("implementation", "review", "qa");
+        await approveStage(review("implementation", "qa"));
+      }
+      await expectDispatch("landing", "propose", "dev");
+      assert.equal(stage("acceptance").currentProposalId, null);
+      await propose("landing", "dev");
+      assert.ok(
+        stage("landing").currentConsensusId >
+          stage("implementation").currentConsensusId,
+      );
+      await expectDispatch("acceptance", "propose", "pm");
+    });
+  }
 
   it("Scenario B: non-software custom tower (none workspace, custom roles, deferred binding, worker backlog & monotonic tightening)", () => {
     const homeDir = join(tmpRoot, "home-b");
