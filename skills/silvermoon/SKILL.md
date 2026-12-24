@@ -139,6 +139,28 @@ coordinate a Runner stop, back up a consistent ledger and upgrade all readers
 and writers. Older readers cannot replay tag update events; do not remove
 history to downgrade.
 
+### Close a task without delivery
+
+Only the Master can run
+`silvermoon close-task --task <id> --resolution <spec> --reason <file|->`. Use
+`resolved-in:<taskId>` for a fix delivered by another `completed` task,
+`duplicate-to:<taskId>` to reference another non-closed task, or `wont-fix` /
+`obsolete` without a reference. Always supply a non-blank UTF-8 reason.
+
+Backlog and active tasks can be closed directly. `task.closed` records the
+decision in the append-only ledger, invalidates active dispatches, and releases
+dependency and blocking-child waits without adding approval or claiming
+delivery. Closure does not cascade or make dependents wait for the duplicate's
+main task. `closed` cannot be reopened, and a `completed` task cannot be closed.
+Use `list-tasks --status closed` to find closure records; `--incomplete`
+excludes both `closed` and `completed`. Upgrade all ledger readers, writers and
+the Runner before recording the first `task.closed` event.
+
+For review, reject blockers without filing a separate task; leave `non-blocker`
+suggestions with the implementer on rework. Only the reviewer releasing the
+stage can file independent reproducible existing/out-of-scope defects and cite
+the IDs in the approval. See [Worker Protocol](WORKER_PROTOCOL.md).
+
 ## Publishing Role-Specific Skills
 
 Optionally add `skills/<skill-name>/SKILL.md` under the role source passed to
@@ -177,8 +199,8 @@ arguments are **not** accepted (and `--*-file` suffixes are not used).
   `export-preset --description`, `create-task --description`,
   `add-directive --text`, `approve-stage --confirmation` / `--comment`,
   `reject-stage --reason` / `--confirmation`, `deactivate-task --reason`,
-  `pause-runner --reason`, `set-role-model --reason`, `set-soul --from`
-  (`set-soul --text` was removed).
+  `close-task --reason`, `pause-runner --reason`, `set-role-model --reason`,
+  `set-soul --from` (`set-soul --text` was removed).
 - **Worker CLI `<file|->` options**: `create-task --description`,
   `approve-stage --comment`, `reject-stage --reason`.
 - **Single-stdin invariant**: At most **one** parameter per command invocation

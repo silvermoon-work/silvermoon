@@ -10,6 +10,7 @@ import {
   addDirective,
   approveStage as approveStage2,
   assertValidSoulMode,
+  closeTask,
   compareTaskIds,
   computeNextAction as computeNextAction2,
   configureTower as configureTower2,
@@ -35,11 +36,13 @@ import {
   initProject,
   insertStage,
   inspectRunner,
+  isCanonicalTaskId,
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
   parseArgs as parseArgs3,
   parseTaskFocus,
+  parseTaskResolution,
   pauseRunner,
   planTextInputs as planTextInputs2,
   prepareWikiDraft as prepareWikiDraft2,
@@ -83,6 +86,7 @@ import {
   formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
+  getLedgerLockPath,
   getLatestSeq,
   handleCliError,
   loadLedgerState,
@@ -217,7 +221,9 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
   }
   const combinedErr = `${runResult.stderr}
 ${runResult.stdout}`;
-  if (combinedErr.includes("STALE_DISPATCH")) {
+  if (combinedErr.includes("STALE_DISPATCH") || eventsAfter.some(
+    (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId
+  )) {
     return { outcome: "stale", matchedEvent: null };
   }
   if (combinedErr.includes("CHILDREN_INCOMPLETE") || combinedErr.includes("CONFLICT")) {
@@ -356,13 +362,24 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
-          const seqBefore = getLatestSeq(ledgerDir);
+          const launches = await withExclusiveLock(
+            getLedgerLockPath(ledgerDir),
+            () => {
+              if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+              return batch.map(
+                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt))
+              );
+            }
+          );
+          if (!launches) {
+            failedTaskIds.clear();
+            continue;
+          }
           steps += batch.length;
           const results = await Promise.all(
-            batch.map(async (pkt) => {
-              const env = buildChildEnv(pkt);
-              const runRes = await spawnAdapter(adapterInfo, pkt, env);
-              const eventsAfter = readEventsAfter(ledgerDir, seqBefore);
+            batch.map(async (pkt, i) => {
+              const runRes = await launches[i];
+              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
               const classification = classifyDispatchOutcome(
                 pkt,
                 eventsAfter,
@@ -444,7 +461,8 @@ function statusTaskView(next, tasks, focused) {
     total: tasks.length,
     backlog: 0,
     active: 0,
-    completed: 0
+    completed: 0,
+    closed: 0
   };
   for (const task of tasks) taskCounts[task.status] += 1;
   const projectBlocker = getProjectBlocker(next);
@@ -458,8 +476,12 @@ function statusTaskView(next, tasks, focused) {
   let action;
   if (!tasks.length) {
     action = { kind: "empty" };
-  } else if (taskCounts.completed === tasks.length) {
-    action = { kind: "done", completedCount: taskCounts.completed };
+  } else if (taskCounts.completed + taskCounts.closed === tasks.length) {
+    action = {
+      kind: "done",
+      completedCount: taskCounts.completed,
+      closedCount: taskCounts.closed
+    };
   } else if (projectBlocker) {
     action = {
       kind: projectBlocker.kind,
@@ -496,6 +518,7 @@ import {
   getFlagString as getFlagString2,
   getTaskTagList,
   handleCliError as handleCliError2,
+  isTerminalStatus,
   loadLedgerState as loadLedgerState2,
   parseArgs as parseArgs2,
   planTextInputs,
@@ -543,7 +566,7 @@ Commands:
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -580,9 +603,9 @@ var DISPATCH_OVERRIDE_FLAGS = [
   "directive-watermark",
   "role-cid"
 ];
-function readDispatchPreconditionsStrict(flags) {
+function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
-    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
+    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH_EPOCH !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
   );
   if (inDispatchEnv) {
     const attemptedOverrides = DISPATCH_OVERRIDE_FLAGS.filter(
@@ -622,7 +645,7 @@ function readDispatchPreconditionsStrict(flags) {
     }
     return parsed;
   }
-  if (!getFlagBool(flags, "manual", false)) {
+  if (requireManual && !getFlagBool(flags, "manual", false)) {
     const err = new Error(
       "Standalone worker stage submission outside Runner requires explicit --manual flag."
     );
@@ -639,6 +662,7 @@ function formatTask(task) {
     tags: task.tags,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -693,7 +717,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           blocksParent: !flags["no-blocks-parent"],
           dependsOn: getFlagArray(flags, "depends-on"),
           relatedTo: getFlagArray(flags, "related"),
-          activate: false
+          activate: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -706,7 +733,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           skip: [],
           enable: getFlagArray(flags, "stage"),
           reopen: false,
-          monotonicOnly: true
+          monotonicOnly: true,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -719,7 +749,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           stageId: getFlagString2(flags, "stage"),
           approvers: getFlagArray(flags, "approver"),
           addOnly: true,
-          reopen: false
+          reopen: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -808,7 +841,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           role,
           draftDir: fromDir,
           expectedCid,
-          cleanup: Boolean(flags.cleanup)
+          cleanup: Boolean(flags.cleanup),
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -932,6 +968,8 @@ Master Commands:
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
+    close-task          --task <id> --resolution <spec> --reason <file|->
+                        spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
     configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
@@ -946,7 +984,7 @@ Master Commands:
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
@@ -1057,6 +1095,7 @@ function formatTaskSummary(task) {
     tags: task.tags,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -1122,6 +1161,29 @@ function validateSetSoulOptions(flags, hasFromInput) {
   }
   return { scope, mode, clear, ledgerDir };
 }
+function validateCloseTaskOptions(flags, args) {
+  if (args.length)
+    throw new Error("close-task does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (!["task", "resolution", "reason", "ledger", "project", "json"].includes(
+      key
+    )) {
+      throw new Error(`close-task does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  const taskId = getStrictOptionalString(flags, "task");
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error(
+      "close-task requires --task <id> with a positive decimal task ID."
+    );
+  }
+  const resolution = getStrictOptionalString(flags, "resolution");
+  parseTaskResolution(resolution);
+  return { taskId, resolution };
+}
 async function main() {
   const rawArgv = process.argv.slice(2);
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
@@ -1136,12 +1198,13 @@ async function main() {
     await runWorkerCli(rawArgv.slice(1));
     return;
   }
-  const { command, flags } = parseArgs3(rawArgv);
+  const { command, args, flags } = parseArgs3(rawArgv);
   if (!command || flags.help) {
     printHelp3();
     process.exit(0);
   }
   try {
+    const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs2("master", command, flags);
     const setSoulOptions = command === "set-soul" ? validateSetSoulOptions(
       flags,
@@ -1421,6 +1484,15 @@ async function main() {
           ledgerDir,
           taskId: getFlagString3(flags, "task"),
           reason: textInputs.reason ?? null
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "close-task": {
+        const res = await closeTask({
+          ledgerDir: getLedger(flags),
+          ...closeTaskOptions,
+          reason: textInputs.reason
         });
         printOutput3(flags, { ok: true, ...res });
         break;

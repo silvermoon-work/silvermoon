@@ -1,5 +1,5 @@
 import { getFlagString, getStrictOptionalString } from "./cli-shared.mjs";
-import { compareTaskIds } from "./tower.mjs";
+import { compareTaskIds, isTerminalStatus } from "./tower.mjs";
 import { normalizeTaskTag } from "./task-tags.mjs";
 import { normalizeResourceLockKey } from "./workspace.mjs";
 
@@ -37,7 +37,7 @@ export function selectListedTasks(tasks, flags) {
         (!kind || task.kind === kind) &&
         (!parent || task.parentId === parent) &&
         (!status || task.status === status) &&
-        (!flags.incomplete || task.status !== "completed") &&
+        (!flags.incomplete || !isTerminalStatus(task.status)) &&
         matchesTaskFocus(task, focus),
     )
     .sort((a, b) => compareTaskIds(a.id, b.id));

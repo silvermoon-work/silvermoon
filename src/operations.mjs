@@ -17,6 +17,8 @@ import {
   writeBundleManifest,
 } from "./bundle.mjs";
 import { recommendModel, readUserConfig } from "./config.mjs";
+import { assertDispatchSource } from "./dispatch-source.mjs";
+import { makeError } from "./errors.mjs";
 import { isLedgerInitialized, loadLedgerState, transact } from "./events.mjs";
 import {
   copyDirSync,
@@ -26,10 +28,13 @@ import {
 } from "./objects.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
+  assertTaskNotClosed,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
   getNearestActiveUpstreamConsensusId,
   isStageConsensusValid,
+  isTerminalStatus,
+  parseTaskResolution,
 } from "./tower.mjs";
 import {
   detectJointDependencyCycle,
@@ -41,13 +46,6 @@ import {
   validateRoleId,
   validateTowerSpec,
 } from "./validate.mjs";
-
-function makeError(code, message, details = null) {
-  const err = new Error(message);
-  err.code = code;
-  if (details) err.details = details;
-  return err;
-}
 
 function getMaxRelevantDirectiveSeq(state, taskId, role) {
   let maxSeq = 0;
@@ -69,7 +67,9 @@ function assertWaitForChildrenGate(state, task, stageIdx) {
   const gateIdx = getEffectiveWaitStageIndex(task);
   if (stageIdx !== gateIdx) return;
 
-  const incomplete = blockingChildren.filter((c) => c.status !== "completed");
+  const incomplete = blockingChildren.filter(
+    (c) => !isTerminalStatus(c.status),
+  );
   if (incomplete.length > 0) {
     throw makeError(
       "CHILDREN_INCOMPLETE",
@@ -153,11 +153,11 @@ function resolveValidatedAckDirectiveSeq(
   return num;
 }
 
-function assertDependenciesCompleted(state, task, isDispatch = false) {
+function assertDependenciesSettled(state, task, isDispatch = false) {
   const incomplete = [];
   for (const depId of task.dependsOn || []) {
     const dep = state.tasks.get(String(depId));
-    if (!dep || dep.status !== "completed") {
+    if (!isTerminalStatus(dep?.status)) {
       incomplete.push(`${depId}(${dep ? dep.status : "missing"})`);
     }
   }
@@ -894,7 +894,7 @@ export async function retireRole({ ledgerDir, id }) {
     }
     const referencing = [];
     for (const task of state.tasks.values()) {
-      if (task.status === "completed" || !task.tower) continue;
+      if (isTerminalStatus(task.status) || !task.tower) continue;
       for (const s of task.tower.stages) {
         if (s.proposer === id || (s.approvers || []).includes(id)) {
           referencing.push(`${task.id}:${s.stageId}`);
@@ -1048,6 +1048,7 @@ export async function createTask({
   workspace = null,
   activate = false,
   reopenParent = false,
+  dispatchPreconditions = null,
 }) {
   const absLedger = resolve(ledgerDir);
   if (!title || !String(title).trim()) {
@@ -1057,6 +1058,7 @@ export async function createTask({
   const initialTags = normalizeTaskTags(tags);
 
   const { events, result } = await transact(absLedger, async (state) => {
+    assertDispatchSource(state, dispatchPreconditions);
     const id = String(state.nextTaskSeq);
 
     if (parentId !== null) {
@@ -1065,6 +1067,7 @@ export async function createTask({
         throw new Error(`Unknown parent task "${parentId}".`);
       }
       if (blocksParent !== false) {
+        assertTaskNotClosed(parent);
         const gateIdx = getEffectiveWaitStageIndex(parent);
         const gateHasConsensus =
           gateIdx >= 0 &&
@@ -1301,6 +1304,7 @@ export async function setWorkspace({ ledgerDir, taskId, workspace }) {
   const { events, state } = await transact(absLedger, (st) => {
     const task = st.tasks.get(String(taskId));
     if (!task) throw new Error(`Unknown task "${taskId}".`);
+    assertTaskNotClosed(task);
     return {
       events: [
         {
@@ -1478,6 +1482,28 @@ export async function deactivateTask({ ledgerDir, taskId, reason = null }) {
   };
 }
 
+export async function closeTask({ ledgerDir, taskId, resolution, reason }) {
+  const parsedResolution = parseTaskResolution(resolution);
+  const id = String(taskId);
+  const { events, state } = await transact(resolve(ledgerDir), () => ({
+    events: [
+      {
+        type: "task.closed",
+        actor: "silvermoon",
+        payload: { taskId: id, ...parsedResolution, reason },
+      },
+    ],
+  }));
+  const task = state.tasks.get(id);
+  return {
+    taskId: id,
+    status: task.status,
+    dispatchEpoch: task.dispatchEpoch,
+    seq: events[0].seq,
+    closure: task.closure,
+  };
+}
+
 export async function addDirective({
   ledgerDir,
   scope = "task",
@@ -1577,6 +1603,7 @@ export async function configureTower({
   enable = [],
   reopen = false,
   monotonicOnly = false,
+  dispatchPreconditions = null,
 }) {
   const absLedger = resolve(ledgerDir);
   if (monotonicOnly && skip.length > 0) {
@@ -1586,7 +1613,9 @@ export async function configureTower({
     );
   }
   const { events, state } = await transact(absLedger, async (st) => {
+    assertDispatchSource(st, dispatchPreconditions);
     const task = st.tasks.get(String(taskId));
+    assertTaskNotClosed(task);
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
     }
@@ -1647,10 +1676,13 @@ export async function setStageApprovers({
   approvers = [],
   addOnly = false,
   reopen = false,
+  dispatchPreconditions = null,
 }) {
   const absLedger = resolve(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
+    assertDispatchSource(st, dispatchPreconditions);
     const task = st.tasks.get(String(taskId));
+    assertTaskNotClosed(task);
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
     }
@@ -1735,6 +1767,7 @@ export async function insertStage({
   const absLedger = resolve(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     const task = st.tasks.get(String(taskId));
+    assertTaskNotClosed(task);
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
     }
@@ -1806,6 +1839,7 @@ export async function updateStage({
   const absLedger = resolve(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     const task = st.tasks.get(String(taskId));
+    assertTaskNotClosed(task);
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
     }
@@ -1890,6 +1924,12 @@ export async function proposeStage({
   // Validate bundle & store immutable object before locking
   const preState = loadLedgerState(absLedger);
   const preTask = preState.tasks.get(String(taskId));
+  if (preTask?.status === "closed") {
+    throw makeError(
+      dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+      `Task ${preTask.id} is closed and cannot accept a proposal.`,
+    );
+  }
   const preStage = preTask?.tower?.stages.find((s) => s.stageId === stageId);
   ensureValidStageBundle(absFrom, {
     taskId: String(taskId),
@@ -1935,7 +1975,7 @@ export async function proposeStage({
     );
 
     // Re-check all dependsOn tasks are completed inside the transaction
-    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
     // Check upstream consensus
     for (let i = idx - 1; i >= 0; i -= 1) {
@@ -2078,7 +2118,7 @@ export async function approveStage({
       dispatchPreconditions,
     );
 
-    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
     if (stage.currentProposalId === null) {
       throw makeError(
@@ -2218,7 +2258,7 @@ export async function rejectStage({
       dispatchPreconditions,
     );
 
-    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
     if (stage.currentProposalId === null) {
       throw makeError(

@@ -1,3 +1,4 @@
+import { makeError } from "./errors.mjs";
 import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
@@ -17,6 +18,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "task.workspace.set",
   "task.activated",
   "task.deactivated",
+  "task.closed",
   "task.tower.configured",
   "task.stage.approvers.set",
   "task.stage.inserted",
@@ -28,6 +30,104 @@ export const KNOWN_EVENT_TYPES = new Set([
   "runner.paused",
   "runner.resumed",
 ]);
+
+export function isTerminalStatus(status) {
+  return status === "completed" || status === "closed";
+}
+
+export function assertTaskNotClosed(task) {
+  if (task?.status === "closed") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${task.id} is closed and cannot be reopened or changed.`,
+    );
+  }
+}
+
+export function isCanonicalTaskId(value) {
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+
+export function parseTaskResolution(spec) {
+  if (spec === "wont-fix" || spec === "obsolete") {
+    return { resolution: spec, targetTaskId: null };
+  }
+  if (typeof spec === "string") {
+    const [resolution, targetTaskId, ...extra] = spec.split(":");
+    if (
+      (resolution === "resolved-in" || resolution === "duplicate-to") &&
+      isCanonicalTaskId(targetTaskId) &&
+      extra.length === 0
+    ) {
+      return { resolution, targetTaskId };
+    }
+  }
+  throw makeError(
+    "INVALID_ARGUMENT",
+    "--resolution must be resolved-in:<taskId>, duplicate-to:<taskId>, wont-fix, or obsolete.",
+  );
+}
+
+function validateTaskClosure(
+  state,
+  actor,
+  { taskId, resolution, targetTaskId, reason },
+) {
+  const task = state.tasks.get(taskId);
+  if (!task) throw makeError("TASK_NOT_FOUND", `Unknown task "${taskId}".`);
+  if (task.status !== "backlog" && task.status !== "active") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${taskId} is "${task.status}"; only backlog or active tasks can be closed.`,
+    );
+  }
+  if (actor !== "silvermoon") {
+    throw makeError("FORBIDDEN", "Only the Master can close a task.");
+  }
+  if (typeof reason !== "string" || !reason.trim()) {
+    throw makeError(
+      "INVALID_TEXT_INPUT",
+      "close-task requires a non-blank --reason.",
+    );
+  }
+  if (resolution === "wont-fix" || resolution === "obsolete") {
+    if (targetTaskId === null) return task;
+    throw makeError(
+      "INVALID_ARGUMENT",
+      `--resolution ${resolution} cannot reference a target task.`,
+    );
+  }
+  if (
+    (resolution !== "resolved-in" && resolution !== "duplicate-to") ||
+    !isCanonicalTaskId(targetTaskId) ||
+    targetTaskId === taskId
+  ) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "--resolution must reference another task in this project.",
+    );
+  }
+  const target = state.tasks.get(targetTaskId);
+  if (!target) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      `--resolution references unknown task "${targetTaskId}".`,
+    );
+  }
+  if (
+    resolution === "resolved-in"
+      ? target.status !== "completed"
+      : target.status !== "backlog" &&
+        target.status !== "active" &&
+        target.status !== "completed"
+  ) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      `--resolution ${resolution} cannot reference task ${targetTaskId} in status "${target.status}".`,
+    );
+  }
+  return task;
+}
 
 export function compareTaskIds(a, b) {
   const na = Number.parseInt(String(a), 10);
@@ -172,15 +272,15 @@ export function getBlockingChildren(rawState, taskId) {
   return children;
 }
 
-function areAllBlockingChildrenCompleted(rawState, taskId) {
+function areAllBlockingChildrenTerminal(rawState, taskId) {
   for (const child of getBlockingChildren(rawState, taskId)) {
-    if (child.status !== "completed") return false;
+    if (!isTerminalStatus(child.status)) return false;
   }
   return true;
 }
 
 function recomputeTaskCompletion(rawState, task) {
-  if (task.status === "backlog" || !task.tower) {
+  if (task.status === "backlog" || task.status === "closed" || !task.tower) {
     return;
   }
   const stages = task.tower.stages;
@@ -197,7 +297,7 @@ function recomputeTaskCompletion(rawState, task) {
   if (
     hasActive &&
     allConsensus &&
-    areAllBlockingChildrenCompleted(rawState, task.id)
+    areAllBlockingChildrenTerminal(rawState, task.id)
   ) {
     task.status = "completed";
   } else if (task.status === "completed") {
@@ -205,22 +305,39 @@ function recomputeTaskCompletion(rawState, task) {
   }
 }
 
-/**
- * Propagate blocking child changes (creation, reopen, or completion) up the ancestor chain.
- * Always increments `dispatchEpoch` on every affected parent/ancestor (even if gate has no proposal).
- * When `invalidateGate` is true, irreversibly clears the parent's `waitForChildren` stage and all downstream stages,
- * and transitions a `completed` parent back to `active`.
- */
-function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
+function nextDispatchEpoch(task) {
+  if (
+    !Number.isSafeInteger(task.dispatchEpoch) ||
+    task.dispatchEpoch < 1 ||
+    task.dispatchEpoch >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw makeError(
+      "INVALID_STATE",
+      `Cannot increment dispatchEpoch for task ${task.id}.`,
+    );
+  }
+  return task.dispatchEpoch + 1;
+}
+
+function* blockingAncestors(rawState, childTask) {
   let cur = childTask;
   const visited = new Set([cur.id]);
   while (cur && cur.parentId && cur.blocksParent) {
     const parent = rawState.tasks.get(cur.parentId);
-    if (!parent || visited.has(parent.id)) break;
+    if (!parent || parent.status === "closed" || visited.has(parent.id)) break;
     visited.add(parent.id);
+    yield parent;
+    cur = parent;
+  }
+}
 
-    parent.dispatchEpoch += 1;
-
+/**
+ * Invalidate outstanding ancestor dispatches. When a child starts blocking,
+ * also invalidate gate consensus and reopen completed ancestors.
+ */
+function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
+  for (const parent of blockingAncestors(rawState, childTask)) {
+    parent.dispatchEpoch = nextDispatchEpoch(parent);
     if (invalidateGate && parent.tower) {
       const gateIdx = getEffectiveWaitStageIndex(parent);
       if (gateIdx >= 0) {
@@ -230,7 +347,6 @@ function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
         parent.status = "active";
       }
     }
-    cur = parent;
   }
 }
 
@@ -268,7 +384,7 @@ function handleGateMigration(
     nextGateIdx >= 0 ? task.tower.stages[nextGateIdx].stageId : null;
   if (nextGateStageId !== prevGateStageId && nextGateIdx >= 0) {
     const newGateStage = task.tower.stages[nextGateIdx];
-    const hasIncompleteChildren = !areAllBlockingChildrenCompleted(
+    const hasIncompleteChildren = !areAllBlockingChildrenTerminal(
       rawState,
       task.id,
     );
@@ -334,6 +450,23 @@ export function applyEventToRawState(rawState, ev) {
   }
 
   const p = ev.payload || {};
+  const closingTask =
+    ev.type === "task.closed"
+      ? validateTaskClosure(rawState, ev.actor, p)
+      : null;
+  if (closingTask) {
+    if (closingTask.status === "active") nextDispatchEpoch(closingTask);
+    for (const parent of blockingAncestors(rawState, closingTask))
+      nextDispatchEpoch(parent);
+  } else if (
+    ev.type === "task.created" &&
+    p.parentId &&
+    p.blocksParent !== false
+  ) {
+    assertTaskNotClosed(rawState.tasks.get(String(p.parentId)));
+  } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
+    assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
+  }
   rawState.latestSeq = ev.seq;
   rawState.eventCount += 1;
 
@@ -561,6 +694,25 @@ export function applyEventToRawState(rawState, ev) {
       if (wasCompleted && task.parentId && task.blocksParent) {
         propagateBlockingChildChange(rawState, task, { invalidateGate: true });
       }
+      break;
+    }
+
+    case "task.closed": {
+      if (closingTask.status === "active")
+        closingTask.dispatchEpoch = nextDispatchEpoch(closingTask);
+      closingTask.status = "closed";
+      closingTask.closure = {
+        resolution: p.resolution,
+        targetTaskId: p.targetTaskId,
+        reason: p.reason,
+        actor: ev.actor,
+        seq: ev.seq,
+        closedAt: ev.ts,
+      };
+      closingTask.updatedAt = ev.ts;
+      propagateBlockingChildChange(rawState, closingTask, {
+        invalidateGate: false,
+      });
       break;
     }
 

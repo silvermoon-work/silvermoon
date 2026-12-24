@@ -28,6 +28,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "deactivate-task": Object.freeze([
       Object.freeze({ key: "reason", required: false }),
     ]),
+    "close-task": Object.freeze([
+      Object.freeze({ key: "reason", required: true }),
+    ]),
     "pause-runner": Object.freeze([
       Object.freeze({ key: "reason", required: false }),
     ]),

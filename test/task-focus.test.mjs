@@ -457,6 +457,7 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
     total: 1,
     active: 1,
     completed: 0,
+    closed: 0,
     backlog: 0,
   });
   assert.equal(filtered.nextAction.kind, "need-user");

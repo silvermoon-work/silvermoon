@@ -390,7 +390,7 @@ Review (by stage.approved / stage.rejected)
 
 ### 5.4 闭合的 Task 状态机与防死锁规则
 
-- **显式状态**：`status: "backlog" | "active" | "completed"`。
+- **显式状态**：`status: "backlog" | "active" | "completed" | "closed"`。
   - `set-tower`：仅允许 `status === "backlog" && tower === null`。
   - `activate-task`：要求塔合法、至少 1 个启用层、Workspace 可解析、联合依赖图无环；`activate-task --template/--tower`
     在单次 `transact()` 中原子写入 `task.tower.set` + `task.activated`。
@@ -398,6 +398,18 @@ Review (by stage.approved / stage.rejected)
     `dispatchEpoch` 使在途派发失效。
   - `completed`：所有未跳过层均达成有效共识时进入
     `completed`；此后任何改塔/追加 approver 均需显式 `--reopen`。
+  - `closed`：主控执行
+    `close-task --task <id> --resolution <spec> --reason <file|->`
+    可直接核销 backlog 或 active，理由必须为非空白 UTF-8 文件或 stdin。
+    `resolved-in:<taskId>` 仅引用本项目另一 completed 任务；
+    `duplicate-to:<taskId>` 引用本项目另一 backlog、active 或 completed 主单；
+    `wont-fix`、`obsolete` 不带引用。只校验核销时点，不追链或改变原依赖。
+    不产生交付共识，不可重复核销或重开，不可修改塔和工作区或新挂阻塞子任务。
+    已 completed 的任务不可核销，仍按原规则显式重开。
+  - `dependsOn` 和 `waitForChildren` 均视 completed、closed 为满足，但只有
+    completed 表示交付。核销父任务不级联关闭子任务；核销阻塞子任务使祖先旧派发失效，
+    不清共识或代批，传播遇 closed 祖先即停止。`list-tasks --status closed`
+    只显示核销，`--incomplete` 排除两种终态；Runner 完结汇总分别计数。
 - **`waitForChildren` + `backlog` + `dependsOn` 联合防死锁**：
   - 子任务区分结构父子 `parentId` 与阻塞等待标志 `blocksParent`（默认
     `true`，可设为 `false` 仅作归属不阻塞父任务）。
@@ -437,6 +449,11 @@ Review (by stage.approved / stage.rejected)
   `active`、目标 Stage 存在且 `!skipped`、当前 `action` 与 `role` 仍合法、且若为
   `waitForChildren` 层则子任务门禁当前满足**；任一不满足即拒绝并返回
   `STALE_DISPATCH`（保留 `draftDir`，不污染共识）。
+- `task.closed` 对 active 安全递增 `dispatchEpoch`；对 backlog 保持原值。
+  Worker 的建单和塔收紧也在写事务内按来源任务校验状态与 epoch；
+  `commit-context` 按账本锁、context CAS 锁顺序检查来源（允许正常完成后收尾）。
+  Runner 在启动批次前核对规划序号，账本有变化则丢弃旧计划并重算，
+  不持账本锁等待 Worker 执行结束。
 
 ### 5.6 Directive 与 Wiki 并发语义
 
@@ -462,6 +479,7 @@ Review (by stage.approved / stage.rejected)
 |             | `task.workspace.set`               | 设置/更新 `workspace` 并递增 `workspaceRevision`                                                                                                                                                         |
 |             | `task.activated`                   | 从 `backlog` 激活为 `active`                                                                                                                                                                             |
 |             | `task.deactivated`                 | 移回 `backlog` 并递增 `dispatchEpoch`（保留 `dependsOn`）                                                                                                                                                |
+|             | `task.closed`                      | 核销为 `closed`；信封记录 `actor`，载荷记录 `resolution`、`targetTaskId`（无引用为 `null`）和 `reason`；回放投影 `closure`，附 `seq` 与 `closedAt`。首次写入前升级所有读写端和 Runner，不删除事件降级。  |
 |             | `task.tower.configured`            | `skip / enable` 指定 stage（递增 `towerRevision`；若重开阻塞子任务，同步级联失效并递增受影响父/祖先的 `dispatchEpoch`）                                                                                  |
 |             | `task.stage.approvers.set`         | 设置/追加 stage approvers 并递增 `approvalPolicyRevision` 与 `towerRevision`（若导致阻塞子任务重开或完成，同步递增受影响父/祖先的 `dispatchEpoch`）                                                      |
 |             | `task.stage.inserted`              | 插入新 stage（递增 `towerRevision`；插在已共识层前触发下游不可逆级联失效；若重开阻塞子任务，同步递增受影响父/祖先的 `dispatchEpoch`）                                                                    |
@@ -509,6 +527,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `set-workspace`       |          ✓           |        —         | 设置或更新任务的 `workspace`（递增 `workspaceRevision`）                                      |
 |                   | `activate-task`       |          ✓           |        —         | 激活任务（支持 `--template / --tower` 原子绑定并激活）                                        |
 |                   | `deactivate-task`     |          ✓           |        —         | 移回 `backlog`（保留 `dependsOn`，递增 `dispatchEpoch`）                                      |
+|                   | `close-task`          |          ✓           |        —         | 按 `--resolution` 和必填 `--reason <file\|->` 核销 backlog 或 active，不生成共识              |
 | **塔与阶段调整**  | `configure-tower`     |          ✓           |        —         | 裁剪任务塔（`--skip` / `--enable`；已完成任务需 `--reopen`）                                  |
 |                   | `enable-stage`        |          —           |        ✓         | 单调收紧：仅允许重新启用被跳过的 stage                                                        |
 |                   | `set-stage-approvers` |          ✓           |        —         | 完整设置某 stage 的 approvers（递增 `approvalPolicyRevision`）                                |
@@ -584,8 +603,13 @@ Review (by stage.approved / stage.rejected)
 将原 `skills/pmo/` 的软件工程知识无损迁入第一个内置 IPAB Preset Bundle：
 
 - **通用纪律上提至 `WORKER_PROTOCOL.md`**：draftDir、CAS
-  context、三分类 review、proportionality、wiki 补充调研、下游感知、发现未修问题即刻
-  `create-task` 登记到 `backlog`。
+  context、评审发现单一归属、
+  交付物比例感、Wiki 补充调研与下游感知。Blocker 必须驳回并在原任务修复，不另建单。
+  驳回或中间同意只标注
+  `non-blocker`；dev 返工时核对全部 reviews，自行决定顺手修复
+  或建立关联 backlog，并在 `04-implementation/index.md` 记录 Task
+  ID 与延后理由。
+  只有最终放行的评审者可为独立、可复现且未修的既有或超范围缺陷建单并在批准评论引用 ID。
 - **`roles/{pm,arch,dev,qa}/index.md`**：保留各自的纯领域视角、价值立场、`modelProfile`（`balanced / reasoning / coding / multimodal`）与推荐 context 分节。
 - **`templates/feature/template.json`**：6 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
   `propose / review` 契约（`requirements` problem-space only、`test-plan`

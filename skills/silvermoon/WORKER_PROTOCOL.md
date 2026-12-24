@@ -30,18 +30,36 @@ rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
   a semantic 3-way merge using the printed `theirs/base` and `ours/base` diffs,
   then retry with `--expected-cid <headCid> --cleanup`.
 
-## 3. Review Discipline (Three-Category Classification)
+## 3. Review Discipline (One Owner per Finding)
 
-When acting as an approver (`action = review`), classify all findings into:
+When acting as an approver (`action = review`):
 
-1. **Blocking defects in this change** — concrete trigger, impact, and evidence.
-   If any blocking defect exists, you **MUST** call
+1. **Blocker**: record the concrete trigger, impact, and evidence and **MUST**
+   call
    `reject-stage --task <id> --stage <stageId> --proposal <proposalId> --reason <file|->`.
-   Never request changes verbally without calling `reject-stage`.
-2. **Pre-existing or out-of-scope issues** — do not block this change, but
-   immediately record every reproducible unfixed defect to `backlog` via
-   `create-task --kind bug --related <id> [--description <file|->]`.
-3. **Non-blocking nits** — note in `approve-stage [--comment <file|->]`.
+   Never request changes verbally or open a separate task for a blocker.
+2. **Non-blocker with no final approval yet**: label it `non-blocker` in the
+   rejection reason or intermediate approval comment; do not create a task. An
+   approval is intermediate if the current proposal still needs another
+   approval. Check its effective reviews and remaining approvers rather than
+   assuming an order.
+3. **Final approval**: use `worker show-task --task <id>` to read all reviews of
+   the current proposal. Only if this approval releases the stage without
+   returning the proposal for rework, the final reviewer files independent,
+   reproducible, unfixed pre-existing or out-of-scope bugs as related backlog
+   tasks and cites their Task IDs in `approve-stage --comment <file|->`.
+   Ordinary suggestions and nits are only labeled `non-blocker`.
+
+On rework, the proposer (in software development, `dev`) uses
+`worker show-task --task <id>` to read **all** `reviews` for the rejected
+`proposalId`, including intermediate approval comments. Fix every blocker inline
+and add regression evidence before resubmitting. For each `non-blocker`, either
+fix it inline and record the result without filing a task, or create a related
+backlog task via `worker create-task --kind bug --related <id>` and record the
+finding, Task ID, and deferral reason in the implementation deliverable
+(`04-implementation/index.md` in software-dev). Review and acceptance verify the
+records and links, not the implementation of deferred suggestions. Check related
+tasks and prior evidence before filing; on retry reuse an existing ID.
 
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
@@ -87,15 +105,17 @@ Preserve `backticks`, $var, and multiline **Markdown**.
   variables carry it).
 - If your submission returns `STALE_DISPATCH`, the task/tower/directives changed
   while you were working. Your `draftDir` is preserved; exit cleanly so the
-  Runner can re-dispatch with fresh preconditions.
+  Runner can recompute. Closed tasks will not be re-dispatched. `close-task` is
+  Master-only; Workers cannot close tasks.
 
 ## 7. File-Task-on-Discovery
 
-- Whenever you uncover a reproducible defect or follow-up work item that is not
-  fixed in the current change, record it immediately via
+- Section 3 takes precedence for review findings and rework. Outside review,
+  record independent reproducible defects that will not be fixed in the current
+  task via
   `worker create-task --title "<title>" --kind bug --related <id> --description <file|->`.
-  Worker-created tasks always enter `backlog` and never disrupt active
-  scheduling.
+  Use `--related` (not a blocking parent or dependency edge) for these
+  follow-ups. Worker-created tasks always enter `backlog`.
 
 ## 8. Role-Specific Skills (Read on Demand)
 

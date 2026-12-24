@@ -21,6 +21,7 @@ export function statusTaskView(next, tasks, focused) {
     backlog: 0,
     active: 0,
     completed: 0,
+    closed: 0,
   };
   for (const task of tasks) taskCounts[task.status] += 1;
   const projectBlocker = getProjectBlocker(next);
@@ -35,8 +36,12 @@ export function statusTaskView(next, tasks, focused) {
   let action;
   if (!tasks.length) {
     action = { kind: "empty" };
-  } else if (taskCounts.completed === tasks.length) {
-    action = { kind: "done", completedCount: taskCounts.completed };
+  } else if (taskCounts.completed + taskCounts.closed === tasks.length) {
+    action = {
+      kind: "done",
+      completedCount: taskCounts.completed,
+      closedCount: taskCounts.closed,
+    };
   } else if (projectBlocker) {
     action = {
       kind: projectBlocker.kind,

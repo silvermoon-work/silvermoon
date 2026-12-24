@@ -11,6 +11,7 @@ import {
   getFlagString,
   getTaskTagList,
   handleCliError,
+  isTerminalStatus,
   loadLedgerState,
   parseArgs,
   planTextInputs,
@@ -59,7 +60,7 @@ Commands:
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -99,10 +100,11 @@ const DISPATCH_OVERRIDE_FLAGS = [
   "role-cid",
 ];
 
-function readDispatchPreconditionsStrict(flags) {
+function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
     process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== undefined ||
     process.env.SILVERMOON_DISPATCH_ID !== undefined ||
+    process.env.SILVERMOON_DISPATCH_EPOCH !== undefined ||
     process.env.SILVERMOON_DISPATCH !== undefined,
   );
 
@@ -149,7 +151,7 @@ function readDispatchPreconditionsStrict(flags) {
   }
 
   // Outside Runner dispatch environment: require explicit --manual
-  if (!getFlagBool(flags, "manual", false)) {
+  if (requireManual && !getFlagBool(flags, "manual", false)) {
     const err = new Error(
       "Standalone worker stage submission outside Runner requires explicit --manual flag.",
     );
@@ -167,6 +169,7 @@ function formatTask(task) {
     tags: task.tags,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -226,6 +229,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           dependsOn: getFlagArray(flags, "depends-on"),
           relatedTo: getFlagArray(flags, "related"),
           activate: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false,
+          }),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -240,6 +246,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           enable: getFlagArray(flags, "stage"),
           reopen: false,
           monotonicOnly: true,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false,
+          }),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -254,6 +263,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           approvers: getFlagArray(flags, "approver"),
           addOnly: true,
           reopen: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false,
+          }),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -352,6 +364,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           draftDir: fromDir,
           expectedCid,
           cleanup: Boolean(flags.cleanup),
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false,
+          }),
         });
         printOutput(flags, { ok: true, ...res });
         break;

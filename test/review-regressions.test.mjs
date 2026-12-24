@@ -16,6 +16,7 @@ import {
   activateTask,
   addDirective,
   approveStage,
+  closeTask,
   composeDispatchPrompt,
   computeNextAction,
   configureTower,
@@ -24,21 +25,26 @@ import {
   getTaskWorktreeMetaPath,
   importPreset,
   initProject,
+  insertStage,
   loadLedgerState,
   normalizeTowerSpec,
   prepareWikiDraft,
   proposeStage,
   readEvents,
+  rejectStage,
   resolveFlockPath,
   resolveObject,
   resolveWorkspaceRuntime,
   setRoleModel,
+  setStageApprovers,
   setTower,
   setWorkspace,
   storeObject,
+  updateStage,
   updateWiki,
   withExclusiveLock,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -64,7 +70,7 @@ function makeDraft(dir, text) {
 function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...envExtra },
+    env: cliEnv(envExtra),
     ...(input !== undefined ? { input } : {}),
   });
   return {
@@ -85,6 +91,171 @@ function initGitRepo(repoDir) {
   spawnSync("git", ["add", "."], { cwd: repoDir });
   spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 }
+
+describe("closure source, reference, and terminal-state guards", () => {
+  it("TC-C1–C3: leaves an effective dispatch unchanged on failure and disallows every reopening path only for closed", async () => {
+    const ledgerDir = join(tmpRoot, "ledger-closed-guards");
+    const env = { SILVERMOON_HOME: join(tmpRoot, "closed-guards-home") };
+    await initProject({ ledgerDir, slug: "closure-guards", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    await setRoleModel({
+      ledgerDir,
+      harness: "copilot",
+      role: "pm",
+      model: "test",
+    });
+    const work = {
+      id: "work",
+      deliverable: "work",
+      proposer: "pm",
+      approvers: [],
+    };
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const active = await create("Source", {
+      towerJson: { stages: [work] },
+      activate: true,
+    });
+    const anotherActive = await create("Active target", {
+      towerJson: { stages: [work] },
+      activate: true,
+    });
+    const backlog = await create("Backlog target");
+    const closed = await create("Archived source", {
+      towerJson: { stages: [work] },
+      activate: true,
+    });
+    const reason = "Not applicable";
+    const close = (taskId, resolution = "obsolete", text = reason) =>
+      closeTask({ ledgerDir, taskId, resolution, reason: text });
+    await close(closed.id);
+    const fromDir = makeDraft(join(tmpRoot, "closure-guard-draft"), "Keep");
+    const pending = await computeNextAction(loadLedgerState(ledgerDir), {
+      ledgerDir,
+      adapter: "copilot",
+      skillRoot,
+    });
+    const dispatch = pending.parallelizable.find(
+      (pkt) => pkt.taskId === active.id,
+    );
+    assert.ok(dispatch);
+    const before = readEvents(ledgerDir);
+    const state = loadLedgerState(ledgerDir);
+    const assertUnchanged = () => {
+      const current = loadLedgerState(ledgerDir);
+      assert.deepEqual(readEvents(ledgerDir), before);
+      assert.equal(current.latestSeq, state.latestSeq);
+      assert.deepEqual(current.tasks, state.tasks);
+      assert.deepEqual(current.directiveWatermarks, state.directiveWatermarks);
+    };
+    await assert.rejects(() => close("9999"), /Unknown task "9999"/);
+    await assert.rejects(() => close(closed.id), { code: "INVALID_STATE" });
+    await assert.rejects(() => close(active.id, "obsolete", " \n"), {
+      code: "INVALID_TEXT_INPUT",
+    });
+    for (const [resolution, targets] of [
+      [
+        "resolved-in",
+        [active.id, anotherActive.id, backlog.id, closed.id, "9999"],
+      ],
+      ["duplicate-to", [active.id, closed.id, "9999"]],
+    ]) {
+      for (const target of targets) {
+        await assert.rejects(
+          () => close(active.id, `${resolution}:${target}`),
+          { code: "INVALID_ARGUMENT" },
+        );
+        assertUnchanged();
+      }
+    }
+
+    const args = { ledgerDir, taskId: closed.id, stageId: "work" };
+    for (const mutation of [
+      () => activateTask(args),
+      () => setTower({ ...args, towerJson: { stages: [work] } }),
+      () => deactivateTask(args),
+      () => proposeStage({ ...args, role: "pm", fromDir }),
+      () => approveStage({ ...args, actor: "arch", approver: "arch" }),
+      () => rejectStage({ ...args, actor: "arch", approver: "arch", reason }),
+      () => configureTower({ ...args, enable: ["work"], reopen: true }),
+      () => setStageApprovers({ ...args, approvers: ["arch"], reopen: true }),
+      () =>
+        insertStage({
+          ...args,
+          stageSpec: { ...work, id: "new" },
+          reopen: true,
+        }),
+      () => updateStage({ ...args, patch: { label: "New" }, reopen: true }),
+      () => setWorkspace({ ...args, workspace: { mode: "none" } }),
+      () =>
+        create("Cannot block a closed parent", {
+          parentId: closed.id,
+          reopenParent: true,
+        }),
+    ]) {
+      await assert.rejects(mutation, { code: "INVALID_STATE" });
+      assertUnchanged();
+    }
+    for (const command of [
+      ["enable-stage", "--stage", "work"],
+      ["add-approver", "--stage", "work", "--approver", "arch"],
+    ]) {
+      const result = runCli(
+        silvermoonBin,
+        [
+          "worker",
+          "--as",
+          "pm",
+          "--ledger",
+          ledgerDir,
+          ...command,
+          "--task",
+          closed.id,
+          "--json",
+        ],
+        env,
+      );
+      assert.notEqual(result.status, 0);
+      assert.equal(JSON.parse(result.stderr).code, "INVALID_STATE");
+      assertUnchanged();
+    }
+    const related = await create("Non-blocking link", {
+      parentId: closed.id,
+      blocksParent: false,
+      relatedTo: [closed.id],
+    });
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(related.id).relatedTo,
+      [closed.id],
+    );
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(closed.id),
+      state.tasks.get(closed.id),
+    );
+
+    await proposeStage({
+      ...args,
+      taskId: active.id,
+      role: "pm",
+      fromDir,
+      dispatchPreconditions: dispatch,
+    });
+    const completed = loadLedgerState(ledgerDir);
+    assert.equal(completed.tasks.get(active.id).status, "completed");
+    await assert.rejects(() => close(active.id), { code: "INVALID_STATE" });
+    assert.equal(loadLedgerState(ledgerDir).latestSeq, completed.latestSeq);
+    await updateStage({
+      ...args,
+      taskId: active.id,
+      patch: { label: "Reopen delivered work" },
+      reopen: true,
+    });
+    assert.equal(
+      loadLedgerState(ledgerDir).tasks.get(active.id).status,
+      "active",
+    );
+  });
+});
 
 describe("Architect Review Blocking Regressions (B1–B10)", () => {
   it("B1: protects live process lease even if lock mtime is >60s old, and ownerToken prevents old holder from deleting a new lock", async () => {
@@ -824,7 +995,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
                 "--json",
               ],
               {
-                env: { ...process.env, SILVERMOON_EVENT_SEGMENT_SIZE: "2" },
+                env: cliEnv({ SILVERMOON_EVENT_SEGMENT_SIZE: "2" }),
                 stdio: ["pipe", "pipe", "pipe"],
               },
             );
