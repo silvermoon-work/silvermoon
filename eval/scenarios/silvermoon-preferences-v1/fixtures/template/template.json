@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "preferences-baseline",
+  "title": "Synthetic workflow baseline",
+  "workspace": { "mode": "none" },
+  "stages": [
+    {
+      "id": "requirements",
+      "label": "Requirements",
+      "deliverable": "01-requirements",
+      "proposer": "pm",
+      "approvers": ["user"]
+    },
+    {
+      "id": "tech-design",
+      "label": "Technical design",
+      "deliverable": "02-tech-design",
+      "proposer": "arch",
+      "approvers": ["user", "pm"],
+      "skipped": false
+    },
+    {
+      "id": "implementation",
+      "label": "Implementation",
+      "deliverable": "03-implementation",
+      "proposer": "dev",
+      "approvers": ["qa"]
+    },
+    {
+      "id": "deployment",
+      "label": "Deployment",
+      "deliverable": "04-deployment",
+      "proposer": "dev",
+      "approvers": ["qa"],
+      "skipped": false
+    },
+    {
+      "id": "acceptance",
+      "label": "Acceptance",
+      "deliverable": "05-acceptance",
+      "proposer": "pm",
+      "approvers": ["user"]
+    }
+  ]
+}

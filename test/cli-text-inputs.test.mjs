@@ -201,7 +201,7 @@ function findLastEvent(ledgerDir, type) {
 
 describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
   it("unit: TEXT_INPUT_SPECS, parseArgs (-), decodeStrictUtf8, planTextInputs, multi-chunk & EACCES readTextInputs", async () => {
-    // Exact 15 bindings: 12 master + 3 worker
+    // Exact 16 bindings: 13 master + 3 worker
     const masterCount = Object.values(TEXT_INPUT_SPECS.master).reduce(
       (sum, arr) => sum + arr.length,
       0,
@@ -210,8 +210,19 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
       (sum, arr) => sum + arr.length,
       0,
     );
-    assert.equal(masterCount, 12);
+    assert.equal(masterCount, 13);
     assert.equal(workerCount, 3);
+    assert.deepEqual(
+      planTextInputs("master", "set-preferences", { from: "-" }),
+      [
+        {
+          command: "set-preferences",
+          key: "from",
+          source: "-",
+          required: false,
+        },
+      ],
+    );
 
     // parseArgs recognizes standalone "-" for text-candidate flags
     const p1 = parseArgs([

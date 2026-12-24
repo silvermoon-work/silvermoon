@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { parseArgs as parseStrictArgs } from "node:util";
 import {
   BUILTIN_ADAPTER_NAMES as BUILTIN_ADAPTER_NAMES2,
   activateTask,
@@ -35,6 +36,8 @@ import {
   parseArgs as parseArgs3,
   pauseRunner,
   planTextInputs as planTextInputs2,
+  preferencesError,
+  preparePreferencesUpdate,
   prepareWikiDraft as prepareWikiDraft2,
   printOutput as printOutput3,
   readTextInputs as readTextInputs2,
@@ -44,6 +47,7 @@ import {
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir3,
   resolveObject,
+  resolvePreferences,
   resolveSoul,
   resumeRunner,
   retireRole,
@@ -843,6 +847,15 @@ Master Commands:
     list-templates
     show-template       --id <template>
 
+  Preferences (Spirit collaboration only \u2014 not tone, Wiki, or workflow configuration):
+    show-preferences    [--ledger <path> | --project <slug>] [--json]
+    set-preferences     --scope user|project [--ledger <path> | --project <slug>]
+                        (--from <file|-> [--mode extend|replace] | --clear) [--json]
+      User: $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
+      Project: <ledger>/preferences.md; requires an explicit initialized project.
+      Project extend appends to user text; replace hides it even with an empty body.
+      Use templates for formal workflow rules. Workers cannot use these commands.
+
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
@@ -955,6 +968,93 @@ function resolveExplicitSoulLedger(flags) {
   }
   return null;
 }
+async function runPreferencesCli(command, args) {
+  let flags;
+  const writing = command === "set-preferences";
+  try {
+    if (process.env.SILVERMOON_ROLE !== void 0) {
+      throw preferencesError(
+        command,
+        "arguments",
+        "WORKER_FORBIDDEN",
+        "Use a Spirit session, not a Worker."
+      );
+    }
+    let plan, ledgerDir;
+    try {
+      const { values, tokens } = parseStrictArgs({
+        args,
+        tokens: true,
+        options: {
+          ledger: { type: "string" },
+          project: { type: "string" },
+          json: { type: "boolean" },
+          ...writing ? {
+            scope: { type: "string" },
+            from: { type: "string" },
+            mode: { type: "string" },
+            clear: { type: "boolean" }
+          } : {}
+        }
+      });
+      flags = values;
+      const keys = /* @__PURE__ */ new Set();
+      for (const token of tokens) {
+        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
+        keys.add(token.name);
+      }
+      if (flags.project !== void 0 && /[\\/:\0]/.test(flags.project))
+        throw new Error();
+      ledgerDir = resolveExplicitSoulLedger(flags);
+      plan = planTextInputs2("master", command, flags);
+      if (writing && Boolean(flags.clear) === plan.length > 0)
+        throw new Error();
+    } catch {
+      throw preferencesError(
+        command,
+        "arguments",
+        "INVALID_OPTIONS",
+        "Check --help; use one project selector and provide --from <file|-> or --clear for writes."
+      );
+    }
+    if (!writing) {
+      const result = resolvePreferences({ ledgerDir });
+      printOutput3(
+        flags,
+        { ok: true, ...result },
+        ({ user, project, mode, sources, effective }) => [
+          `User: ${user.present ? "present" : "absent"}`,
+          `Project: ${project ? project.present ? "present" : "absent" : "(not selected)"}`,
+          `Mode: ${mode}`,
+          `Sources: ${sources.join(", ") || "(none)"}`,
+          ...effective ? ["", effective] : []
+        ].join("\n")
+      );
+      return;
+    }
+    const update = preparePreferencesUpdate({
+      scope: flags.scope,
+      ledgerDir,
+      mode: flags.mode,
+      clear: flags.clear
+    });
+    let text;
+    try {
+      text = (await readTextInputs2(plan)).from;
+    } catch (error) {
+      const code = error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
+      throw preferencesError(
+        command,
+        flags.scope,
+        code,
+        "Supply readable UTF-8 from a regular file or stdin via --from."
+      );
+    }
+    printOutput3(flags, { ok: true, ...update(text) });
+  } catch (error) {
+    handleCliError3(flags, error);
+  }
+}
 function formatSoulHuman(payload) {
   const lines = [];
   const layerStatus = (layer) => {
@@ -1066,6 +1166,10 @@ async function main() {
   }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
+    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
   const { command, flags } = parseArgs3(rawArgv);

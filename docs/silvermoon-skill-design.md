@@ -22,6 +22,37 @@ context），面对任意领域的目标（软件研发、深度调研、文档�
 
 ---
 
+### Spirit 协作偏好（不参与流程执行）
+
+- `soul.md` 是语气与人设；`preferences.md`
+  是 Spirit 与用户的汇报、同步与编排对齐约定；
+  `wiki/` 是可供 Worker 使用的项目领域知识。三者不相互迁移或隐式同步。
+- Spirit 在开启人机会话、切换项目、或更新偏好后执行 `show-preferences --json`，
+  有项目时显式传 `--ledger <path>` 或 `--project <slug>`；否则仅读用户层。
+  偏好是协作参考，当前明确指示优先；不得自动改塔或代用户审批。读取出错时提示修复
+  或清除对应层，丢弃旧上下文中的偏好，本轮不采用无效偏好。
+- `set-preferences --scope user|project --from <file|->` 仅在明确请求下写入；
+  项目写入须显式定位已初始化的项目。用户文件位于
+  `$SILVERMOON_HOME/preferences.md`
+  （默认 `~/.silvermoon/preferences.md`），项目文件位于
+  `<ledger>/preferences.md`。
+  `extend` 按用户、项目顺序合并；`replace` 只用项目层，即使项目正文为空。
+  `--clear` 仅删除指定层；清除项目层恢复用户继承。文件为严格 UTF-8 Markdown，
+  项目首行可用 `<!-- silvermoon-preferences-mode: extend -->` 或对应的
+  `replace`，
+  CLI 通过 `--mode` 管理该头部。
+- 不向 Worker 提供偏好入口，也不向派发包、环境、Prompt、状态、Runner / Worker
+  输出、事件、指令、上下文笔记、Wiki、Preset 或交付物写入正文、路径提示或私有理由。
+  这是 CLI/派发边界，不是 OS 文件访问沙箱。
+- 经用户另行确认的正式规则仅落到模板中：项目内复用用 `define-template`，跨项目用
+  `export-preset` / `import-preset` 后显式选用；Preset 只分发，不额外覆写模板。
+  事先提出模板、阶段差异与影响范围，未获授权不落盘，不靠逐任务裁剪。
+  “只审需求和验收”仅移除其他阶段的 `user` 审批，保留角色审批、顺序和阶段执行；
+  “本地 CLI 跳过部署”则只设置部署阶段
+  `skipped: true`。两者不夹带偏好原文或理由，
+  不修改已有塔，也不增加流程 JSON 覆写。工作区仍用模板和显式参数，并发仍用
+  `run --concurrency`（默认 3）。
+
 ## 2. 核心领域模型
 
 ### 2.1 四层正交作用域

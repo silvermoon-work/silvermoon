@@ -3,6 +3,7 @@ export * from "./objects.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
 export * from "./soul.mjs";
+export * from "./preferences.mjs";
 export * from "./doctor.mjs";
 export * from "./validate.mjs";
 export * from "./tower.mjs";

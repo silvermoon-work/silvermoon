@@ -37,6 +37,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "set-soul": Object.freeze([
       Object.freeze({ key: "from", required: false }),
     ]),
+    "set-preferences": Object.freeze([
+      Object.freeze({ key: "from", required: false }),
+    ]),
   }),
   worker: Object.freeze({
     "create-task": Object.freeze([
