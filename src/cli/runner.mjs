@@ -10,6 +10,7 @@ import {
   formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
+  getLedgerLockPath,
   getLatestSeq,
   handleCliError,
   loadLedgerState,
@@ -168,7 +169,12 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
   }
 
   const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
-  if (combinedErr.includes("STALE_DISPATCH")) {
+  if (
+    combinedErr.includes("STALE_DISPATCH") ||
+    eventsAfter.some(
+      (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId,
+    )
+  ) {
     return { outcome: "stale", matchedEvent: null };
   }
   if (
@@ -334,14 +340,26 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             batch.push(pkt);
           }
 
-          const seqBefore = getLatestSeq(ledgerDir);
+          // Serialize the freshness check and process start, not the workers' execution.
+          const launches = await withExclusiveLock(
+            getLedgerLockPath(ledgerDir),
+            () => {
+              if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+              return batch.map((pkt) =>
+                spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt)),
+              );
+            },
+          );
+          if (!launches) {
+            failedTaskIds.clear();
+            continue;
+          }
           steps += batch.length;
 
           const results = await Promise.all(
-            batch.map(async (pkt) => {
-              const env = buildChildEnv(pkt);
-              const runRes = await spawnAdapter(adapterInfo, pkt, env);
-              const eventsAfter = readEventsAfter(ledgerDir, seqBefore);
+            batch.map(async (pkt, i) => {
+              const runRes = await launches[i];
+              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
               const classification = classifyDispatchOutcome(
                 pkt,
                 eventsAfter,

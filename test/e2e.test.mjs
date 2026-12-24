@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   cleanupTaskWorktree,
+  composeDispatchPrompt,
+  createTask,
+  importPreset,
+  initProject,
   loadLedgerState,
   resolveAdapter,
   resolveBoundModel,
+  resolveObject,
+  setTower,
 } from "../lib/core.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -72,6 +84,81 @@ process.exit(0);
   writeFileSync(filePath, code, "utf8");
   return filePath;
 }
+
+it("TC-F3: imported software-dev role bundles and effective feature prompts carry the review ownership rules", async () => {
+  const ledgerDir = join(tmpRoot, "review-policy");
+  await initProject({ ledgerDir, slug: "review-policy", goal: "test" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+  const { id } = await createTask({
+    ledgerDir,
+    title: "Effective feature instructions",
+  });
+  await setTower({ ledgerDir, taskId: id, templateId: "feature" });
+  const state = loadLedgerState(ledgerDir);
+  const stages = state.tasks.get(id).tower.stages;
+  for (const role of ["dev", "arch", "qa"]) {
+    const frozen = await resolveObject(ledgerDir, state.roles.get(role).cid);
+    const text = readFileSync(join(frozen, "index.md"), "utf8");
+    assert.match(text, /worker show-task/);
+    assert.match(text, /non-blocker/);
+    assert.match(
+      text,
+      role === "dev" ? /04-implementation\/index\.md/ : /releases the stage/,
+    );
+    assert.doesNotMatch(
+      text,
+      /every reproducible unfixed defect|MUST be filed/,
+    );
+  }
+  const contracts = [
+    [
+      "implementation",
+      "propose",
+      "dev",
+      /all reviews.*fix blockers inline.*Task ID.*deferral reason/i,
+    ],
+    [
+      "implementation",
+      "review",
+      "arch",
+      /reject blockers.*intermediate approval.*releases this stage.*approve-stage --comment/i,
+    ],
+    [
+      "deployment",
+      "review",
+      "qa",
+      /PASS \/ FAIL \/ BLOCKED \/ NOT_RUN.*reject blockers.*releases the stage.*approve-stage --comment/i,
+    ],
+    [
+      "acceptance",
+      "propose",
+      "pm",
+      /Task IDs.*related links.*deferral reasons.*non-blocker/i,
+    ],
+    [
+      "acceptance",
+      "review",
+      "user",
+      /Task IDs.*related links.*reasons.*non-blocker/i,
+    ],
+  ];
+  for (const [stageId, action, role, expected] of contracts) {
+    const stage = stages.find((s) => s.stageId === stageId);
+    const prompt = composeDispatchPrompt({
+      ledgerDir,
+      taskId: id,
+      stageId,
+      action,
+      role,
+      stageContract: stage[action],
+    });
+    assert.match(prompt, expected);
+    assert.doesNotMatch(
+      prompt,
+      /file any unfixed reproducible defects|--disposition|--resolved-by/i,
+    );
+  }
+});
 
 describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Custom Tower, Multi-Harness)", () => {
   it("Scenario A: software-dev preset (feature & bug), git-worktree, Runner dispatchId tracking & user approval", () => {

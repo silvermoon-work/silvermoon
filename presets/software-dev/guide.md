@@ -30,3 +30,21 @@
   coverage).
 - Keep `user` as the approver on `requirements` and `acceptance` unless the user
   explicitly delegates acceptance for a specific task.
+
+## Review Findings and Follow-ups
+
+- Reject blockers with evidence and no separate task. Label suggestions
+  `non-blocker` in the rejection or intermediate approval; neither files a task.
+- On rework, `dev` checks all reviews for the rejected proposal, fixes blockers
+  inline, and either fixes suggestions without filing or creates a related bug
+  backlog task. Record each deferred finding, Task ID, and reason in
+  `04-implementation/index.md`; re-review and acceptance verify the links and
+  reasons without making suggestions gates.
+- Only a reviewer whose approval releases the stage may file a review finding:
+  after checking all reviews, file only independent, reproducible, unfixed
+  existing/out-of-scope bugs and cite IDs in `approve-stage --comment`.
+- Maintainers can use Master
+  `close-task --task <id> --resolution <spec> --reason <file|->` to reconcile
+  obsolete, duplicate, fixed-elsewhere, or wont-fix tasks without claiming
+  delivery. Previously imported roles/templates are frozen and do not receive
+  these instructions automatically.

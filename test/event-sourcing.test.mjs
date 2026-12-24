@@ -5,8 +5,13 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   addDirective,
+  applyEventToRawState,
+  closeTask,
+  computeNextAction,
   configureTower,
   createTask,
+  deactivateTask,
+  deserializeRawState,
   defineRole,
   defineTemplate,
   importPreset,
@@ -22,6 +27,7 @@ import {
   serializeRawState,
   setRoleModel,
   setStageApprovers,
+  updateStage,
   validateRoleId,
   validateTowerSpec,
 } from "../lib/core.mjs";
@@ -40,6 +46,215 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+describe("task.closed persistence and replay", () => {
+  it("TC-B1–B5: appends single audited events, preserves history, and replays snapshots across closure", async () => {
+    const ledgerDir = join(tmpRoot, "ledger-closed");
+    await initProject({ ledgerDir, slug: "closure-replay", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    await setRoleModel({
+      ledgerDir,
+      harness: "copilot",
+      role: "pm",
+      model: "test",
+    });
+    await setRoleModel({
+      ledgerDir,
+      harness: "copilot",
+      role: "arch",
+      model: "test",
+    });
+    const towerJson = (approvers) => ({
+      stages: [{ id: "work", deliverable: "work", proposer: "pm", approvers }],
+    });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const master = await create("Open duplicate target");
+    const delivered = await create("Delivered fix", {
+      towerJson: towerJson([]),
+      activate: true,
+    });
+    const active = await create("Unfinished proposal", {
+      towerJson: towerJson(["arch"]),
+      activate: true,
+    });
+    const inactive = await create("Previously active", {
+      towerJson: towerJson([]),
+      activate: true,
+    });
+    await deactivateTask({ ledgerDir, taskId: inactive.id });
+    const backlog = await create("No tower");
+    const parent = await create("Parent gate", {
+      towerJson: towerJson(["arch"]),
+      activate: true,
+      dependsOn: [active.id],
+    });
+    const child = await create("Blocking child", { parentId: parent.id });
+    const fromDir = makeDraft(
+      join(tmpRoot, "close-replay-draft"),
+      "Keep this proposal",
+    );
+    for (const { id } of [delivered, active]) {
+      await proposeStage({
+        ledgerDir,
+        taskId: id,
+        role: "pm",
+        stageId: "work",
+        fromDir,
+      });
+    }
+
+    const before = loadLedgerState(ledgerDir);
+    const snapshot = serializeRawState(before._raw);
+    const reason = "  核销说明\nWith history.\n";
+    const expected = [
+      [active, "resolved-in", delivered.id],
+      [backlog, "duplicate-to", master.id],
+      [inactive, "wont-fix", null],
+      [child, "obsolete", null],
+    ];
+    const closures = new Map();
+    for (const [{ id }, resolution, targetTaskId] of expected) {
+      const prev = loadLedgerState(ledgerDir);
+      const result = await closeTask({
+        ledgerDir,
+        taskId: id,
+        resolution: targetTaskId ? `${resolution}:${targetTaskId}` : resolution,
+        reason,
+      });
+      const tail = readEvents(ledgerDir).slice(prev.latestSeq);
+      assert.equal(tail.length, 1);
+      const [ev] = tail;
+      assert.equal(ev.type, "task.closed");
+      assert.equal(ev.actor, "silvermoon");
+      assert.equal(ev.seq, prev.latestSeq + 1);
+      assert.ok(Number.isFinite(Date.parse(ev.ts)));
+      assert.deepEqual(ev.payload, {
+        taskId: id,
+        resolution,
+        targetTaskId,
+        reason,
+      });
+      const closure = {
+        resolution,
+        targetTaskId,
+        reason,
+        actor: ev.actor,
+        seq: ev.seq,
+        closedAt: ev.ts,
+      };
+      closures.set(id, closure);
+      const priorTask = prev.tasks.get(id);
+      const dispatchEpoch =
+        priorTask.dispatchEpoch + Number(priorTask.status === "active");
+      assert.deepEqual(result, {
+        taskId: id,
+        status: "closed",
+        dispatchEpoch,
+        seq: ev.seq,
+        closure,
+      });
+      assert.deepEqual(loadLedgerState(ledgerDir).tasks.get(id), {
+        ...priorTask,
+        status: "closed",
+        dispatchEpoch,
+        closure,
+        updatedAt: ev.ts,
+      });
+    }
+    await closeTask({
+      ledgerDir,
+      taskId: master.id,
+      resolution: "obsolete",
+      reason,
+    });
+    await updateStage({
+      ledgerDir,
+      taskId: delivered.id,
+      stageId: "work",
+      patch: { label: "Reopened" },
+      reopen: true,
+    });
+
+    const events = readEvents(ledgerDir);
+    const full = reduceEvents(events);
+    const tailed = reduceEvents(events.slice(snapshot.latestSeq), snapshot);
+    const reloaded = reduceEvents([], serializeRawState(full._raw));
+    const plan = async (state) => {
+      const next = await computeNextAction(state, {
+        ledgerDir,
+        adapter: "copilot",
+        skillRoot,
+      });
+      return next.parallelizable.map(
+        ({ taskId, stageId, action, dispatchEpoch }) => ({
+          taskId,
+          stageId,
+          action,
+          dispatchEpoch,
+        }),
+      );
+    };
+    const next = await plan(full);
+    assert.ok(
+      next.some((p) => p.taskId === parent.id),
+      "closed dependency and blocking child release parent",
+    );
+    for (const replay of [full, tailed, reloaded]) {
+      assert.deepEqual(replay.tasks, full.tasks);
+      assert.deepEqual(await plan(replay), next);
+      for (const [id, closure] of closures)
+        assert.deepEqual(replay.tasks.get(id).closure, closure);
+    }
+    assert.equal(full.tasks.get(delivered.id).status, "active");
+    assert.equal(full.tasks.get(master.id).status, "closed");
+
+    const invalid = (payload, actor = "silvermoon") => ({
+      seq: before.latestSeq + 1,
+      ts: events.at(-1).ts,
+      type: "task.closed",
+      actor,
+      payload: {
+        taskId: active.id,
+        resolution: "obsolete",
+        targetTaskId: null,
+        reason,
+        ...payload,
+      },
+    });
+    for (const ev of [
+      invalid({ targetTaskId: master.id }),
+      invalid({ reason: " \n" }),
+      invalid({}, "dev"),
+    ]) {
+      const raw = deserializeRawState(snapshot);
+      assert.throws(() => applyEventToRawState(raw, ev));
+      assert.deepEqual(serializeRawState(raw), snapshot);
+    }
+    const raw = deserializeRawState(snapshot);
+    raw.tasks.get(parent.id).dispatchEpoch = Number.MAX_SAFE_INTEGER;
+    const unsafe = serializeRawState(raw);
+    assert.throws(
+      () => applyEventToRawState(raw, invalid({ taskId: child.id })),
+      { code: "INVALID_STATE" },
+    );
+    assert.deepEqual(serializeRawState(raw), unsafe);
+    const closedSnapshot = serializeRawState(full._raw);
+    for (const type of [
+      "task.activated",
+      "task.workspace.set",
+      "task.stage.updated",
+      "stage.approved",
+    ]) {
+      const closed = deserializeRawState(closedSnapshot);
+      assert.throws(
+        () => applyEventToRawState(closed, { ...invalid({}), type }),
+        { code: "INVALID_STATE" },
+      );
+      assert.deepEqual(serializeRawState(closed), closedSnapshot);
+    }
+  });
+});
 
 describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validation", () => {
   it("satisfies reduce(allEvents) === reduce(snapshotAtN, eventsAfterN) for every split point N", async () => {

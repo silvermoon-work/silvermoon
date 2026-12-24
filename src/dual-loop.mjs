@@ -14,6 +14,7 @@ import {
   getNearestActiveUpstreamConsensusId,
   getPendingDirectives,
   isStageConsensusValid,
+  isTerminalStatus,
 } from "./tower.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
 
@@ -109,7 +110,7 @@ export async function computeNextAction(
   const allTasks = [...state.tasks.values()].sort((a, b) =>
     compareTaskIds(a.id, b.id),
   );
-  const incomplete = allTasks.filter((t) => t.status !== "completed");
+  const incomplete = allTasks.filter((t) => !isTerminalStatus(t.status));
 
   if (allTasks.length === 0) {
     return {
@@ -123,9 +124,13 @@ export async function computeNextAction(
   }
 
   if (incomplete.length === 0) {
+    const completedCount = allTasks.filter(
+      (t) => t.status === "completed",
+    ).length;
     return {
       kind: "done",
-      completedCount: allTasks.length,
+      completedCount,
+      closedCount: allTasks.length - completedCount,
       latestSeq,
       parallelizable: [],
       needUserItems: [],
@@ -157,17 +162,17 @@ export async function computeNextAction(
     };
   }
 
-  // Filter active tasks whose dependsOn are all completed; schedule leaves before parents
+  // Filter active tasks whose dependencies are terminal; schedule leaves before parents.
   const readyByDeps = activeIncomplete.filter((t) =>
-    (t.dependsOn || []).every(
-      (depId) => state.tasks.get(String(depId))?.status === "completed",
+    (t.dependsOn || []).every((depId) =>
+      isTerminalStatus(state.tasks.get(String(depId))?.status),
     ),
   );
   const leaves = [];
   const parents = [];
   for (const t of readyByDeps) {
     const blocking = getBlockingChildren(state._raw, t.id).filter(
-      (c) => c.status !== "completed",
+      (c) => !isTerminalStatus(c.status),
     );
     if (blocking.length === 0) leaves.push(t);
     else parents.push(t);
@@ -203,7 +208,7 @@ export async function computeNextAction(
     const stage = task.tower.stages[stageIdx];
     const blockingChildren = getBlockingChildren(state._raw, task.id);
     const incompleteBlocking = blockingChildren.filter(
-      (c) => c.status !== "completed",
+      (c) => !isTerminalStatus(c.status),
     );
     const effectiveGateIdx = getEffectiveWaitStageIndex(task);
 

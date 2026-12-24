@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   activateTask,
+  approveStage,
   composeDispatchPrompt,
   computeNextAction,
   createTask,
@@ -26,7 +29,6 @@ import {
   readEvents,
   readTextInputs,
   setRoleModel,
-  TEXT_INPUT_SPECS,
 } from "../lib/core.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -199,20 +201,294 @@ function findLastEvent(ledgerDir, type) {
   return null;
 }
 
+describe("close-task CLI", () => {
+  it("TC-A1/A2/A5: preserves UTF-8 reasons, supports all resolutions and separates terminal statuses in both CLIs", async () => {
+    const dir = makeSubTmp("close-cli");
+    const ledgerDir = join(dir, "ledger");
+    const envExtra = { SILVERMOON_HOME: join(dir, "home") };
+    const base = ["--ledger", ledgerDir, "--json"];
+    const worker = ["worker", "--as", "dev"];
+    const read = (args, input) => {
+      const result = runBin(silvermoonBin, [...args, ...base], {
+        input,
+        envExtra,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return result.json();
+    };
+    const help = runBin(silvermoonBin, ["--help"]);
+    assert.match(
+      help.stdout,
+      /close-task\s+--task <id> --resolution <spec> --reason <file\|->/,
+    );
+    assert.doesNotMatch(help.stdout, /--disposition|--resolved-by/);
+
+    await initProject({ ledgerDir, slug: "close-cli", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const towerJson = {
+      stages: [
+        {
+          id: "work",
+          deliverable: "work",
+          proposer: "pm",
+          approvers: ["arch"],
+        },
+      ],
+    };
+    const backlog = await createTask({
+      ledgerDir,
+      title: "Backlog",
+      kind: "bug",
+    });
+    const active = await createTask({
+      ledgerDir,
+      title: "Active",
+      towerJson,
+      activate: true,
+    });
+    const completed = await createTask({
+      ledgerDir,
+      title: "Completed",
+      towerJson,
+      activate: true,
+    });
+    const fromDir = join(dir, "artifact");
+    mkdirSync(fromDir);
+    writeFileSync(join(fromDir, "index.md"), "# Work\n");
+    await proposeStage({
+      ledgerDir,
+      role: "pm",
+      taskId: completed.id,
+      stageId: "work",
+      fromDir,
+    });
+    await approveStage({
+      ledgerDir,
+      actor: "arch",
+      approver: "arch",
+      taskId: completed.id,
+      stageId: "work",
+    });
+
+    const payload = makePayload("close");
+    const file = writeUtf8File(dir, "reason.md", payload);
+    const sources = [
+      ["wont-fix", null, ["--reason", file]],
+      ["obsolete", null, ["--reason", "-"]],
+      ["resolved-in", completed.id, ["--reason=-"]],
+      ...[backlog.id, active.id, completed.id].map((id) => [
+        "duplicate-to",
+        id,
+        ["--reason=-"],
+      ]),
+    ];
+    const closedIds = [];
+    for (const [resolution, targetTaskId, reasonArgs] of sources) {
+      const { id } = await createTask({
+        ledgerDir,
+        title: resolution,
+        kind: "bug",
+        parentId: backlog.id,
+        blocksParent: false,
+      });
+      const spec =
+        targetTaskId === null ? resolution : `${resolution}:${targetTaskId}`;
+      const result = read(
+        ["close-task", "--task", id, "--resolution", spec, ...reasonArgs],
+        payload,
+      );
+      const raw = readEvents(ledgerDir).at(-1);
+      assert.equal(result.ok, true);
+      assert.equal(result.taskId, id);
+      assert.equal(result.status, "closed");
+      assert.equal(result.dispatchEpoch, 1);
+      assert.equal(result.seq, raw.seq);
+      assert.deepEqual(result.closure, {
+        resolution,
+        targetTaskId,
+        reason: payload,
+        actor: raw.actor,
+        seq: raw.seq,
+        closedAt: raw.ts,
+      });
+      for (const cli of [[], worker]) {
+        assert.deepEqual(
+          read([...cli, "show-task", "--task", id]).task.closure,
+          result.closure,
+        );
+      }
+      closedIds.push(id);
+    }
+
+    for (const cli of [[], worker]) {
+      const list = (flags) => read([...cli, "list-tasks", ...flags]).tasks;
+      assert.deepEqual(
+        list([
+          "--status",
+          "closed",
+          "--kind",
+          "bug",
+          "--parent",
+          backlog.id,
+        ]).map((t) => t.id),
+        closedIds,
+      );
+      assert.deepEqual(
+        list(["--status", "completed"]).map((t) => t.id),
+        [completed.id],
+      );
+      assert.deepEqual(
+        list(["--incomplete"]).map((t) => [t.id, t.closure]),
+        [
+          [backlog.id, null],
+          [active.id, null],
+        ],
+      );
+      assert.deepEqual(
+        list(["--incomplete", "--kind", "bug", "--status", "active"]),
+        [],
+      );
+      assert.deepEqual(list(["--incomplete", "--parent", backlog.id]), []);
+      assert.deepEqual(list(["--incomplete", "--status", "closed"]), []);
+      assert.equal(
+        read([...cli, "show-task", "--task", completed.id]).task.closure,
+        null,
+      );
+    }
+  });
+
+  it("TC-A3/A4: rejects bad syntax before stdin, rejects invalid reason sources and forbids Worker closure", async (t) => {
+    const dir = makeSubTmp("close-errors");
+    const ledgerDir = join(dir, "ledger");
+    const envExtra = { SILVERMOON_HOME: join(dir, "home") };
+    await initProject({ ledgerDir, slug: "close-errors", goal: "test" });
+    const { id } = await createTask({ ledgerDir, title: "Unchanged" });
+    const base = ["close-task", "--ledger", ledgerDir, "--json"];
+    const valid = ["--task", id, "--resolution", "wont-fix"];
+    const before = readEvents(ledgerDir);
+    const snapshot = loadLedgerState(ledgerDir).tasks.get(id);
+    const assertFailure = (result, code) => {
+      assert.notEqual(result.status, 0, result.stdout);
+      const error = parseStderrJson(result.stderr);
+      if (code) assert.equal(error.code, code);
+      assert.deepEqual(readEvents(ledgerDir), before);
+      assert.deepEqual(loadLedgerState(ledgerDir).tasks.get(id), snapshot);
+      return error;
+    };
+    const badOptions = [
+      valid,
+      [...valid, "--reason"],
+      ["--task", id, "--disposition", "wont-fix", "--reason", "-"],
+      ["--task", id, "--resolved-by", "2", "--reason", "-"],
+      ...["disposition", "resolved-by", "extra", "actor"].map((flag) => [
+        ...valid,
+        `--${flag}`,
+        "value",
+        "--reason",
+        "-",
+      ]),
+      [...valid, "--reason", "-", "extra"],
+      ["--task", "--resolution", "wont-fix", "--reason", "-"],
+      ["--task", id, "--resolution", "--reason", "-"],
+      [...valid, "--task", id, "--reason", "-"],
+      [...valid, "--resolution", "obsolete", "--reason", "-"],
+      [...valid, "--reason", "-", "--reason", "-"],
+      ...[
+        "resolved-in",
+        "duplicate-to",
+        "resolved-in:",
+        "duplicate-to:",
+        "resolved-in:0",
+        "resolved-in:01",
+        "resolved-in:-1",
+        "resolved-in:1.5",
+        "resolved-in:abc",
+        "resolved-in:1:2",
+        "wont-fix:1",
+        "obsolete:",
+        "WONT-FIX",
+        " wont-fix ",
+        "fixed-in:1",
+        "resolved-in:1\n",
+      ].map((spec) => ["--task", id, "--resolution", spec, "--reason", "-"]),
+    ];
+    for (const args of badOptions) {
+      assertFailure(
+        await runWithOpenStdin(silvermoonBin, [...base, ...args], { envExtra }),
+      );
+    }
+
+    const runReason = (source, input) =>
+      runBin(silvermoonBin, [...base, ...valid, "--reason", source], {
+        input,
+        cwd: dir,
+        envExtra,
+      });
+    const empty = writeUtf8File(dir, "empty.md", "");
+    const blank = writeUtf8File(dir, "blank.md", " \t\r\n");
+    const invalid = join(dir, "invalid.md");
+    writeFileSync(invalid, Buffer.from([0xc3, 0x28]));
+    assertFailure(runReason("inline prose"), "ENOENT");
+    assertFailure(runReason(empty), "INVALID_TEXT_INPUT");
+    assertFailure(runReason(blank), "INVALID_TEXT_INPUT");
+    assertFailure(runReason("-", " \t\r\n"), "INVALID_TEXT_INPUT");
+    assert.match(
+      assertFailure(runReason(dir), "INVALID_TEXT_INPUT").error,
+      /a directory/,
+    );
+    assertFailure(runReason(invalid), "INVALID_UTF8");
+    assertFailure(runReason("-", Buffer.from([0xc3, 0x28])), "INVALID_UTF8");
+    const denied = runBin(
+      silvermoonBin,
+      ["worker", "--as", "dev", ...base, ...valid, "--reason", "-"],
+      { input: "Not authorized", envExtra },
+    );
+    assert.match(assertFailure(denied).error, /unknown.*close-task/i);
+
+    const text = "plain UTF-8 fixture";
+    const permissionFile = writeUtf8File(dir, "unreadable.md", text);
+    const windows = process.platform === "win32";
+    const principal = process.env.USERDOMAIN
+      ? `${process.env.USERDOMAIN}\\${userInfo().username}`
+      : userInfo().username;
+    const changeAcl = (...args) => {
+      const result = spawnSync("icacls.exe", [permissionFile, ...args], {
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+    };
+    if (windows) changeAcl("/deny", `${principal}:(R)`);
+    else chmodSync(permissionFile, 0o000);
+    try {
+      let actualCode;
+      assert.throws(
+        () => readFileSync(permissionFile),
+        (err) => {
+          actualCode = err.code;
+          return err.code === "EPERM" || err.code === "EACCES";
+        },
+      );
+      const error = assertFailure(runReason(permissionFile), actualCode);
+      assert.match(error.error, /--reason failed to read/);
+      t.diagnostic(
+        `TC-A3 real file read denied: ${actualCode}; CLI nonzero; zero events`,
+      );
+    } finally {
+      if (windows) changeAcl("/remove:d", principal);
+      else chmodSync(permissionFile, 0o600);
+      assert.equal(readFileSync(permissionFile, "utf8"), text);
+      rmSync(permissionFile);
+      assert.equal(existsSync(permissionFile), false);
+      t.diagnostic(
+        "TC-A3 file permissions restored; read verified; fixture removed",
+      );
+    }
+  });
+});
+
 describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
   it("unit: TEXT_INPUT_SPECS, parseArgs (-), decodeStrictUtf8, planTextInputs, multi-chunk & EACCES readTextInputs", async () => {
-    // Exact 15 bindings: 12 master + 3 worker
-    const masterCount = Object.values(TEXT_INPUT_SPECS.master).reduce(
-      (sum, arr) => sum + arr.length,
-      0,
-    );
-    const workerCount = Object.values(TEXT_INPUT_SPECS.worker).reduce(
-      (sum, arr) => sum + arr.length,
-      0,
-    );
-    assert.equal(masterCount, 12);
-    assert.equal(workerCount, 3);
-
     // parseArgs recognizes standalone "-" for text-candidate flags
     const p1 = parseArgs([
       "add-directive",

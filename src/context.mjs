@@ -9,7 +9,12 @@ import {
 import { join, resolve } from "node:path";
 import { computeFileCid } from "./cid.mjs";
 import { copyDirSync } from "./objects.mjs";
-import { withExclusiveLock } from "./events.mjs";
+import { assertDispatchSource } from "./dispatch-source.mjs";
+import {
+  getLedgerLockPath,
+  loadLedgerState,
+  withExclusiveLock,
+} from "./events.mjs";
 import { scaffoldStageBundle } from "./bundle.mjs";
 
 export function getContextFilePath(ledgerDir, taskId, role) {
@@ -307,6 +312,7 @@ export async function commitContextFromDraft({
   draftDir,
   expectedCid = undefined,
   cleanup = false,
+  dispatchPreconditions = null,
 }) {
   const absDraft = resolve(draftDir);
   const ctxDir = join(absDraft, "context");
@@ -328,10 +334,7 @@ export async function commitContextFromDraft({
     : "";
 
   const publishedPath = getContextFilePath(ledgerDir, taskId, role);
-  mkdirSync(resolve(publishedPath, ".."), { recursive: true });
-  const lockPath = `${publishedPath}.lock`;
-
-  const res = await withExclusiveLock(lockPath, async () => {
+  const publish = async () => {
     const headExists = existsSync(publishedPath);
     const headCid = headExists ? await computeFileCid(publishedPath) : null;
     const headContent = headExists ? readFileSync(publishedPath, "utf8") : "";
@@ -377,7 +380,19 @@ export async function commitContextFromDraft({
       cid: newCid,
       cleanedUp: false,
     };
-  });
+  };
+
+  const commit = () => withExclusiveLock(`${publishedPath}.lock`, publish);
+  const res = dispatchPreconditions
+    ? await withExclusiveLock(getLedgerLockPath(ledgerDir), () => {
+        assertDispatchSource(
+          loadLedgerState(ledgerDir),
+          dispatchPreconditions,
+          { allowCompleted: true },
+        );
+        return commit();
+      })
+    : await commit();
 
   if (cleanup) {
     rmSync(absDraft, { recursive: true, force: true });

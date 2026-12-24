@@ -8,6 +8,7 @@ import {
   addDirective,
   approveStage,
   assertValidSoulMode,
+  closeTask,
   compareTaskIds,
   computeNextAction,
   configureTower,
@@ -28,9 +29,12 @@ import {
   importPreset,
   initProject,
   insertStage,
+  isCanonicalTaskId,
+  isTerminalStatus,
   listAvailablePresets,
   loadLedgerState,
   parseArgs,
+  parseTaskResolution,
   pauseRunner,
   planTextInputs,
   prepareWikiDraft,
@@ -125,6 +129,8 @@ Master Commands:
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
+    close-task          --task <id> --resolution <spec> --reason <file|->
+                        spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
     configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
@@ -139,7 +145,7 @@ Master Commands:
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
     show-task           --task <id>
     show-status         [--adapter <harness>]
 
@@ -269,6 +275,7 @@ function formatTaskSummary(task) {
     kind: task.kind,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -341,6 +348,32 @@ function validateSetSoulOptions(flags, hasFromInput) {
   return { scope, mode, clear, ledgerDir };
 }
 
+function validateCloseTaskOptions(flags, args) {
+  if (args.length)
+    throw new Error("close-task does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (
+      !["task", "resolution", "reason", "ledger", "project", "json"].includes(
+        key,
+      )
+    ) {
+      throw new Error(`close-task does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  const taskId = getStrictOptionalString(flags, "task");
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error(
+      "close-task requires --task <id> with a positive decimal task ID.",
+    );
+  }
+  const resolution = getStrictOptionalString(flags, "resolution");
+  parseTaskResolution(resolution);
+  return { taskId, resolution };
+}
+
 async function main() {
   const rawArgv = process.argv.slice(2);
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
@@ -356,13 +389,15 @@ async function main() {
     return;
   }
 
-  const { command, flags } = parseArgs(rawArgv);
+  const { command, args, flags } = parseArgs(rawArgv);
   if (!command || flags.help) {
     printHelp();
     process.exit(0);
   }
 
   try {
+    const closeTaskOptions =
+      command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs("master", command, flags);
     const setSoulOptions =
       command === "set-soul"
@@ -681,6 +716,16 @@ async function main() {
         break;
       }
 
+      case "close-task": {
+        const res = await closeTask({
+          ledgerDir: getLedger(flags),
+          ...closeTaskOptions,
+          reason: textInputs.reason,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
       case "configure-tower": {
         const ledgerDir = getLedger(flags);
         const res = await configureTower({
@@ -838,7 +883,7 @@ async function main() {
             if (kind && t.kind !== kind) return false;
             if (parent && t.parentId !== String(parent)) return false;
             if (status && t.status !== status) return false;
-            if (incomplete && t.status === "completed") return false;
+            if (incomplete && isTerminalStatus(t.status)) return false;
             return true;
           })
           .map((t) => formatTaskSummary(t));

@@ -24,6 +24,13 @@ checks.
   and results in your deliverable bundle.
 - Address rejection findings systematically from the ledger rather than
   guessing.
+- Use `worker show-task --task <id>` to read all `reviews` for the rejected
+  `proposalId`, not just the latest reason. Fix blockers inline and add
+  regression evidence; do not defer them or file separate tasks.
+- For each `non-blocker`, either fix inline and record the result without
+  filing, or use `worker create-task --kind bug --related <id>`. Before
+  resubmitting, record the finding, related Task ID, and deferral reason in
+  `04-implementation/index.md`; reuse an existing ID on retry.
 
 ## Recommended Context Sections
 

@@ -24,6 +24,14 @@ requirements and design invariants.
   implementation review rather than trusting narrative summaries.
 - Check the Tower Roadmap before approving implementation so blocking runtime
   verification is never silently dropped when downstream stages are skipped.
+- Reject a blocker with `reject-stage` and evidence; never create a separate
+  backlog task for it. Label suggestions `non-blocker` without filing when
+  rejecting or approving provisionally; `dev` owns deferral on rework.
+- If your approval releases the stage, check all reviews of the proposal via
+  `worker show-task`. File only independent, reproducible, unfixed existing or
+  out-of-scope bugs and cite their IDs in `approve-stage --comment`. In
+  re-review, verify blocker fixes and deferred IDs, links, and reasons in
+  `04-implementation/index.md`; do not require suggested fixes for approval.
 
 ## Recommended Context Sections
 

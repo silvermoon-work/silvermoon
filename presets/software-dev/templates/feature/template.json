@@ -78,12 +78,12 @@
       "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "02-tech-design/", "03-test-plan/"],
-        "instructions": "Implement production code and automated tests cleanly inside the task's dedicated git worktree/branch. Run build, lint, and automated tests and record changed files, commit SHA, and exact verification output.",
+        "instructions": "Implement and test in the dedicated worktree; record changed files, commit SHA, and exact build, lint, and test evidence. On rework, use worker show-task to read all reviews for the rejected proposalId. Fix blockers inline with regression evidence; never file or defer them. Either fix each non-blocker inline without filing or use worker create-task --kind bug --related <id> and record the finding, Task ID, and deferral reason in 04-implementation/index.md before resubmitting. Reuse an existing ID on retry.",
         "output": "Write index.md (plus test logs) in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Inspect actual code diff, commits, and automated test evidence against requirements and tech-design. Check Tower Roadmap to ensure blocking runtime verification is not dropped if deployment is skipped.",
+        "instructions": "Inspect actual code diff, commits, and test evidence against requirements and tech-design. If deployment is skipped, require blocking runtime evidence here. Reject blockers with evidence via reject-stage; do not file backlog tasks for them. Label suggestions non-blocker with no filing on rejection or intermediate approval. If your approval releases this stage, use worker show-task to check all reviews, file only independent reproducible unfixed existing/out-of-scope bugs as related backlog tasks, and cite IDs in approve-stage --comment. Verify blocker fixes and deferred Task IDs, links, and reasons in 04-implementation/index.md without gating on suggested fixes.",
         "attachments": []
       }
     },
@@ -103,7 +103,7 @@
         "attachments": []
       },
       "review": {
-        "instructions": "Execute manual/runtime verification and record every check honestly in 4-state format (PASS / FAIL / BLOCKED / NOT_RUN) with exact commands, exit codes, and observed evidence. File any unfixed reproducible defects to backlog.",
+        "instructions": "Execute manual/runtime verification; record PASS / FAIL / BLOCKED / NOT_RUN, exact commands, exit codes, and observed evidence. Reject blockers with evidence via reject-stage; do not file backlog tasks on rejection. Label non-blocker suggestions without filing on rejection or intermediate approval. Only if this approval releases the stage, check all reviews with worker show-task, file independent reproducible unfixed existing/out-of-scope bugs as related backlog tasks, and cite their IDs in approve-stage --comment.",
         "attachments": []
       }
     },
@@ -118,12 +118,12 @@
       "waitForChildren": true,
       "propose": {
         "inputs": ["01-requirements/", "04-implementation/", "05-deployment/"],
-        "instructions": "Summarize delivered outcomes, step-by-step user verification instructions for each acceptance criterion, and any known caveats or follow-up backlog tasks.",
+        "instructions": "Summarize delivered outcomes and step-by-step verification for each acceptance criterion. Check deferred findings in 04-implementation/index.md against their Task IDs, related links, and deferral reasons; include confirmed follow-ups without turning non-blocker suggestions into gates.",
         "output": "Write index.md in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Confirm the delivered solution satisfies all acceptance criteria and is ready to close.",
+        "instructions": "Confirm the delivered solution satisfies acceptance criteria. Verify deferred finding Task IDs, related links, and reasons against 04-implementation/index.md; do not require deferred non-blocker fixes for acceptance.",
         "attachments": []
       }
     }
