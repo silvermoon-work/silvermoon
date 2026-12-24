@@ -14,7 +14,7 @@ silvermoon doctor --adapter copilot
 
 ## Structure
 
-- Repository root (`silvermoon@1.0.0-rc.0`) — deliverable
+- Repository root (`silvermoon@1.0.0-rc.1`) — deliverable
   zero-runtime-dependency npm package (`bin/`, `lib/`, `adapters/`, `presets/`,
   `examples/`, `src/`, `test/`, `eval/`)
 - `skills/silvermoon/` — ultra-light version-checking Skill Wrapper (`SKILL.md`,
