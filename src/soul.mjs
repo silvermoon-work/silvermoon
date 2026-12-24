@@ -1,23 +1,19 @@
-import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
-  closeSync,
   existsSync,
-  fsyncSync,
-  lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, normalize, resolve } from "node:path";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
+import {
+  atomicWriteInteractionFile,
+  lstatIfPresent,
+  pathComparisonKey,
+} from "./interaction-files.mjs";
 
 export const SOUL_FILENAME = "soul.md";
 export const SOUL_MODES = ["extend", "replace"];
@@ -68,18 +64,17 @@ function normalizeLineEndings(raw) {
 function canonicalPathForComparison(filePath) {
   const abs = resolve(filePath);
   try {
-    const rp = realpathSync(abs);
-    return process.platform === "win32" ? rp.toLowerCase() : rp;
+    return pathComparisonKey(realpathSync(abs));
   } catch {
     const parent = dirname(abs);
     const base = basename(abs);
     try {
       const rpParent = realpathSync(parent);
       const combined = join(rpParent, base);
-      return process.platform === "win32" ? combined.toLowerCase() : combined;
+      return pathComparisonKey(combined);
     } catch {
       const norm = normalize(abs);
-      return process.platform === "win32" ? norm.toLowerCase() : norm;
+      return pathComparisonKey(norm);
     }
   }
 }
@@ -97,15 +92,8 @@ function assertNotSameSoulFile(userPath, projectPath) {
 }
 
 function assertNotSymlinkIfExists(filePath) {
-  let st;
-  try {
-    st = lstatSync(filePath);
-  } catch (err) {
-    if (err && err.code === "ENOENT") {
-      return null;
-    }
-    throw err;
-  }
+  const st = lstatIfPresent(filePath);
+  if (!st) return null;
   if (st.isSymbolicLink()) {
     throw makeSoulError(
       "SOUL_SYMLINK_FORBIDDEN",
@@ -177,38 +165,10 @@ function atomicWriteSoulFile(
   { restrictOwner = false } = {},
 ) {
   assertNotSymlinkIfExists(targetPath);
-  const dir = dirname(targetPath);
-  const tmpPath = join(
-    dir,
-    `.${SOUL_FILENAME}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`,
-  );
-  const fd = openSync(tmpPath, "wx", restrictOwner ? 0o600 : 0o644);
-  try {
-    writeFileSync(fd, content, "utf8");
-    fsyncSync(fd);
-  } catch (err) {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore close error
-    }
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
-  closeSync(fd);
-  if (restrictOwner) {
-    try {
-      chmodSync(tmpPath, 0o600);
-    } catch {
-      // best-effort on platforms where POSIX modes do not apply
-    }
-  }
-  try {
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  atomicWriteInteractionFile(targetPath, content, {
+    restrictOwner,
+    enforceMode: restrictOwner,
+  });
 }
 
 function removeSoulFileIfExists(targetPath) {

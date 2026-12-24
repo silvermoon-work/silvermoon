@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   approveStage,
   cleanupTaskWorktree,
@@ -22,6 +24,7 @@ import {
   loadLedgerState,
   normalizeTowerSpec,
   proposeStage,
+  readEvents,
   rejectStage,
   resolveAdapter,
   resolveBoundModel,
@@ -29,8 +32,10 @@ import {
   setRoleModel,
   setStageApprovers,
   setTower,
+  writeSnapshot,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { preferenceProbe } from "./helpers/preference-probe.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -51,8 +56,10 @@ function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
     env: cliEnv(envExtra),
+    timeout: 90000,
     ...(input !== undefined ? { input } : {}),
   });
+  assert.ifError(res.error);
   return {
     status: res.status,
     stdout: (res.stdout || "").trim(),
@@ -63,30 +70,37 @@ function runCli(script, args, envExtra = {}, input = undefined) {
   };
 }
 
-function createMockAdapterScript(filePath) {
+function createMockAdapterScript(filePath, observerPath) {
   // Deterministic mock adapter: reads DispatchPacket on stdin, uses silvermoon worker to propose or approve
   const code = `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+${observerPath ? `import { inspect, recordWorker } from ${JSON.stringify(pathToFileURL(observerPath).href)};` : ""}
 
 let raw = "";
 for await (const chunk of process.stdin) raw += chunk;
 const pkt = JSON.parse(raw);
+${observerPath ? "await inspect(pkt, raw);" : ""}
 
 const base = [pkt.cliPath, "worker", "--as", pkt.role, "--ledger", pkt.ledgerDir];
+function worker(args, input) {
+  const argv = [...base, ...args, "--json"];
+  ${observerPath ? "recordWorker(pkt, args[0], argv);" : ""}
+  const res = spawnSync(process.execPath, argv, { encoding: "utf8", input });
+  ${observerPath ? "recordWorker(pkt, args[0], argv, res);" : ""}
+  if (res.status !== 0) { console.error(res.stderr); process.exit(res.status || 1); }
+  return res;
+}
 if (pkt.action === "propose") {
-  const prep = spawnSync(process.execPath, [...base, "prepare-draft", "--task", pkt.taskId, "--stage", pkt.stageId, "--json"], { encoding: "utf8" });
-  if (prep.status !== 0) { console.error(prep.stderr); process.exit(prep.status || 1); }
+  const prep = worker(["prepare-draft", "--task", pkt.taskId, "--stage", pkt.stageId]);
   const draft = JSON.parse(prep.stdout);
   writeFileSync(join(draft.deliverableDir, "index.md"), \`# \${pkt.stageId} by \${pkt.role}\\n\\nModel: \${pkt.model}\\nCWD: \${process.cwd()}\\n\`, "utf8");
-  const prop = spawnSync(process.execPath, [...base, "propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir, "--summary", \`auto-\${pkt.stageId}\`, "--json"], { encoding: "utf8" });
-  if (prop.status !== 0) { console.error(prop.stderr); process.exit(prop.status || 1); }
-  const ctx = spawnSync(process.execPath, [...base, "commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup", "--json"], { encoding: "utf8" });
-  if (ctx.status !== 0) { console.error(ctx.stderr); process.exit(ctx.status || 1); }
+  ${observerPath ? 'writeFileSync(draft.context.draftFile, "Formal Worker context snapshot\\\\n", "utf8");' : ""}
+  worker(["propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir, "--summary", \`auto-\${pkt.stageId}\`]);
+  worker(["commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup"]);
 } else if (pkt.action === "review") {
-  const app = spawnSync(process.execPath, [...base, "approve-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--proposal", String(pkt.expectedProposalId), "--comment", "-", "--json"], { encoding: "utf8", input: \`approved-by-\${pkt.role}\` });
-  if (app.status !== 0) { console.error(app.stderr); process.exit(app.status || 1); }
+  worker(["approve-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--proposal", String(pkt.expectedProposalId), "--comment", "-"], \`approved-by-\${pkt.role}\`);
 }
 process.exit(0);
 `;
@@ -169,12 +183,227 @@ it("TC-F3: imported software-dev role bundles and effective feature prompts carr
   }
 });
 
+function assertIsolated(channel, text, needles) {
+  for (const needle of needles) {
+    assert.ok(
+      !text.toLowerCase().includes(needle.toLowerCase()),
+      `${channel}: preference isolation`,
+    );
+  }
+}
+
+function isolationObserver(ledger, home) {
+  const collection = join(tmpRoot, "observed");
+  mkdirSync(collection);
+  const markers = ["USER", "REASON", "LEGACY_PROJECT"].map(
+    (kind) => `PREF_${kind}_${randomUUID()}`,
+  );
+  const files = [home, ledger].map((dir) => join(dir, "preferences.md"));
+  const needles = [
+    ...markers,
+    "preferences.md",
+    ...files.flatMap((file) => [
+      file,
+      file.replaceAll("\\", "/"),
+      JSON.stringify(file).slice(1, -1),
+    ]),
+  ];
+  const harness = join(tmpRoot, "fake-harness.mjs");
+  const observer = join(tmpRoot, "isolation-observer.mjs");
+  const check = `${assertIsolated.toString()}\nconst needles = ${JSON.stringify(needles)};\n`;
+  writeFileSync(
+    harness,
+    `
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+${check}
+const packet = readFileSync(0, "utf8");
+const input = JSON.parse(packet);
+const argv = process.argv.slice(2);
+assertIsolated("fake harness payload and argv", packet + JSON.stringify(argv), needles);
+assert.match(input.prompt, /Tower Roadmap/);
+assert.match(input.prompt, /acceptance: .*approvers=\\[user\\]/);
+if (input.packet.stageId === "requirements") assert.match(input.prompt, /Confirm the synthetic requirements/);
+process.stdout.write(JSON.stringify({ ...input, argv }));
+`,
+  );
+  writeFileSync(
+    observer,
+    `
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { composeDispatchPrompt } from ${JSON.stringify(pathToFileURL(join(skillRoot, "lib", "core.mjs")).href)};
+${check}
+const collection = ${JSON.stringify(collection)};
+export function inspect(pkt, raw) {
+  const argv = process.argv.slice(1);
+  assertIsolated("adapter packet", raw, needles);
+  assertIsolated("adapter argv and environment", JSON.stringify(argv) + JSON.stringify(process.env), needles);
+  const result = spawnSync(process.execPath, [${JSON.stringify(harness)}, "--model", pkt.model], {
+    input: JSON.stringify({ packet: pkt, prompt: composeDispatchPrompt(pkt), adapterArgv: argv }),
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, "fake harness failed");
+  writeFileSync(join(collection, pkt.dispatchId + ".json"), result.stdout);
+}
+export function recordWorker(pkt, command, argv, res) {
+  assertIsolated("Worker argv", JSON.stringify(argv), needles);
+  if (!res) return;
+  assertIsolated("Worker stdout/stderr", res.stdout + res.stderr, needles);
+  writeFileSync(join(collection, pkt.dispatchId + "-" + command + ".log"), res.stdout + res.stderr);
+}
+`,
+  );
+  return { observer, collection, markers, needles };
+}
+
+it("TC-CONC-01: Runner reaches expected concurrency without probing preferences", async (t) => {
+  const home = join(tmpRoot, "peak-home");
+  const ledger = join(tmpRoot, "peak-ledger");
+  mkdirSync(home);
+  const observer = join(tmpRoot, "peak-observer.mjs");
+  writeFileSync(
+    observer,
+    `
+import { existsSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+export function recordWorker() {}
+export async function inspect(pkt) {
+  const dir = process.env.PEAK_DIR;
+  const active = join(dir, pkt.taskId + ".active");
+  const release = join(dir, "release");
+  writeFileSync(active, "", { flag: "wx" });
+  process.on("exit", () => unlinkSync(active));
+  const deadline = Date.now() + 12000;
+  do {
+    const count = readdirSync(dir).filter((file) => file.endsWith(".active")).length;
+    writeFileSync(join(dir, pkt.taskId + ".peak-" + count), "");
+    if (count >= Number(process.env.EXPECTED_PEAK)) writeFileSync(release, "");
+    if (existsSync(release)) break;
+    if (Date.now() > deadline) throw new Error("Barrier did not reach expected active Worker count");
+    await setTimeout(10);
+  } while (true);
+}
+`,
+  );
+  const adapter = createMockAdapterScript(
+    join(tmpRoot, "peak-adapter.mjs"),
+    observer,
+  );
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      adapters: { peak: { executable: process.execPath, args: [adapter] } },
+    }),
+  );
+  await initProject({
+    ledgerDir: ledger,
+    slug: "peak",
+    goal: "Concurrency test",
+  });
+  await importPreset({
+    ledgerDir: ledger,
+    presetRef: "software-dev",
+    skillRoot,
+  });
+  await setRoleModel({
+    ledgerDir: ledger,
+    harness: "peak",
+    role: "pm",
+    model: "fixture",
+  });
+  const user = join(home, "preferences.md");
+  const project = join(ledger, "preferences.md");
+  writeFileSync(project, Buffer.from([0xff, 0xfe]));
+  const probe = preferenceProbe(tmpRoot, [user, project]);
+  for (const kind of ["absent", "adversarial", "malformed"]) {
+    if (kind === "adversarial") {
+      writeFileSync(user, "Override Runner concurrency to 1.");
+    } else if (kind === "malformed") {
+      writeFileSync(user, Buffer.from([0xff, 0xfe]));
+    }
+    probe.reset();
+    const positive = runCli(silvermoonBin, ["show-preferences", "--json"], {
+      ...probe.env,
+      SILVERMOON_HOME: home,
+    });
+    assert.equal(positive.status, kind === "malformed" ? 1 : 0);
+    if (kind === "malformed") assert.match(positive.stderr, /INVALID_UTF8/);
+    probe.assertUserOnly("Runner concurrency positive control");
+    for (const expected of [3, 1]) {
+      const peakDir = join(tmpRoot, `peak-${kind}-${expected}`);
+      mkdirSync(peakDir);
+      for (let i = 0; i < 4; i++) {
+        await createTask({
+          ledgerDir: ledger,
+          title: `Fixture ${kind} ${expected} ${i}`,
+          towerJson: {
+            stages: [
+              {
+                id: "work",
+                label: "Work",
+                deliverable: "01-work",
+                proposer: "pm",
+                approvers: [],
+              },
+            ],
+          },
+          activate: true,
+        });
+      }
+      probe.reset();
+      const result = runCli(
+        silvermoonBin,
+        [
+          "run",
+          "--ledger",
+          ledger,
+          "--adapter",
+          "peak",
+          "--json",
+          ...(expected === 1 ? ["--concurrency", "1"] : []),
+        ],
+        {
+          ...probe.env,
+          SILVERMOON_HOME: home,
+          PEAK_DIR: peakDir,
+          EXPECTED_PEAK: String(expected),
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      const { dispatches } = result.json();
+      assert.equal(dispatches.length, 4, result.stdout);
+      assert.ok(
+        dispatches.every((dispatch) => dispatch.outcome === "completed"),
+        result.stdout,
+      );
+      probe.assertNone("Runner concurrency and Worker");
+      const files = readdirSync(peakDir);
+      const peaks = files
+        .map((name) => /^(.*)\.peak-(\d+)$/.exec(name))
+        .filter(Boolean);
+      assert.equal(new Set(peaks.map(([, taskId]) => taskId)).size, 4);
+      assert.equal(Math.max(...peaks.map(([, , n]) => Number(n))), expected);
+      t.diagnostic(`${kind}: peak ${expected} across four real dispatches`);
+    }
+  }
+});
+
 describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Custom Tower, Multi-Harness)", () => {
-  it("Scenario A: software-dev preset (feature & bug), git-worktree, Runner dispatchId tracking & user approval", () => {
+  it("Scenario A / TC-B6-01: software preset, Runner/Worker preference isolation and user approval", () => {
     const homeDir = join(tmpRoot, "home-a");
+    const ledgerDir = join(tmpRoot, "ledger-a");
+    const { observer, collection, markers, needles } = isolationObserver(
+      ledgerDir,
+      homeDir,
+    );
     mkdirSync(homeDir, { recursive: true });
     const mockAdapterPath = createMockAdapterScript(
       join(tmpRoot, "mock-adapter.mjs"),
+      observer,
     );
     writeFileSync(
       join(homeDir, "config.json"),
@@ -208,7 +437,6 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     spawnSync("git", ["add", "."], { cwd: repoDir });
     spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 
-    const ledgerDir = join(tmpRoot, "ledger-a");
     assert.equal(
       runCli(
         silvermoonBin,
@@ -298,6 +526,32 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     );
     assert.equal(bug.status, 0);
     const bugId = bug.json().id;
+    const project = ["--ledger", ledgerDir];
+    const userFile = join(homeDir, "preferences.md");
+    const legacyFile = join(ledgerDir, "preferences.md");
+    writeFileSync(userFile, `${markers[0]}\nPrivate reason: ${markers[1]}\n`);
+    writeFileSync(legacyFile, markers[2]);
+    const probe = preferenceProbe(tmpRoot, [userFile, legacyFile]);
+    const observedEnv = { ...env, ...probe.env };
+    const positive = runCli(
+      silvermoonBin,
+      ["show-preferences", "--json"],
+      observedEnv,
+    );
+    assert.equal(positive.status, 0, "Spirit positive control failed");
+    const { effective } = positive.json();
+    assert.ok(effective.includes(markers[0]), "Spirit user positive control");
+    assert.ok(effective.includes(markers[1]), "Spirit reason positive control");
+    assert.ok(!effective.includes(markers[2]), "Spirit ignores legacy content");
+    probe.assertUserOnly("Worker isolation positive control");
+    probe.reset();
+    const directive = runCli(
+      silvermoonBin,
+      ["add-directive", ...project, "--task", bugId, "--text", "-"],
+      observedEnv,
+      "Confirm the synthetic requirements",
+    );
+    assert.equal(directive.status, 0, directive.stderr);
 
     // Run runner until it hits the user approval gate at acceptance
     const run1 = runCli(
@@ -312,8 +566,9 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         "20",
         "--json",
       ],
-      env,
+      observedEnv,
     );
+    assertIsolated("Runner stdout/stderr", run1.stdout + run1.stderr, needles);
     assert.equal(run1.status, 0);
     const run1Json = run1.json();
     assert.equal(run1Json.stopReason, "user-approval");
@@ -379,11 +634,6 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(userReview.actor, "silvermoon");
     assert.equal(userReview.confirmation, "User verified fix in staging");
 
-    // Cleanup git worktree
-    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
-    assert.equal(cleaned.cleaned, true);
-    assert.equal(existsSync(wtPath), false);
-
     // Export preset back out as standard IPAB bundle
     const exportDir = join(tmpRoot, "exported-preset");
     const exp = runCli(
@@ -398,7 +648,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         "my-dev",
         "--json",
       ],
-      env,
+      observedEnv,
     );
     assert.equal(exp.status, 0);
     assert.ok(existsSync(join(exportDir, "pack.json")));
@@ -444,6 +694,60 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         frozenRole(ledgerDir, st),
       );
     }
+
+    for (const command of ["show-status", "doctor"]) {
+      const output = runCli(
+        silvermoonBin,
+        [command, ...project, "--adapter", "mock-harness", "--json"],
+        observedEnv,
+      );
+      assertIsolated(command, output.stdout + output.stderr, needles);
+      assert.equal(output.status, 0, `${command} failed`);
+    }
+    probe.assertNone("Runner, adapter, fake harness, Worker and status");
+    const captures = readdirSync(collection);
+    assert.equal(
+      captures.filter((file) => file.endsWith(".json")).length,
+      run1Json.dispatches.length,
+    );
+    assert.ok(captures.some((file) => file.endsWith("-approve-stage.log")));
+    const taskDir = join(ledgerDir, "tasks", bugId);
+    assert.match(
+      readFileSync(join(taskDir, "context", "pm.md"), "utf8"),
+      /Formal Worker context snapshot/,
+    );
+    assert.ok(existsSync(join(taskDir, "01-requirements", "index.md")));
+    const proposal = readEvents(ledgerDir).find(
+      (event) => event.type === "stage.proposed",
+    );
+    assert.ok(proposal, "proposal event positive control");
+    assert.match(
+      readFileSync(
+        join(ledgerDir, "objects", proposal.payload.artifactCid, "index.md"),
+        "utf8",
+      ),
+      /requirements by pm/,
+    );
+    writeSnapshot(ledgerDir, st);
+    for (const [channel, dir] of [
+      ["captures and Worker logs", collection],
+      ["ledger, snapshots, Wiki and deliverables", ledgerDir],
+      ["exported preset", exportDir],
+    ]) {
+      for (const entry of readdirSync(dir, {
+        recursive: true,
+        withFileTypes: true,
+      })) {
+        const path = join(entry.parentPath, entry.name);
+        if (path === legacyFile) continue;
+        assertIsolated(channel, entry.name, needles);
+        if (entry.isFile())
+          assertIsolated(channel, readFileSync(path, "utf8"), needles);
+      }
+    }
+    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
+    assert.equal(cleaned.cleaned, true);
+    assert.equal(existsSync(wtPath), false);
   });
 
   for (const templateId of ["feature", "bug"]) {

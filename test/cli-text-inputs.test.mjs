@@ -475,8 +475,28 @@ describe("close-task CLI", () => {
 
 describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
   it("unit: TEXT_INPUT_SPECS, parseArgs (-), decodeStrictUtf8, planTextInputs, multi-chunk & EACCES readTextInputs", async () => {
-    assert.equal(Object.values(TEXT_INPUT_SPECS.master).flat().length, 13);
-    assert.equal(Object.values(TEXT_INPUT_SPECS.worker).flat().length, 3);
+    // Exact 17 bindings: 14 master + 3 worker
+    const masterCount = Object.values(TEXT_INPUT_SPECS.master).reduce(
+      (sum, arr) => sum + arr.length,
+      0,
+    );
+    const workerCount = Object.values(TEXT_INPUT_SPECS.worker).reduce(
+      (sum, arr) => sum + arr.length,
+      0,
+    );
+    assert.equal(masterCount, 14);
+    assert.equal(workerCount, 3);
+    assert.deepEqual(
+      planTextInputs("master", "set-preferences", { from: "-" }),
+      [
+        {
+          command: "set-preferences",
+          key: "from",
+          source: "-",
+          required: false,
+        },
+      ],
+    );
 
     // parseArgs recognizes standalone "-" for text-candidate flags
     const p1 = parseArgs([
