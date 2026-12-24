@@ -21,6 +21,7 @@ import {
   initProject,
   loadLedgerState,
   resolveWorkspaceRuntime,
+  resolveStorage,
   setRoleModel,
 } from "../src/core.mjs";
 
@@ -192,15 +193,25 @@ function worktreeState(cwd) {
 
 test("the three real adapters transport the same full prompt to isolated local harnesses", async (t) => {
   const { root, ledgerDir, task } = await setup(t, { worktree: true });
+  const storage = resolveStorage({
+    homeDir: join(root, "home"),
+    ledgerOption: ledgerDir,
+  });
   const state = loadLedgerState(ledgerDir);
   const next = await computeNextAction(state, {
     ledgerDir,
+    storage,
     adapter: "copilot",
   });
   const [pkt] = next.parallelizable;
-  pkt.workspace = resolveWorkspaceRuntime(ledgerDir, state.tasks.get(task.id), {
-    ensure: true,
-  });
+  pkt.workspace = await resolveWorkspaceRuntime(
+    ledgerDir,
+    state.tasks.get(task.id),
+    {
+      ensure: true,
+      storage,
+    },
+  );
   assert.equal(pkt.workspace.mode, "git-worktree");
   const cwd = pkt.workspace.cwd;
   const before = worktreeState(cwd);

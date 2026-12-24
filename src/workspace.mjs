@@ -1,269 +1,593 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
-  rmSync,
-  writeFileSync,
+  realpathSync,
+  unlinkSync,
 } from "node:fs";
-import { join, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import {
+  assertDisjoint,
+  assertStorage,
+  inspectStoragePath,
+  normalizeStoragePath,
+  resolveStorage,
+  slugifyProjectName,
+  storageError,
+} from "./config.mjs";
+import {
+  atomicWriteSync,
+  loadLedgerState,
+  withExclusiveLock,
+} from "./events.mjs";
+import { isCanonicalTaskId } from "./tower.mjs";
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 export function normalizeResourceLockKey(targetPath) {
   const normalized = normalize(resolve(targetPath));
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-export function getTaskWorktreePath(ledgerDir, taskId) {
-  return join(ledgerDir, "tasks", String(taskId), ".worktree");
+export function samePath(a, b) {
+  return (
+    typeof a === "string" &&
+    isAbsolute(a) &&
+    typeof b === "string" &&
+    isAbsolute(b) &&
+    normalizeResourceLockKey(a) === normalizeResourceLockKey(b)
+  );
+}
+
+export function getTaskWorktreePath(worktreeDir, slug, taskId) {
+  if (!isCanonicalTaskId(taskId) || typeof slug !== "string") {
+    throw new Error(
+      "Worktree location requires a project slug and canonical task ID.",
+    );
+  }
+  return normalizeStoragePath(
+    join(slugifyProjectName(slug), `task-${taskId}`),
+    worktreeDir,
+    "worktreeDir",
+  );
 }
 
 export function getTaskWorktreeMetaPath(ledgerDir, taskId) {
-  return join(ledgerDir, "tasks", String(taskId), ".worktree-meta.json");
+  if (!isCanonicalTaskId(taskId)) throw new Error("Invalid worktree task ID.");
+  const taskDir = join(ledgerDir, "tasks", String(taskId));
+  inspectStoragePath("ledger task directory", taskDir, {
+    noLinksBelow: ledgerDir,
+  });
+  return join(taskDir, ".worktree-meta.json");
 }
 
 export function getTaskBranchName(taskId) {
   return `silvermoon/task-${taskId}`;
 }
 
-function runGit(repoDir, args) {
-  const res = spawnSync("git", args, {
-    cwd: repoDir,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+export function workspaceError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+export function mismatch(path, detail) {
+  return workspaceError(
+    "WORKSPACE_MISMATCH",
+    `${path}: ${detail}. Restore the original settings and verify the Git registration manually.`,
+  );
+}
+
+export function git(repo, args, { statuses = [0], path = repo } = {}) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
+  );
+  const res = spawnSync(
+    "git",
+    ["--no-replace-objects", "-c", "core.fsmonitor=false", ...args],
+    {
+      cwd: repo,
+      env: {
+        ...env,
+        GIT_TERMINAL_PROMPT: "0",
+        GCM_INTERACTIVE: "Never",
+        GIT_OPTIONAL_LOCKS: "0",
+        GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+        LC_ALL: "C",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 15_000,
+      maxBuffer: 8 * 1024 * 1024,
+    },
+  );
+  if (res.error || !statuses.includes(res.status)) {
+    const cause =
+      res.error ??
+      Object.assign(
+        new Error(
+          res.stderr?.toString("utf8").trim() ||
+            `Git exited with ${res.status ?? res.signal}`,
+        ),
+        { code: res.status ?? res.signal },
+      );
+    throw storageError(
+      "GIT_FAILED",
+      "git-worktree",
+      path,
+      `git ${args.slice(0, 2).join(" ")}`,
+      cause,
+    );
+  }
+  return res;
+}
+
+export function gitText(repo, args, options) {
+  const text = utf8.decode(git(repo, args, options).stdout);
+  return text.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+}
+
+export function repository(path) {
+  const repoPath = realpathSync(path);
+  const root = gitText(repoPath, ["rev-parse", "--show-toplevel"]);
+  if (!samePath(realpathSync(root), repoPath)) {
+    throw mismatch(path, "configured source is not the Git working tree root");
+  }
+  const gitCommonDir = realpathSync(
+    gitText(repoPath, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]),
+  );
+  return { repoPath, gitCommonDir };
+}
+
+export function withRepositoryLock(repo, fn) {
+  return withExclusiveLock(
+    join(repo.gitCommonDir, "silvermoon-worktrees.lock"),
+    fn,
+  );
+}
+
+export function worktreeList(repo) {
+  const raw = git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout;
+  const records = [];
+  let record = null;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== 0) continue;
+    const line = utf8.decode(raw.subarray(start, i));
+    start = i + 1;
+    if (!line && record) {
+      if (
+        !record.path ||
+        (!record.bare &&
+          !/^(?:[\da-f]{40}|[\da-f]{64})$/.test(record.HEAD ?? ""))
+      ) {
+        throw mismatch(repo, "incomplete Git worktree record");
+      }
+      records.push(record);
+      record = null;
+      continue;
+    }
+    const split = line.indexOf(" ");
+    const key = split === -1 ? line : line.slice(0, split);
+    const value = split === -1 ? true : line.slice(split + 1);
+    if (
+      key === "worktree" &&
+      !record &&
+      typeof value === "string" &&
+      isAbsolute(value)
+    ) {
+      record = { path: value };
+    } else if (
+      record &&
+      ["HEAD", "branch", "bare", "detached", "locked", "prunable"].includes(
+        key,
+      ) &&
+      !Object.hasOwn(record, key)
+    ) {
+      record[key] = value;
+    } else {
+      throw mismatch(repo, "unexpected Git worktree registry format");
+    }
+  }
+  if (record || start !== raw.length || !records.length) {
+    throw mismatch(repo, "incomplete Git worktree registry");
+  }
+  return records;
+}
+
+function readRegularJson(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (!st.isFile()) throw mismatch(path, "expected a regular metadata file");
+  try {
+    const value = JSON.parse(utf8.decode(readFileSync(path)));
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("expected an object");
+    }
+    return value;
+  } catch (cause) {
+    throw mismatch(path, `cannot read metadata: ${cause.message}`);
+  }
+}
+
+export function writeWorkspaceRecord(path, value) {
+  try {
+    atomicWriteSync(path, `${JSON.stringify(value, null, 2)}\n`);
+  } catch (cause) {
+    throw storageError(
+      "PATH_ACCESS",
+      "worktree metadata",
+      path,
+      "Persist",
+      cause,
+    );
+  }
+}
+
+function occupancyPath(ledgerDir, taskId) {
+  return join(
+    dirname(getTaskWorktreeMetaPath(ledgerDir, taskId)),
+    ".worktree-in-use.json",
+  );
+}
+
+export function assertWorktreeIdle(ledgerDir, taskId) {
+  const path = occupancyPath(ledgerDir, taskId);
+  if (lstatSync(path, { throwIfNoEntry: false })) {
+    throw workspaceError(
+      "IN_USE",
+      `Worktree execution has not been confirmed stopped: ${path}. Verify the worker and its children are no longer running.`,
+    );
+  }
+}
+
+export function markWorktreeInUse(ledgerDir, pkt) {
+  assertWorktreeIdle(ledgerDir, pkt.taskId);
+  writeWorkspaceRecord(occupancyPath(ledgerDir, pkt.taskId), {
+    dispatchId: pkt.dispatchId,
+    workspaceRevision: pkt.workspaceRevision,
   });
+}
+
+export function clearWorktreeInUse(ledgerDir, pkt) {
+  const path = occupancyPath(ledgerDir, pkt.taskId);
+  const record = readRegularJson(path);
+  if (
+    record?.dispatchId !== pkt.dispatchId ||
+    record?.workspaceRevision !== pkt.workspaceRevision
+  ) {
+    throw mismatch(path, "dispatch occupancy changed before confirmed exit");
+  }
+  unlinkSync(path);
+}
+
+export function integrationRef(repo, baseRef, branch) {
+  const hasOrigin = gitText(repo, ["remote"]).split(/\r?\n/).includes("origin");
+  const target = baseRef || "main";
+  if (target === "HEAD" || /^[\da-f]{7,64}$/i.test(target)) return null;
+  const requested = target.replace(
+    /^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/,
+    "",
+  );
+  if (requested === branch || requested.startsWith("refs/")) return null;
+  const local = `refs/heads/${requested}`;
+  const tracked = `refs/remotes/origin/${requested}`;
+  const ref = hasOrigin ? tracked : local;
+  if (git(repo, ["check-ref-format", ref], { statuses: [0, 1] }).status !== 0)
+    return null;
+  if (baseRef) {
+    const sym = git(
+      repo,
+      [
+        "rev-parse",
+        "--verify",
+        "--symbolic-full-name",
+        "--end-of-options",
+        baseRef,
+      ],
+      { statuses: [0, 128] },
+    );
+    if (sym.status !== 0 || sym.stderr.length) return null;
+    const resolved = utf8.decode(sym.stdout).replace(/\r?\n$/, "");
+    if (resolved !== local && (!hasOrigin || resolved !== tracked)) return null;
+  }
+  return git(repo, ["show-ref", "--verify", "--quiet", ref], {
+    statuses: [0, 1],
+  }).status === 0
+    ? ref
+    : null;
+}
+
+export function worktreeContext(ledgerDir, task, projectSlug, storage) {
+  assertStorage(storage, ["configHome", "dataDir", "worktreeDir", "ledger"]);
+  const worktreeDir = storage.paths.worktreeDir.path;
+  const worktreePath = getTaskWorktreePath(worktreeDir, projectSlug, task.id);
+  const location = inspectStoragePath("worktreeDir", worktreePath, {
+    noLinksBelow: worktreeDir,
+  });
+  const ledgerRealPath = realpathSync(ledgerDir);
+  const worktreeDirRealPath = inspectStoragePath(
+    "worktreeDir",
+    worktreeDir,
+  ).physical;
+  assertDisjoint("worktreeDir", location.physical, "ledger", ledgerRealPath);
+  const repo = repository(task.workspace.path);
+  assertDisjoint(
+    "worktreeDir",
+    location.physical,
+    "source repository",
+    repo.repoPath,
+  );
   return {
-    ok: res.status === 0,
-    status: res.status,
-    stdout: (res.stdout || "").trim(),
-    stderr: (res.stderr || "").trim(),
-    error: res.error || null,
+    worktreePath,
+    worktreeRealPath: location.physical,
+    exists: location.exists,
+    metaPath: getTaskWorktreeMetaPath(ledgerDir, task.id),
+    expected: {
+      version: 2,
+      taskId: String(task.id),
+      workspaceRevision: task.workspaceRevision,
+      projectSlug,
+      ledgerRealPath,
+      ...repo,
+      worktreeDirRealPath,
+      worktreePath,
+      worktreeRealPath: location.physical,
+      branch: getTaskBranchName(task.id),
+    },
   };
 }
 
-function resolveGitCommonDir(dir) {
-  const res = runGit(dir, ["rev-parse", "--git-common-dir"]);
-  if (!res.ok || !res.stdout) return null;
-  return normalizeResourceLockKey(resolve(dir, res.stdout));
-}
-
-function verifyExistingWorktree({
-  taskId,
-  repoPath,
-  worktreePath,
-  metaPath,
-  expectedBranch,
-  expectedWorkspaceRevision,
-}) {
-  const repoCommon = resolveGitCommonDir(repoPath);
-  const wtCommon = resolveGitCommonDir(worktreePath);
-  if (!repoCommon || !wtCommon || repoCommon !== wtCommon) {
-    const err = new Error(
-      `Existing worktree for task ${taskId} (${worktreePath}) does not belong to target repo ${repoPath} (expected git-common-dir=${repoCommon}, actual=${wtCommon}). Clean up or migrate the worktree explicitly.`,
-    );
-    err.code = "WORKSPACE_MISMATCH";
-    throw err;
-  }
-
-  const headBranch = runGit(worktreePath, [
-    "rev-parse",
-    "--abbrev-ref",
-    "HEAD",
-  ]);
-  if (!headBranch.ok || headBranch.stdout !== expectedBranch) {
-    const err = new Error(
-      `Existing worktree for task ${taskId} is on branch "${headBranch.stdout || "unknown"}" (expected "${expectedBranch}"). Clean up or reset the worktree explicitly.`,
-    );
-    err.code = "WORKSPACE_MISMATCH";
-    throw err;
-  }
-
-  if (!existsSync(metaPath)) {
-    const err = new Error(
-      `Existing worktree for task ${taskId} (${worktreePath}) is missing required metadata file ${metaPath}. Clean up or migrate the worktree explicitly.`,
-    );
-    err.code = "WORKSPACE_MISMATCH";
-    throw err;
-  }
-
-  let meta;
-  try {
-    meta = JSON.parse(readFileSync(metaPath, "utf8"));
-  } catch {
-    meta = null;
+export function readWorktreeRecord(ctx) {
+  const meta = readRegularJson(ctx.metaPath);
+  if (!meta) return null;
+  for (const [key, expected] of Object.entries(ctx.expected)) {
+    const equal = [
+      "ledgerRealPath",
+      "repoPath",
+      "gitCommonDir",
+      "worktreeDirRealPath",
+      "worktreePath",
+      "worktreeRealPath",
+    ].includes(key)
+      ? samePath(meta[key], expected)
+      : meta[key] === expected;
+    if (!equal)
+      throw mismatch(ctx.worktreePath, `recorded ${key} does not match`);
   }
   if (
-    !meta ||
-    typeof meta.repoPath !== "string" ||
-    typeof meta.branch !== "string" ||
-    !Number.isInteger(meta.workspaceRevision) ||
-    normalizeResourceLockKey(meta.repoPath) !==
-      normalizeResourceLockKey(repoPath) ||
-    meta.branch !== expectedBranch ||
-    (expectedWorkspaceRevision !== undefined &&
-      meta.workspaceRevision !== expectedWorkspaceRevision)
+    !["ready", "removing", "prunePending", "removed"].includes(meta.phase) ||
+    typeof meta.gitDir !== "string" ||
+    !isAbsolute(meta.gitDir) ||
+    typeof meta.createdAt !== "string" ||
+    (meta.integrationRef !== null && typeof meta.integrationRef !== "string")
   ) {
-    const err = new Error(
-      `Existing worktree metadata mismatch or corruption for task ${taskId} (recorded repo=${meta?.repoPath}, branch=${meta?.branch}, rev=${meta?.workspaceRevision}; expected repo=${repoPath}, branch=${expectedBranch}, rev=${expectedWorkspaceRevision}). Clean up or migrate the worktree explicitly.`,
-    );
-    err.code = "WORKSPACE_MISMATCH";
-    throw err;
+    throw mismatch(ctx.worktreePath, "invalid worktree metadata");
   }
+  return meta;
 }
 
-/**
- * Resolve runtime execution directory and resource lock key for a single task's workspace.
- * - `none`: neutral `<ledger>/tasks/<id>/`, never inherits Runner cwd.
- * - `dir`: normalized absolute path as `resourceLockKey` for serial scheduling.
- * - `git-worktree`: creates or reuses isolated task worktree & branch on demand.
- */
+export function matchingRegistration(ctx) {
+  const matches = worktreeList(ctx.expected.repoPath)
+    .map((entry, index) => ({ entry, index }))
+    .filter(
+      ({ entry }) =>
+        samePath(entry.path, ctx.worktreePath) ||
+        samePath(
+          inspectStoragePath("registered worktree", entry.path).physical,
+          ctx.worktreeRealPath,
+        ),
+    );
+  if (!matches.length) return null;
+  const [{ entry, index }] = matches;
+  if (
+    matches.length !== 1 ||
+    index === 0 ||
+    entry.bare ||
+    entry.detached ||
+    entry.prunable !== undefined ||
+    entry.branch !== `refs/heads/${ctx.expected.branch}`
+  ) {
+    throw mismatch(
+      ctx.worktreePath,
+      "Git registration is not the expected linked worktree",
+    );
+  }
+  if (entry.locked !== undefined)
+    throw workspaceError(
+      "IN_USE",
+      `Git worktree is locked: ${ctx.worktreePath}`,
+    );
+  return entry;
+}
+
+export function verifyWorktree(ctx, registration, meta) {
+  const { worktreePath, expected } = ctx;
+  if (!ctx.exists || !registration)
+    throw mismatch(
+      worktreePath,
+      "directory and Git registration were not both found",
+    );
+  const root = gitText(worktreePath, ["rev-parse", "--show-toplevel"]);
+  const common = realpathSync(
+    gitText(worktreePath, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ]),
+  );
+  const gitDir = realpathSync(
+    gitText(worktreePath, ["rev-parse", "--absolute-git-dir"]),
+  );
+  const dotGit = join(ctx.worktreeRealPath, ".git");
+  const backlink = utf8
+    .decode(readFileSync(join(gitDir, "gitdir")))
+    .replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+  const branch = gitText(worktreePath, ["symbolic-ref", "HEAD"]);
+  if (
+    !samePath(realpathSync(root), ctx.worktreeRealPath) ||
+    !samePath(common, expected.gitCommonDir) ||
+    !samePath(dirname(gitDir), join(common, "worktrees")) ||
+    !lstatSync(dotGit).isFile() ||
+    !samePath(realpathSync(resolve(gitDir, backlink)), dotGit) ||
+    branch !== registration.branch ||
+    (meta && !samePath(meta.gitDir, gitDir))
+  ) {
+    throw mismatch(worktreePath, "Git directory identity or branch changed");
+  }
+  return gitDir;
+}
+
+function ensureTaskWorktree(ledgerDir, task, projectSlug, storage) {
+  const original = worktreeContext(ledgerDir, task, projectSlug, storage);
+  return withRepositoryLock(original.expected, () => {
+    const ctx = worktreeContext(ledgerDir, task, projectSlug, storage);
+    if (!samePath(ctx.expected.gitCommonDir, original.expected.gitCommonDir)) {
+      throw mismatch(
+        ctx.worktreePath,
+        "source Git directory changed while acquiring the lock",
+      );
+    }
+    assertWorktreeIdle(ledgerDir, task.id);
+    const meta = readWorktreeRecord(ctx);
+    const registration = matchingRegistration(ctx);
+    if (meta) {
+      if (meta.phase !== "ready")
+        throw mismatch(ctx.worktreePath, `record is in phase ${meta.phase}`);
+      verifyWorktree(ctx, registration, meta);
+      return;
+    }
+    if (ctx.exists || registration)
+      throw mismatch(
+        ctx.worktreePath,
+        "missing required metadata for occupied worktree",
+      );
+    const { repoPath, branch } = ctx.expected;
+    if (
+      git(
+        repoPath,
+        ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
+        {
+          statuses: [0, 1],
+        },
+      ).status === 0
+    ) {
+      throw mismatch(
+        ctx.worktreePath,
+        `task branch ${branch} exists without bound metadata`,
+      );
+    }
+    const parent = dirname(ctx.worktreePath);
+    try {
+      mkdirSync(parent, { recursive: true });
+    } catch (cause) {
+      throw storageError("PATH_ACCESS", "worktreeDir", parent, "Create", cause);
+    }
+    const before = worktreeContext(ledgerDir, task, projectSlug, storage);
+    if (
+      before.exists ||
+      !samePath(before.worktreeRealPath, ctx.worktreeRealPath) ||
+      !samePath(before.expected.gitCommonDir, ctx.expected.gitCommonDir)
+    ) {
+      throw mismatch(
+        ctx.worktreePath,
+        "worktree or repository location changed before creation",
+      );
+    }
+    const baseRef = task.workspace.baseRef;
+    const target = integrationRef(repoPath, baseRef, branch);
+    const startPoint = gitText(repoPath, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${baseRef || "HEAD"}^{commit}`,
+    ]);
+    git(
+      repoPath,
+      ["worktree", "add", "-b", branch, "--", ctx.worktreePath, startPoint],
+      { path: ctx.worktreePath },
+    );
+    try {
+      const after = worktreeContext(ledgerDir, task, projectSlug, storage);
+      if (
+        !samePath(after.worktreeRealPath, ctx.worktreeRealPath) ||
+        !samePath(after.expected.gitCommonDir, ctx.expected.gitCommonDir)
+      ) {
+        throw mismatch(
+          ctx.worktreePath,
+          "worktree or repository location changed after creation",
+        );
+      }
+      const gitDir = verifyWorktree(after, matchingRegistration(after), null);
+      writeWorkspaceRecord(ctx.metaPath, {
+        ...after.expected,
+        gitDir,
+        integrationRef: target,
+        createdAt: new Date().toISOString(),
+        phase: "ready",
+      });
+    } catch (cause) {
+      throw storageError(
+        cause.code ?? "WORKSPACE_MISMATCH",
+        "worktreeDir",
+        ctx.worktreePath,
+        "Git created a worktree; verify the retained worktree and metadata manually",
+        cause,
+      );
+    }
+  });
+}
+
 export function resolveWorkspaceRuntime(
   ledgerDir,
   task,
-  { ensure = false } = {},
+  { ensure = false, storage, projectSlug } = {},
 ) {
   const ws = task.workspace || { mode: "none" };
-
-  if (ws.mode === "none") {
-    const taskDir = join(ledgerDir, "tasks", String(task.id));
-    if (ensure) {
-      mkdirSync(taskDir, { recursive: true });
-    }
-    return {
-      mode: "none",
-      cwd: taskDir,
-      resourceLockKey: null,
-      repoPath: null,
-      worktreePath: null,
-      branch: null,
-    };
-  }
-
-  if (ws.mode === "dir") {
-    const absDir = resolve(ws.path);
-    if (ensure && !existsSync(absDir)) {
+  if (ws.mode === "none" || ws.mode === "dir") {
+    const cwd =
+      ws.mode === "none"
+        ? join(ledgerDir, "tasks", String(task.id))
+        : resolve(ws.path);
+    if (ensure && ws.mode === "none") mkdirSync(cwd, { recursive: true });
+    if (ensure && ws.mode === "dir" && !existsSync(cwd)) {
       throw new Error(
-        `Workspace directory does not exist for task ${task.id}: ${absDir}`,
+        `Workspace directory does not exist for task ${task.id}: ${cwd}`,
       );
     }
     return {
-      mode: "dir",
-      cwd: absDir,
-      resourceLockKey: normalizeResourceLockKey(absDir),
-      repoPath: absDir,
+      mode: ws.mode,
+      cwd,
+      resourceLockKey: ws.mode === "dir" ? normalizeResourceLockKey(cwd) : null,
+      repoPath: ws.mode === "dir" ? cwd : null,
       worktreePath: null,
       branch: null,
     };
   }
-
-  if (ws.mode === "git-worktree") {
-    const repoPath = resolve(ws.path);
-    const worktreePath = getTaskWorktreePath(ledgerDir, task.id);
-    const metaPath = getTaskWorktreeMetaPath(ledgerDir, task.id);
-    const branch = getTaskBranchName(task.id);
-
-    if (ensure) {
-      if (!existsSync(repoPath)) {
-        throw new Error(
-          `Git repository does not exist for task ${task.id}: ${repoPath}`,
-        );
-      }
-      if (existsSync(worktreePath)) {
-        verifyExistingWorktree({
-          taskId: task.id,
-          repoPath,
-          worktreePath,
-          metaPath,
-          expectedBranch: branch,
-          expectedWorkspaceRevision: task.workspaceRevision,
-        });
-      } else {
-        mkdirSync(resolve(worktreePath, ".."), { recursive: true });
-        const branchCheck = runGit(repoPath, [
-          "show-ref",
-          "--verify",
-          "--quiet",
-          `refs/heads/${branch}`,
-        ]);
-        let addRes;
-        if (branchCheck.ok) {
-          addRes = runGit(repoPath, ["worktree", "add", worktreePath, branch]);
-        } else {
-          const baseRef = ws.baseRef || "HEAD";
-          addRes = runGit(repoPath, [
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            worktreePath,
-            baseRef,
-          ]);
-        }
-        if (!addRes.ok) {
-          throw new Error(
-            `Failed to create git worktree for task ${task.id} at ${worktreePath}: ${addRes.stderr || addRes.stdout}`,
-          );
-        }
-        const gitCommonDir = resolveGitCommonDir(repoPath);
-        writeFileSync(
-          metaPath,
-          `${JSON.stringify(
-            {
-              taskId: String(task.id),
-              repoPath,
-              gitCommonDir,
-              branch,
-              workspaceRevision: task.workspaceRevision,
-              createdAt: new Date().toISOString(),
-            },
-            null,
-            2,
-          )}\n`,
-          "utf8",
-        );
-      }
-    }
-
-    return {
-      mode: "git-worktree",
-      cwd: worktreePath,
-      resourceLockKey: null, // isolated per-task worktree
-      repoPath,
-      worktreePath,
-      branch,
-    };
-  }
-
-  throw new Error(`Unsupported workspace mode: "${ws.mode}"`);
-}
-
-export function cleanupTaskWorktree(ledgerDir, task) {
-  const ws = task.workspace || { mode: "none" };
-  if (ws.mode !== "git-worktree") {
-    return { cleaned: false, reason: "not-git-worktree" };
-  }
-  const repoPath = resolve(ws.path);
-  const worktreePath = getTaskWorktreePath(ledgerDir, task.id);
-  const metaPath = getTaskWorktreeMetaPath(ledgerDir, task.id);
-  if (!existsSync(worktreePath)) {
-    rmSync(metaPath, { force: true });
-    return { cleaned: false, reason: "absent" };
-  }
-  if (existsSync(repoPath)) {
-    const res = runGit(repoPath, [
-      "worktree",
-      "remove",
-      "--force",
-      worktreePath,
-    ]);
-    if (res.ok) {
-      rmSync(metaPath, { force: true });
-      return { cleaned: true, worktreePath };
-    }
-  }
-  rmSync(worktreePath, { recursive: true, force: true });
-  rmSync(metaPath, { force: true });
-  if (existsSync(repoPath)) {
-    runGit(repoPath, ["worktree", "prune"]);
-  }
-  return { cleaned: true, worktreePath };
+  if (ws.mode !== "git-worktree")
+    throw new Error(`Unsupported workspace mode: "${ws.mode}"`);
+  storage ??= resolveStorage({ ledgerOption: ledgerDir });
+  projectSlug ??= loadLedgerState(ledgerDir).project.slug;
+  assertStorage(storage, ["configHome", "dataDir", "worktreeDir", "ledger"]);
+  const worktreePath = getTaskWorktreePath(
+    storage.paths.worktreeDir.path,
+    projectSlug,
+    task.id,
+  );
+  const runtime = {
+    mode: ws.mode,
+    cwd: worktreePath,
+    resourceLockKey: null,
+    repoPath: resolve(ws.path),
+    worktreePath,
+    branch: getTaskBranchName(task.id),
+  };
+  return ensure
+    ? ensureTaskWorktree(ledgerDir, task, projectSlug, storage).then(
+        () => runtime,
+      )
+    : runtime;
 }

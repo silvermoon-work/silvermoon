@@ -9,6 +9,7 @@ import {
   activateTask,
   addDirective,
   approveStage as approveStage2,
+  assertStorage,
   assertValidSoulMode,
   closeTask,
   compareTaskIds as compareTaskIds2,
@@ -41,13 +42,16 @@ import {
   planTextInputs as planTextInputs2,
   prepareWikiDraft as prepareWikiDraft2,
   printOutput as printOutput3,
+  pruneTaskWorktree,
   readTextInputs as readTextInputs2,
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
   resolveBoundModel,
-  resolveLedgerDir as resolveLedgerDir3,
+  resolveLedgerDir as resolveLedgerDir2,
   resolveObject,
+  resolveStorage as resolveStorage2,
+  requireLedger as requireLedger2,
   resolveSoul,
   resumeRunner,
   retireRole,
@@ -58,6 +62,7 @@ import {
   setTower,
   setWorkspace,
   slugifyProjectName,
+  storageError,
   syncRoleModels,
   updateStage,
   updateWiki as updateWiki2,
@@ -72,6 +77,7 @@ import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
   assertLedgerInitialized,
+  clearWorktreeInUse,
   computeNextAction,
   formatDoctorHuman,
   formatRoleSkillIssue,
@@ -81,12 +87,14 @@ import {
   getLatestSeq,
   handleCliError,
   loadLedgerState,
+  markWorktreeInUse,
   parseArgs,
   parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
-  resolveLedgerDir,
+  requireLedger,
+  resolveStorage,
   resolveWorkspaceRuntime,
   runDoctor,
   waitForLedgerEvent,
@@ -117,7 +125,7 @@ Options:
   -h, --help               Show this help message
 `);
 }
-function buildChildEnv(pkt) {
+function buildChildEnv(pkt, storage) {
   const preconditions = {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
@@ -136,6 +144,7 @@ function buildChildEnv(pkt) {
   };
   return {
     ...process.env,
+    SILVERMOON_HOME: storage.paths.configHome.path,
     SILVERMOON_LEDGER: pkt.ledgerDir,
     SILVERMOON_ROLE: pkt.role,
     SILVERMOON_TASK_ID: String(pkt.taskId),
@@ -172,7 +181,14 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
         stdio: ["pipe", "pipe", "pipe"]
       });
     } catch (err) {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      finish({
+        status: null,
+        signal: null,
+        error: err,
+        stdout,
+        stderr,
+        exited: true
+      });
       return;
     }
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
@@ -181,8 +197,12 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       stderr += chunk;
     });
+    let error = null;
     child.on("error", (err) => {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      error = err;
+    });
+    child.stdin.on("error", (err) => {
+      error ??= err;
     });
     child.on("close", (code, signal) => {
       stderr = stderr.split(/\r?\n/).filter((line) => {
@@ -191,7 +211,14 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
         if (issue) console.warn(formatRoleSkillIssue(issue));
         return false;
       }).join("\n");
-      finish({ status: code, signal, error: null, stdout, stderr });
+      finish({
+        status: code,
+        signal,
+        error,
+        stdout,
+        stderr,
+        exited: !child.pid || signal === null && code !== null
+      });
     });
     try {
       child.stdin.end(JSON.stringify(pkt));
@@ -229,41 +256,18 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     process.exit(0);
   }
   try {
-    const ledgerDir = resolveLedgerDir(
-      getFlagString(flags, "ledger"),
-      getFlagString(flags, "project")
-    );
-    assertLedgerInitialized(ledgerDir);
+    const storage = resolveStorage({
+      ledgerOption: flags.ledger,
+      projectSlug: flags.project
+    });
     const adapterId = getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
-    const adapterInfo = resolveAdapter(adapterId, { skillRoot });
     const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
     const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
     const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
-    if (dryRun) {
-      const state = loadLedgerState(ledgerDir);
-      const next = await computeNextAction(state, {
-        ledgerDir,
-        adapter: adapterInfo.id,
-        skillRoot,
-        maxRejections
-      });
-      printOutput(flags, {
-        ok: true,
-        dryRun: true,
-        adapter: {
-          id: adapterInfo.id,
-          source: adapterInfo.source,
-          executable: adapterInfo.executable,
-          args: adapterInfo.args
-        },
-        nextAction: next
-      });
-      return;
-    }
-    const preflight = runDoctor({ adapter: adapterInfo.id, ledgerDir });
-    if (!preflight.ok) {
+    const preflight = dryRun ? null : runDoctor({ adapter: adapterId, storage, runner: true });
+    if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
         (c) => c.blocking && c.status === "fail"
       );
@@ -288,6 +292,43 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
       }
       process.exit(preflight.exitCode);
     }
+    const storageWarnings = preflight?.checks.filter(
+      (check) => check.status === "warn" && check.id.startsWith("paths.")
+    ) ?? [];
+    if (!flags.json) {
+      for (const warning of storageWarnings)
+        console.warn(`[${warning.code}] ${warning.detail}`);
+    }
+    const ledgerDir = requireLedger(storage);
+    assertLedgerInitialized(ledgerDir);
+    const adapterInfo = resolveAdapter(adapterId, {
+      skillRoot,
+      userConfig: storage.config
+    });
+    const planOptions = {
+      ledgerDir,
+      storage,
+      adapter: adapterInfo.id,
+      adapterInfo,
+      skillRoot,
+      maxRejections
+    };
+    if (dryRun) {
+      const state = loadLedgerState(ledgerDir);
+      const next = await computeNextAction(state, planOptions);
+      printOutput(flags, {
+        ok: true,
+        dryRun: true,
+        adapter: {
+          id: adapterInfo.id,
+          source: adapterInfo.source,
+          executable: adapterInfo.executable,
+          args: adapterInfo.args
+        },
+        nextAction: next
+      });
+      return;
+    }
     const runnerLockPath = join(ledgerDir, ".runner.lock");
     const summary = await withExclusiveLock(
       runnerLockPath,
@@ -299,12 +340,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
         let stopReason = "done";
         while (steps < maxSteps) {
           const state = loadLedgerState(ledgerDir);
-          const next = await computeNextAction(state, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections
-          });
+          const next = await computeNextAction(state, planOptions);
           for (const item of next.needUserItems || []) {
             if (!reportedNeedUserKeys.has(item.dedupKey)) {
               reportedNeedUserKeys.add(item.dedupKey);
@@ -345,20 +381,48 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (usedTasks.has(pkt.taskId)) continue;
             const resKey = pkt.workspace?.resourceLockKey || null;
             if (resKey && usedResourceKeys.has(resKey)) continue;
-            const task = state.tasks.get(pkt.taskId);
-            pkt.workspace = resolveWorkspaceRuntime(ledgerDir, task, {
-              ensure: true
-            });
             usedTasks.add(pkt.taskId);
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
-            () => {
+            async () => {
               if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+              const latest = loadLedgerState(ledgerDir);
+              for (const pkt of batch) {
+                const task = latest.tasks.get(pkt.taskId);
+                if (!task || task.status !== "active" || task.workspaceRevision !== pkt.workspaceRevision)
+                  return null;
+                const workspace = await resolveWorkspaceRuntime(
+                  ledgerDir,
+                  task,
+                  {
+                    ensure: true,
+                    storage,
+                    projectSlug: latest.project.slug
+                  }
+                );
+                if (workspace.cwd !== pkt.workspace.cwd) {
+                  throw new Error(
+                    `Planned workspace changed for task ${pkt.taskId}.`
+                  );
+                }
+                pkt.workspace = workspace;
+              }
+              const marked = [];
+              try {
+                for (const pkt of batch) {
+                  if (pkt.workspace.mode !== "git-worktree") continue;
+                  markWorktreeInUse(ledgerDir, pkt);
+                  marked.push(pkt);
+                }
+              } catch (err) {
+                for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
+                throw err;
+              }
               return batch.map(
-                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt))
+                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage))
               );
             }
           );
@@ -367,9 +431,15 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             continue;
           }
           steps += batch.length;
-          const results = await Promise.all(
+          const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
+              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                await withExclusiveLock(
+                  getLedgerLockPath(ledgerDir),
+                  () => clearWorktreeInUse(ledgerDir, pkt)
+                );
+              }
               const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
               const classification = classifyDispatchOutcome(
                 pkt,
@@ -396,16 +466,14 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
               return record;
             })
           );
-          dispatches.push(...results);
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
+            dispatches.push(result.value);
+          }
         }
         if (steps >= maxSteps && stopReason === "done") {
           const finalState = loadLedgerState(ledgerDir);
-          const finalNext = await computeNextAction(finalState, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections
-          });
+          const finalNext = await computeNextAction(finalState, planOptions);
           if (finalNext.kind !== "done") {
             stopReason = "max-steps";
           }
@@ -416,6 +484,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...storageWarnings.length > 0 && { storageWarnings },
           reportedNeedUserCount: reportedNeedUserKeys.size
         };
       },
@@ -452,7 +521,7 @@ import {
   readContextNote,
   readTextInputs,
   rejectStage,
-  resolveLedgerDir as resolveLedgerDir2,
+  resolveLedgerDir,
   setStageApprovers,
   updateWiki,
   validateRoleId
@@ -617,10 +686,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
   try {
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
-    const ledgerDir = resolveLedgerDir2(
-      getFlagString2(flags, "ledger"),
-      getFlagString2(flags, "project")
-    );
+    const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
     const textInputs = await readTextInputs(textPlan);
     switch (command) {
       case "create-task": {
@@ -895,6 +961,7 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
+    prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
@@ -953,10 +1020,10 @@ function parseWorkspaceFlags(flags, prefix = "workspace-") {
   return ws;
 }
 function getLedger(flags) {
-  return resolveLedgerDir3(
-    getFlagString3(flags, "ledger"),
-    getFlagString3(flags, "project")
-  );
+  return resolveLedgerDir2(flags.ledger, flags.project);
+}
+function getStorage(flags, projectSlug = flags.project) {
+  return resolveStorage2({ ledgerOption: flags.ledger, projectSlug });
 }
 function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
   const raw = flags[key];
@@ -1136,6 +1203,12 @@ async function main() {
     return;
   }
   const { command, args, flags } = parseArgs3(rawArgv);
+  if (command === "prune-worktrees" && flags.help) {
+    console.log(
+      "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible."
+    );
+    return;
+  }
   if (!command || flags.help) {
     printHelp3();
     process.exit(0);
@@ -1150,14 +1223,36 @@ async function main() {
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
-        const slug = getFlagString3(flags, "slug") || getFlagString3(flags, "project");
+        const name = getStrictOptionalString(flags, "slug") ?? getStrictOptionalString(flags, "project");
+        if (name === void 0)
+          throw new Error("init-project requires --slug <slug>.");
+        const slug = slugifyProjectName(name);
         const goal = textInputs.goal ?? "";
-        if (!slug) throw new Error("init-project requires --slug <slug>.");
-        const ledgerDir = resolveLedgerDir3(
-          getFlagString3(flags, "ledger"),
-          slug
-        );
-        const res = await initProject({ ledgerDir, slug, goal });
+        const storage = getStorage(flags, slug);
+        const ledgerDir = requireLedger2(storage);
+        assertStorage(storage, ["ledger"], ["ledger"]);
+        let res;
+        try {
+          res = await initProject({ ledgerDir, slug, goal });
+        } catch (cause) {
+          if (![
+            "EACCES",
+            "EPERM",
+            "EXDEV",
+            "ENAMETOOLONG",
+            "ENOTDIR",
+            "EROFS",
+            "ENOSPC"
+          ].includes(cause.code))
+            throw cause;
+          throw storageError(
+            "PATH_ACCESS",
+            "ledger",
+            ledgerDir,
+            "Initialize",
+            cause
+          );
+        }
         printOutput3(flags, {
           ok: true,
           ledgerDir: res.ledgerDir,
@@ -1596,11 +1691,13 @@ async function main() {
         break;
       }
       case "show-status": {
-        const ledgerDir = getLedger(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger2(storage);
         const state = loadLedgerState3(ledgerDir);
         const adapter = getFlagString3(flags, "adapter");
         const next = await computeNextAction2(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot: skillRoot2
         });
@@ -1632,13 +1729,39 @@ async function main() {
         break;
       }
       case "doctor": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
         const adapter = getFlagString3(flags, "adapter");
-        const report = runDoctor2({ adapter, ledgerDir });
+        const report = runDoctor2({ adapter, storage: getStorage(flags) });
         printOutput3(flags, report, formatDoctorHuman2);
         if (!report.ok) {
           process.exit(report.exitCode);
         }
+        break;
+      }
+      case "prune-worktrees": {
+        const allowed = /* @__PURE__ */ new Set([
+          "ledger",
+          "project",
+          "task",
+          "dry-run",
+          "json"
+        ]);
+        if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+          throw new Error(
+            "Invalid prune-worktrees arguments. See prune-worktrees --help."
+          );
+        }
+        const res = await pruneTaskWorktree({
+          storage: getStorage(flags),
+          taskId: getStrictOptionalString(flags, "task") ?? null,
+          dryRun: getStrictBoolFlag(flags, "dry-run")
+        });
+        printOutput3(
+          flags,
+          res,
+          (report) => `Task ${report.taskId}: ${report.status}${report.worktreePath ? ` (${report.worktreePath})` : ""}${report.reason ? ` [${report.reason}] ${report.hint}` : ""}
+removed=${report.removed}, pruned=${report.pruned}`
+        );
+        if (!res.ok) process.exitCode = 1;
         break;
       }
       case "add-directive": {
@@ -1669,12 +1792,14 @@ async function main() {
         break;
       }
       case "next-action": {
-        const ledgerDir = getLedger(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger2(storage);
         const adapter = getFlagString3(flags, "adapter") || process.env.SILVERMOON_ADAPTER || null;
         const maxRejections = getFlagInt3(flags, "max-rejections", 3);
         const state = loadLedgerState3(ledgerDir);
         const next = await computeNextAction2(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot: skillRoot2,
           maxRejections

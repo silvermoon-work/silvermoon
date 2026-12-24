@@ -5,6 +5,7 @@ import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
   assertLedgerInitialized,
+  clearWorktreeInUse,
   computeNextAction,
   formatDoctorHuman,
   formatRoleSkillIssue,
@@ -14,12 +15,14 @@ import {
   getLatestSeq,
   handleCliError,
   loadLedgerState,
+  markWorktreeInUse,
   parseArgs,
   parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
-  resolveLedgerDir,
+  requireLedger,
+  resolveStorage,
   resolveWorkspaceRuntime,
   runDoctor,
   waitForLedgerEvent,
@@ -53,7 +56,7 @@ Options:
 `);
 }
 
-function buildChildEnv(pkt) {
+function buildChildEnv(pkt, storage) {
   const preconditions = {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
@@ -72,6 +75,7 @@ function buildChildEnv(pkt) {
   };
   return {
     ...process.env,
+    SILVERMOON_HOME: storage.paths.configHome.path,
     SILVERMOON_LEDGER: pkt.ledgerDir,
     SILVERMOON_ROLE: pkt.role,
     SILVERMOON_TASK_ID: String(pkt.taskId),
@@ -114,7 +118,14 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (err) {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      finish({
+        status: null,
+        signal: null,
+        error: err,
+        stdout,
+        stderr,
+        exited: true,
+      });
       return;
     }
 
@@ -124,8 +135,12 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       stderr += chunk;
     });
+    let error = null;
     child.on("error", (err) => {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      error = err;
+    });
+    child.stdin.on("error", (err) => {
+      error ??= err;
     });
     child.on("close", (code, signal) => {
       stderr = stderr
@@ -137,7 +152,14 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
           return false;
         })
         .join("\n");
-      finish({ status: code, signal, error: null, stdout, stderr });
+      finish({
+        status: code,
+        signal,
+        error,
+        stdout,
+        stderr,
+        exited: !child.pid || (signal === null && code !== null),
+      });
     });
 
     try {
@@ -194,15 +216,12 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
   }
 
   try {
-    const ledgerDir = resolveLedgerDir(
-      getFlagString(flags, "ledger"),
-      getFlagString(flags, "project"),
-    );
-    assertLedgerInitialized(ledgerDir);
-
+    const storage = resolveStorage({
+      ledgerOption: flags.ledger,
+      projectSlug: flags.project,
+    });
     const adapterId =
       getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
-    const adapterInfo = resolveAdapter(adapterId, { skillRoot });
 
     const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
     const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
@@ -210,31 +229,11 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
 
-    if (dryRun) {
-      const state = loadLedgerState(ledgerDir);
-      const next = await computeNextAction(state, {
-        ledgerDir,
-        adapter: adapterInfo.id,
-        skillRoot,
-        maxRejections,
-      });
-      printOutput(flags, {
-        ok: true,
-        dryRun: true,
-        adapter: {
-          id: adapterInfo.id,
-          source: adapterInfo.source,
-          executable: adapterInfo.executable,
-          args: adapterInfo.args,
-        },
-        nextAction: next,
-      });
-      return;
-    }
-
     // Fail-fast read-only preflight before acquiring lease or dispatching workers
-    const preflight = runDoctor({ adapter: adapterInfo.id, ledgerDir });
-    if (!preflight.ok) {
+    const preflight = dryRun
+      ? null
+      : runDoctor({ adapter: adapterId, storage, runner: true });
+    if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
         (c) => c.blocking && c.status === "fail",
       );
@@ -259,6 +258,44 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
       }
       process.exit(preflight.exitCode);
     }
+    const storageWarnings =
+      preflight?.checks.filter(
+        (check) => check.status === "warn" && check.id.startsWith("paths."),
+      ) ?? [];
+    if (!flags.json) {
+      for (const warning of storageWarnings)
+        console.warn(`[${warning.code}] ${warning.detail}`);
+    }
+    const ledgerDir = requireLedger(storage);
+    assertLedgerInitialized(ledgerDir);
+    const adapterInfo = resolveAdapter(adapterId, {
+      skillRoot,
+      userConfig: storage.config,
+    });
+    const planOptions = {
+      ledgerDir,
+      storage,
+      adapter: adapterInfo.id,
+      adapterInfo,
+      skillRoot,
+      maxRejections,
+    };
+    if (dryRun) {
+      const state = loadLedgerState(ledgerDir);
+      const next = await computeNextAction(state, planOptions);
+      printOutput(flags, {
+        ok: true,
+        dryRun: true,
+        adapter: {
+          id: adapterInfo.id,
+          source: adapterInfo.source,
+          executable: adapterInfo.executable,
+          args: adapterInfo.args,
+        },
+        nextAction: next,
+      });
+      return;
+    }
 
     const runnerLockPath = join(ledgerDir, ".runner.lock");
 
@@ -273,12 +310,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
 
         while (steps < maxSteps) {
           const state = loadLedgerState(ledgerDir);
-          const next = await computeNextAction(state, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections,
-          });
+          const next = await computeNextAction(state, planOptions);
 
           // Report new deduped need-user items
           for (const item of next.needUserItems || []) {
@@ -330,11 +362,6 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             const resKey = pkt.workspace?.resourceLockKey || null;
             if (resKey && usedResourceKeys.has(resKey)) continue;
 
-            // Ensure workspace runtime is prepared (e.g., create task dir or git-worktree)
-            const task = state.tasks.get(pkt.taskId);
-            pkt.workspace = resolveWorkspaceRuntime(ledgerDir, task, {
-              ensure: true,
-            });
             usedTasks.add(pkt.taskId);
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
@@ -343,10 +370,46 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           // Serialize the freshness check and process start, not the workers' execution.
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
-            () => {
+            async () => {
               if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+              const latest = loadLedgerState(ledgerDir);
+              for (const pkt of batch) {
+                const task = latest.tasks.get(pkt.taskId);
+                if (
+                  !task ||
+                  task.status !== "active" ||
+                  task.workspaceRevision !== pkt.workspaceRevision
+                )
+                  return null;
+                const workspace = await resolveWorkspaceRuntime(
+                  ledgerDir,
+                  task,
+                  {
+                    ensure: true,
+                    storage,
+                    projectSlug: latest.project.slug,
+                  },
+                );
+                if (workspace.cwd !== pkt.workspace.cwd) {
+                  throw new Error(
+                    `Planned workspace changed for task ${pkt.taskId}.`,
+                  );
+                }
+                pkt.workspace = workspace;
+              }
+              const marked = [];
+              try {
+                for (const pkt of batch) {
+                  if (pkt.workspace.mode !== "git-worktree") continue;
+                  markWorktreeInUse(ledgerDir, pkt);
+                  marked.push(pkt);
+                }
+              } catch (err) {
+                for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
+                throw err;
+              }
               return batch.map((pkt) =>
-                spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt)),
+                spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage)),
               );
             },
           );
@@ -356,9 +419,14 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           }
           steps += batch.length;
 
-          const results = await Promise.all(
+          const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
+              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
+                  clearWorktreeInUse(ledgerDir, pkt),
+                );
+              }
               const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
               const classification = classifyDispatchOutcome(
                 pkt,
@@ -389,17 +457,15 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             }),
           );
 
-          dispatches.push(...results);
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
+            dispatches.push(result.value);
+          }
         }
 
         if (steps >= maxSteps && stopReason === "done") {
           const finalState = loadLedgerState(ledgerDir);
-          const finalNext = await computeNextAction(finalState, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections,
-          });
+          const finalNext = await computeNextAction(finalState, planOptions);
           if (finalNext.kind !== "done") {
             stopReason = "max-steps";
           }
@@ -411,6 +477,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...(storageWarnings.length > 0 && { storageWarnings }),
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };
       },

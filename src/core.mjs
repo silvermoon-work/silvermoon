@@ -9,6 +9,7 @@ export * from "./tower.mjs";
 export * from "./events.mjs";
 export * from "./context.mjs";
 export * from "./workspace.mjs";
+export { pruneTaskWorktree } from "./prune-worktrees.mjs";
 export * from "./prompt.mjs";
 export {
   formatRoleSkillIssue,

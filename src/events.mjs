@@ -8,13 +8,14 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import net from "node:net";
-import { join, normalize, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   applyEventsToRawState,
   createEmptyRawState,
@@ -124,16 +125,16 @@ export function listSealedSegments(ledgerDir) {
   return segments;
 }
 
-function atomicWriteSync(targetPath, content) {
+export function atomicWriteSync(targetPath, content) {
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const fd = openSync(tmpPath, "w");
+  const fd = openSync(tmpPath, "wx");
   try {
-    writeFileSync(fd, content, "utf8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmpPath, targetPath);
   } catch (err) {
     rmSync(tmpPath, { force: true });
@@ -351,7 +352,10 @@ function sleepAsync(ms) {
 }
 
 function getOsLockKeyHash(lockPath) {
-  const norm = normalize(resolve(lockPath));
+  const norm = join(
+    realpathSync(dirname(resolve(lockPath))),
+    basename(lockPath),
+  );
   const canonical = process.platform === "win32" ? norm.toLowerCase() : norm;
   return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
 }

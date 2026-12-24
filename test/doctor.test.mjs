@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +17,8 @@ import {
   runDoctor,
   setRoleModel,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
+import { invoke, tempRoot } from "./storage-fixture.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -30,7 +38,7 @@ after(() => {
 function runCli(script, args, envExtra = {}) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...envExtra },
+    env: cliEnv(envExtra),
   });
   return {
     status: res.status,
@@ -41,6 +49,119 @@ function runCli(script, args, envExtra = {}) {
     },
   };
 }
+
+it("TC-DOC-01..04: reports storage provenance in both formats without mutating paths", async (t) => {
+  const root = tempRoot(t, "doctor-storage");
+  const home = join(root, "home");
+  const fakeRun = () => ({ ok: true, stdout: "mock", stderr: "" });
+  const missing = runDoctor({ homeDir: home, runCommand: fakeRun });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.paths.ledger, null);
+  assert.equal(existsSync(home), false);
+  mkdirSync(home);
+  const configPath = join(home, "config.json");
+  const adapters = { fake: { executable: process.execPath } };
+  const write = (value) =>
+    writeFileSync(configPath, JSON.stringify({ adapters, ...value }));
+  const locations = [
+    {
+      source: "cli",
+      ledger: join(root, "explicit"),
+      args: ["--ledger", join(root, "explicit")],
+      vars: { SILVERMOON_LEDGER: join(root, "not-selected") },
+    },
+    {
+      source: "env",
+      ledger: join(root, "env"),
+      args: [],
+      vars: { SILVERMOON_LEDGER: join(root, "env") },
+    },
+    {
+      source: "config",
+      ledger: join(root, "data", "projects", "demo"),
+      args: ["--project", "demo"],
+    },
+    {
+      source: "default",
+      ledger: join(home, "projects", "demo"),
+      args: ["--project", "demo"],
+    },
+  ];
+  write({ dataDir: "../data", worktreeDir: "../short", archiveDir: "../cold" });
+  const snapshot = () => readdirSync(root, { recursive: true }).sort();
+  const before = snapshot();
+  const device = invoke(home, ["doctor", "--adapter", "fake", "--json"]);
+  assert.equal(device.status, 0, device.stderr);
+  assert.equal(JSON.parse(device.stdout).paths.ledger, null);
+  assert.deepEqual(snapshot(), before);
+  for (const { source, ledger, args, vars } of locations) {
+    await initProject({ ledgerDir: ledger, slug: "demo", goal: "test" });
+    write({
+      ...(source !== "default" && { dataDir: "../data" }),
+      worktreeDir: "../short",
+      archiveDir: "../cold",
+    });
+    const snapshotBefore = snapshot();
+    const res = invoke(
+      home,
+      ["doctor", "--adapter", "fake", ...args, "--json"],
+      { env: vars },
+    );
+    const data = JSON.parse(res.stdout);
+    assert.equal(res.status, 0, res.stdout);
+    assert.deepEqual(data.paths.ledger, {
+      path: ledger,
+      source,
+      ...(["default", "config"].includes(source) && { derivedFrom: "dataDir" }),
+    });
+    assert.equal(
+      data.checks.find(({ id }) => id === "ledger.state")?.status,
+      "pass",
+    );
+    const text = invoke(home, ["doctor", "--adapter", "fake", ...args], {
+      env: vars,
+    });
+    assert.equal(text.status, 0, text.stderr);
+    for (const [field, info] of Object.entries(data.paths)) {
+      assert.ok(
+        text.stdout.includes(
+          `${field}: ${info.path} [${info.source}${info.derivedFrom ? ` ← ${info.derivedFrom}` : ""}]`,
+        ),
+        text.stdout,
+      );
+    }
+    assert.deepEqual(snapshot(), snapshotBefore);
+  }
+  const file = join(root, "file");
+  writeFileSync(file, "keep");
+  for (const { archiveDir, code, path } of [
+    { archiveDir: "\0", code: "INVALID_PATH", path: null },
+    { archiveDir: "../file", code: "PATH_ACCESS", path: file },
+    { archiveDir: "../short", code: "PATH_OVERLAP", path: join(root, "short") },
+  ]) {
+    write({ worktreeDir: "../short", archiveDir });
+    const json = invoke(home, ["doctor", "--adapter", "fake", "--json"]);
+    assert.equal(json.status, 3, json.stderr);
+    const report = JSON.parse(json.stdout);
+    assert.equal(report.paths.archiveDir?.path ?? null, path);
+    assert.ok(
+      report.checks.some(
+        (check) => check.id.startsWith("paths.") && check.code === code,
+      ),
+    );
+    const human = invoke(home, ["doctor", "--adapter", "fake"]);
+    assert.equal(human.status, 3);
+    assert.match(human.stdout, /archiveDir/);
+  }
+  const missingValue = invoke(home, ["doctor", "--json", "--ledger"]);
+  assert.equal(missingValue.status, 3);
+  assert.equal(
+    JSON.parse(missingValue.stdout).checks.find(
+      ({ id }) => id === "paths.ledger",
+    ).code,
+    "INVALID_PATH",
+  );
+});
 
 describe("Silvermoon Doctor & Runner Preflight", () => {
   it("runs pure device-level doctor without --ledger, stays read-only, and returns structured JSON", () => {

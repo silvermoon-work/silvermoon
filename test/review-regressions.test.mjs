@@ -35,6 +35,7 @@ import {
   resolveFlockPath,
   resolveObject,
   resolveWorkspaceRuntime,
+  resolveStorage,
   setRoleModel,
   setStageApprovers,
   setTower,
@@ -824,8 +825,13 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     });
     await activateTask({ ledgerDir, taskId: t.id });
     const taskOnRepo1 = loadLedgerState(ledgerDir).tasks.get(t.id);
-    const rt1 = resolveWorkspaceRuntime(ledgerDir, taskOnRepo1, {
+    const storage = resolveStorage({
+      homeDir: join(tmpRoot, "worktree-home"),
+      ledgerOption: ledgerDir,
+    });
+    const rt1 = await resolveWorkspaceRuntime(ledgerDir, taskOnRepo1, {
       ensure: true,
+      storage,
     });
     assert.ok(existsSync(rt1.worktreePath));
 
@@ -836,8 +842,12 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       workspace: { mode: "git-worktree", path: repo2 },
     });
     const taskOnRepo2 = loadLedgerState(ledgerDir).tasks.get(t.id);
-    assert.throws(
-      () => resolveWorkspaceRuntime(ledgerDir, taskOnRepo2, { ensure: true }),
+    await assert.rejects(
+      () =>
+        resolveWorkspaceRuntime(ledgerDir, taskOnRepo2, {
+          ensure: true,
+          storage,
+        }),
       (err) => err.code === "WORKSPACE_MISMATCH",
     );
   });
@@ -1231,15 +1241,22 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
     });
 
     const task = loadLedgerState(ledgerDir).tasks.get(t.id);
-    const rt = resolveWorkspaceRuntime(ledgerDir, task, { ensure: true });
+    const storage = resolveStorage({
+      homeDir: join(tmpRoot, "worktree-home"),
+      ledgerOption: ledgerDir,
+    });
+    const rt = await resolveWorkspaceRuntime(ledgerDir, task, {
+      ensure: true,
+      storage,
+    });
     assert.ok(existsSync(rt.worktreePath));
 
     const metaPath = getTaskWorktreeMetaPath(ledgerDir, t.id);
     assert.ok(existsSync(metaPath));
     unlinkSync(metaPath);
 
-    assert.throws(
-      () => resolveWorkspaceRuntime(ledgerDir, task, { ensure: true }),
+    await assert.rejects(
+      () => resolveWorkspaceRuntime(ledgerDir, task, { ensure: true, storage }),
       (err) => err.code === "WORKSPACE_MISMATCH",
     );
   });

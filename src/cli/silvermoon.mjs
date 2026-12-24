@@ -7,6 +7,7 @@ import {
   activateTask,
   addDirective,
   approveStage,
+  assertStorage,
   assertValidSoulMode,
   closeTask,
   compareTaskIds,
@@ -39,6 +40,7 @@ import {
   planTextInputs,
   prepareWikiDraft,
   printOutput,
+  pruneTaskWorktree,
   readTextInputs,
   readUserConfig,
   recommendModel,
@@ -46,6 +48,8 @@ import {
   resolveBoundModel,
   resolveLedgerDir,
   resolveObject,
+  resolveStorage,
+  requireLedger,
   resolveSoul,
   resumeRunner,
   retireRole,
@@ -56,6 +60,7 @@ import {
   setTower,
   setWorkspace,
   slugifyProjectName,
+  storageError,
   syncRoleModels,
   updateStage,
   updateWiki,
@@ -130,6 +135,7 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
+    prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
@@ -191,10 +197,11 @@ function parseWorkspaceFlags(flags, prefix = "workspace-") {
 }
 
 function getLedger(flags) {
-  return resolveLedgerDir(
-    getFlagString(flags, "ledger"),
-    getFlagString(flags, "project"),
-  );
+  return resolveLedgerDir(flags.ledger, flags.project);
+}
+
+function getStorage(flags, projectSlug = flags.project) {
+  return resolveStorage({ ledgerOption: flags.ledger, projectSlug });
 }
 
 function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
@@ -390,6 +397,12 @@ async function main() {
   }
 
   const { command, args, flags } = parseArgs(rawArgv);
+  if (command === "prune-worktrees" && flags.help) {
+    console.log(
+      "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible.",
+    );
+    return;
+  }
   if (!command || flags.help) {
     printHelp();
     process.exit(0);
@@ -410,15 +423,40 @@ async function main() {
 
     switch (command) {
       case "init-project": {
-        const slug =
-          getFlagString(flags, "slug") || getFlagString(flags, "project");
+        const name =
+          getStrictOptionalString(flags, "slug") ??
+          getStrictOptionalString(flags, "project");
+        if (name === undefined)
+          throw new Error("init-project requires --slug <slug>.");
+        const slug = slugifyProjectName(name);
         const goal = textInputs.goal ?? "";
-        if (!slug) throw new Error("init-project requires --slug <slug>.");
-        const ledgerDir = resolveLedgerDir(
-          getFlagString(flags, "ledger"),
-          slug,
-        );
-        const res = await initProject({ ledgerDir, slug, goal });
+        const storage = getStorage(flags, slug);
+        const ledgerDir = requireLedger(storage);
+        assertStorage(storage, ["ledger"], ["ledger"]);
+        let res;
+        try {
+          res = await initProject({ ledgerDir, slug, goal });
+        } catch (cause) {
+          if (
+            ![
+              "EACCES",
+              "EPERM",
+              "EXDEV",
+              "ENAMETOOLONG",
+              "ENOTDIR",
+              "EROFS",
+              "ENOSPC",
+            ].includes(cause.code)
+          )
+            throw cause;
+          throw storageError(
+            "PATH_ACCESS",
+            "ledger",
+            ledgerDir,
+            "Initialize",
+            cause,
+          );
+        }
         printOutput(flags, {
           ok: true,
           ledgerDir: res.ledgerDir,
@@ -904,11 +942,13 @@ async function main() {
       }
 
       case "show-status": {
-        const ledgerDir = getLedger(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger(storage);
         const state = loadLedgerState(ledgerDir);
         const adapter = getFlagString(flags, "adapter");
         const next = await computeNextAction(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot,
         });
@@ -945,13 +985,43 @@ async function main() {
       }
 
       case "doctor": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
         const adapter = getFlagString(flags, "adapter");
-        const report = runDoctor({ adapter, ledgerDir });
+        const report = runDoctor({ adapter, storage: getStorage(flags) });
         printOutput(flags, report, formatDoctorHuman);
         if (!report.ok) {
           process.exit(report.exitCode);
         }
+        break;
+      }
+
+      case "prune-worktrees": {
+        const allowed = new Set([
+          "ledger",
+          "project",
+          "task",
+          "dry-run",
+          "json",
+        ]);
+        if (
+          args.length ||
+          Object.keys(flags).some((key) => !allowed.has(key))
+        ) {
+          throw new Error(
+            "Invalid prune-worktrees arguments. See prune-worktrees --help.",
+          );
+        }
+        const res = await pruneTaskWorktree({
+          storage: getStorage(flags),
+          taskId: getStrictOptionalString(flags, "task") ?? null,
+          dryRun: getStrictBoolFlag(flags, "dry-run"),
+        });
+        printOutput(
+          flags,
+          res,
+          (report) =>
+            `Task ${report.taskId}: ${report.status}${report.worktreePath ? ` (${report.worktreePath})` : ""}${report.reason ? ` [${report.reason}] ${report.hint}` : ""}\nremoved=${report.removed}, pruned=${report.pruned}`,
+        );
+        if (!res.ok) process.exitCode = 1;
         break;
       }
 
@@ -986,7 +1056,8 @@ async function main() {
       }
 
       case "next-action": {
-        const ledgerDir = getLedger(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger(storage);
         const adapter =
           getFlagString(flags, "adapter") ||
           process.env.SILVERMOON_ADAPTER ||
@@ -995,6 +1066,7 @@ async function main() {
         const state = loadLedgerState(ledgerDir);
         const next = await computeNextAction(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot,
           maxRejections,

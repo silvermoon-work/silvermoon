@@ -7,7 +7,11 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { BUILTIN_ADAPTER_NAMES, getSilvermoonHome } from "./config.mjs";
+import {
+  BUILTIN_ADAPTER_NAMES,
+  resolveStorage,
+  storagePathIssues,
+} from "./config.mjs";
 import { isLedgerInitialized, loadLedgerState } from "./events.mjs";
 
 const MIN_NODE_MAJOR = 20;
@@ -154,12 +158,15 @@ export function runDoctor({
   adapter = null,
   ledgerDir = null,
   homeDir = null,
+  ledgerOption = ledgerDir,
+  projectSlug,
+  storage = resolveStorage({ ledgerOption, projectSlug, homeDir }),
+  runner = false,
   runCommand = defaultRunCommand,
 } = {}) {
   const checks = [];
-  const resolvedHome = homeDir ? resolve(homeDir) : getSilvermoonHome();
-  const configPath = join(resolvedHome, "config.json");
-  const soulPath = join(resolvedHome, "soul.md");
+  const { paths, config, issues } = storage;
+  const configPath = config?.configPath ?? "$SILVERMOON_HOME/config.json";
 
   // 1. node.version
   const nodeVersion = process.versions.node;
@@ -184,102 +191,49 @@ export function runDoctor({
   }
 
   // 2. home.config
-  let configAdapters = {};
-  let configValid = true;
-  if (!existsSync(resolvedHome)) {
+  const configAdapters = config?.adapters ?? {};
+  const configValid = config !== null;
+  const pathIssues = storagePathIssues(paths, {
+    write: ["dataDir", "worktreeDir", "archiveDir"],
+  });
+  for (const { field, error } of [...issues, ...pathIssues]) {
+    const blocking = !(
+      runner &&
+      field === "archiveDir" &&
+      error.code === "PATH_ACCESS"
+    );
+    checks.push({
+      id: field === "home.config" ? field : `paths.${field}`,
+      label: field,
+      status: blocking ? "fail" : "warn",
+      blocking,
+      code: error.code,
+      detail: error.message,
+      ...error.details,
+    });
+  }
+  if (configValid) {
+    const soulPath = join(paths.configHome.path, "soul.md");
+    let soulWarn = null;
+    try {
+      if (existsSync(soulPath)) utf8Decoder.decode(readFileSync(soulPath));
+    } catch (err) {
+      soulWarn = `User soul.md (${soulPath}) is not valid readable UTF-8: ${err.message}`;
+    }
     checks.push({
       id: "home.config",
       label: "Silvermoon home & config",
-      status: "pass",
+      status: soulWarn ? "warn" : "pass",
       blocking: false,
-      detail: `Home directory ${resolvedHome} does not exist yet (will be created on first use).`,
+      detail:
+        soulWarn ??
+        (config.exists
+          ? `Valid config at ${configPath}.`
+          : `No config.json at ${paths.configHome.path} yet.`),
+      ...(soulWarn && {
+        hint: "Fix user soul.md encoding or clear it via `silvermoon set-soul --scope user --clear`.",
+      }),
     });
-  } else {
-    let isDir = false;
-    let statErr = null;
-    try {
-      isDir = statSync(resolvedHome).isDirectory();
-    } catch (err) {
-      statErr = err;
-    }
-
-    if (statErr || !isDir) {
-      configValid = false;
-      checks.push({
-        id: "home.config",
-        label: "Silvermoon home & config",
-        status: "fail",
-        blocking: true,
-        detail: statErr
-          ? `Cannot access SILVERMOON_HOME (${resolvedHome}): ${statErr.message}`
-          : `SILVERMOON_HOME (${resolvedHome}) exists but is not a directory.`,
-        hint: "Ensure SILVERMOON_HOME points to an accessible directory.",
-      });
-    } else {
-      let configFail = null;
-      if (existsSync(configPath)) {
-        try {
-          const raw = readFileSync(configPath, "utf8").replace(/^\uFEFF/, "");
-          const parsed = JSON.parse(raw);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            configFail = `Invalid config.json (${configPath}): root value must be a JSON object.`;
-          } else if (
-            parsed.adapters !== undefined &&
-            (typeof parsed.adapters !== "object" ||
-              parsed.adapters === null ||
-              Array.isArray(parsed.adapters))
-          ) {
-            configFail = `Invalid config.json (${configPath}): "adapters" must be a JSON object.`;
-          } else {
-            configAdapters = parsed.adapters || {};
-          }
-        } catch (err) {
-          configFail = `Invalid JSON in ${configPath}: ${err.message}`;
-        }
-      }
-
-      if (configFail) {
-        configValid = false;
-        checks.push({
-          id: "home.config",
-          label: "Silvermoon home & config",
-          status: "fail",
-          blocking: true,
-          detail: configFail,
-          hint: `Fix or remove ${configPath} so it contains valid JSON with an "adapters" object.`,
-        });
-      } else {
-        let soulWarn = null;
-        if (existsSync(soulPath)) {
-          try {
-            const buf = readFileSync(soulPath);
-            utf8Decoder.decode(buf);
-          } catch (err) {
-            soulWarn = `User soul.md (${soulPath}) is not valid readable UTF-8: ${err.message}`;
-          }
-        }
-        if (soulWarn) {
-          checks.push({
-            id: "home.config",
-            label: "Silvermoon home & config",
-            status: "warn",
-            blocking: false,
-            detail: `Config OK (${resolvedHome}), but ${soulWarn}`,
-            hint: "Fix user soul.md encoding or clear it via `silvermoon set-soul --scope user --clear`.",
-          });
-        } else {
-          checks.push({
-            id: "home.config",
-            label: "Silvermoon home & config",
-            status: "pass",
-            blocking: false,
-            detail: existsSync(configPath)
-              ? `Home directory ${resolvedHome} and config.json are valid.`
-              : `Home directory ${resolvedHome} is accessible (no config.json yet).`,
-          });
-        }
-      }
-    }
   }
 
   // 3. adapter.<id>
@@ -359,9 +313,9 @@ export function runDoctor({
     }
   }
 
-  // 4. ledger.state & workspace.git (only when ledgerDir is explicitly provided)
-  if (ledgerDir) {
-    const absLedger = resolve(ledgerDir);
+  // 4. ledger.state & workspace.git
+  if (paths.ledger && !pathIssues.some(({ field }) => field === "ledger")) {
+    const absLedger = paths.ledger.path;
     if (!isLedgerInitialized(absLedger)) {
       checks.push({
         id: "ledger.state",
@@ -435,6 +389,7 @@ export function runDoctor({
     ok,
     exitCode: ok ? 0 : 3,
     checkedAt: new Date().toISOString(),
+    paths,
     checks,
   };
 }
@@ -444,6 +399,13 @@ export function formatDoctorHuman(report) {
     `Silvermoon Doctor — ${report.ok ? "PASS" : "FAIL"} (exitCode=${report.exitCode})`,
     "",
   ];
+  for (const [field, info] of Object.entries(report.paths)) {
+    lines.push(
+      info
+        ? `${field}: ${info.path} [${info.source}${info.derivedFrom ? ` ← ${info.derivedFrom}` : ""}]`
+        : `${field}: (not resolved)`,
+    );
+  }
   for (const c of report.checks) {
     const tag = c.status.toUpperCase().padEnd(4, " ");
     lines.push(`[${tag}] ${c.id} — ${c.detail}`);

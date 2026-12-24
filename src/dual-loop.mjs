@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { watch } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveAdapter, resolveBoundModel } from "./config.mjs";
+import {
+  resolveAdapter,
+  resolveBoundModel,
+  resolveStorage,
+} from "./config.mjs";
 import { getContextFilePath } from "./context.mjs";
 import { getEventsDir, getLatestSeq } from "./events.mjs";
 import { resolveObject } from "./objects.mjs";
@@ -63,6 +67,8 @@ export async function computeNextAction(
   state,
   {
     ledgerDir: ledgerPath,
+    storage = resolveStorage({ ledgerOption: ledgerPath }),
+    adapterInfo: knownAdapter = null,
     adapter = null,
     skillRoot = resolveSkillRoot(),
     maxRejections = 3,
@@ -84,7 +90,12 @@ export async function computeNextAction(
   let adapterInfo = null;
   if (adapter) {
     try {
-      adapterInfo = resolveAdapter(adapter, { skillRoot });
+      adapterInfo =
+        knownAdapter ??
+        resolveAdapter(adapter, {
+          skillRoot,
+          userConfig: storage.config ?? undefined,
+        });
     } catch (err) {
       const item = {
         reason: "adapter-not-found",
@@ -288,6 +299,8 @@ export async function computeNextAction(
 
     const wsRuntime = resolveWorkspaceRuntime(ledgerDir, task, {
       ensure: false,
+      storage,
+      projectSlug: state.project.slug,
     });
     const upstreamConsensusId = getNearestActiveUpstreamConsensusId(
       task,

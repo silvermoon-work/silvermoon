@@ -205,10 +205,7 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
   try {
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
-    const ledgerDir = resolveLedgerDir(
-      getFlagString(flags, "ledger"),
-      getFlagString(flags, "project"),
-    );
+    const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {

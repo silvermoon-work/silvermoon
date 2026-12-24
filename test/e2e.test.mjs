@@ -11,7 +11,6 @@ import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  cleanupTaskWorktree,
   composeDispatchPrompt,
   createTask,
   importPreset,
@@ -191,7 +190,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     // Create a real local git repository for git-worktree testing
     const repoDir = join(tmpRoot, "sample-repo");
     mkdirSync(repoDir, { recursive: true });
-    spawnSync("git", ["init"], { cwd: repoDir });
+    spawnSync("git", ["init", "-b", "main"], { cwd: repoDir });
     spawnSync("git", ["config", "user.email", "test@example.com"], {
       cwd: repoDir,
     });
@@ -317,7 +316,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     );
 
     // Verify isolated git worktree was created for the bug task
-    const wtPath = join(ledgerDir, "tasks", bugId, ".worktree");
+    const wtPath = join(homeDir, "worktrees", "app-a", `task-${bugId}`);
     assert.ok(existsSync(wtPath), "git-worktree should be created for task");
 
     // Approve acceptance as user via silvermoon master CLI (requires explicit --proposal)
@@ -357,8 +356,14 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(userReview.confirmation, "User verified fix in staging");
 
     // Cleanup git worktree
-    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
-    assert.equal(cleaned.cleaned, true);
+    const cleaned = runCli(
+      silvermoonBin,
+      ["prune-worktrees", "--ledger", ledgerDir, "--task", bugId, "--json"],
+      env,
+    );
+    assert.equal(cleaned.status, 0, cleaned.stdout || cleaned.stderr);
+    assert.equal(cleaned.json().removed, true);
+    assert.equal(cleaned.json().pruned, true);
     assert.equal(existsSync(wtPath), false);
 
     // Export preset back out as standard IPAB bundle

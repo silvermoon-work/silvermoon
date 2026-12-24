@@ -464,7 +464,7 @@ if (input) writeFileSync(${JSON.stringify(launched)}, input);
       model: "fake-model",
     });
 
-    // Intercept the last workspace preparation after planning, before the launch lock.
+    // Close after planning, before the Runner takes the launch lock.
     const coreUrl = pathToFileURL(join(skillRoot, "lib", "core.mjs")).href;
     const boundary = join(home, "boundary.mjs");
     writeFileSync(
@@ -472,24 +472,20 @@ if (input) writeFileSync(${JSON.stringify(launched)}, input);
       `
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { computeNextAction as plan, resolveWorkspaceRuntime as prepare } from ${JSON.stringify(coreUrl)};
+import { computeNextAction as plan } from ${JSON.stringify(coreUrl)};
 export * from ${JSON.stringify(coreUrl)};
-let selected;
 export async function computeNextAction(...args) {
   const next = await plan(...args);
-  selected = next.parallelizable.find((pkt) => pkt.taskId === ${JSON.stringify(task.id)});
-  return next;
-}
-export function resolveWorkspaceRuntime(ledger, task, options) {
-  if (options?.ensure && selected && task.id === selected.taskId) {
+  const selected = next.parallelizable.find((pkt) => pkt.taskId === ${JSON.stringify(task.id)});
+  if (selected) {
     writeFileSync(${JSON.stringify(planned)}, JSON.stringify({ taskId: selected.taskId, dispatchId: selected.dispatchId }));
     const closure = spawnSync(process.execPath, [
-      ${JSON.stringify(bin)}, "close-task", "--ledger", ledger, "--task", task.id,
+      ${JSON.stringify(bin)}, "close-task", "--ledger", selected.ledgerDir, "--task", selected.taskId,
       "--resolution", "obsolete", "--reason", "-", "--json",
     ], { input: "Closed at launch boundary", encoding: "utf8", timeout: 5000 });
     if (closure.status !== 0) throw new Error(closure.stderr || closure.error?.message);
   }
-  return prepare(ledger, task, options);
+  return next;
 }
 `,
     );
