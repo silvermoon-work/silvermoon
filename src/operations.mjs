@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -23,6 +24,7 @@ import {
   storeObject,
   syncWorkingView,
 } from "./objects.mjs";
+import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
   getBlockingChildren,
   getEffectiveWaitStageIndex,
@@ -483,6 +485,37 @@ export async function initProject({ ledgerDir, slug, goal }) {
   };
 }
 
+function assertPresetRoleDirectory(
+  path,
+  { optional = false, empty = false } = {},
+) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat && optional) return false;
+  if (!stat?.isDirectory() || (empty && readdirSync(path).length)) {
+    const rule = empty
+      ? "use an empty export role directory"
+      : "expected a real preset role directory";
+    throw new Error(`${path}: ${rule}.`);
+  }
+  return true;
+}
+
+function validatePresetRoleTrees(presetDir) {
+  const rolesDir = join(presetDir, "roles");
+  const directories = new Set();
+  if (assertPresetRoleDirectory(rolesDir, { optional: true })) {
+    for (const entry of readdirSync(rolesDir, { withFileTypes: true })) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) {
+        const path = join(rolesDir, entry.name);
+        assertPresetRoleDirectory(path);
+        validateRoleSkillTree(path);
+        directories.add(entry.name);
+      }
+    }
+  }
+  return directories;
+}
+
 export async function importPreset({
   ledgerDir,
   presetRef,
@@ -511,6 +544,12 @@ export async function importPreset({
   }
 
   const renameMap = parseRenameMap(renames);
+  const roleDirectories = validatePresetRoleTrees(presetDir);
+  for (const rId of pack.roles || []) {
+    if (!roleDirectories.has(rId)) {
+      throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
+    }
+  }
   const presetObj = await storeObject(absLedger, presetDir);
 
   // Store every role and template bundle into immutable objects/<cid>/ first
@@ -733,12 +772,22 @@ export async function exportPreset({
   );
   const templates = [...state.templates.values()];
 
+  const rolesDir = join(absOut, "roles");
+  assertPresetRoleDirectory(rolesDir, { optional: true });
+  const roleCopies = [];
+  for (const r of activeRoles) {
+    const objDir = await resolveObject(absLedger, r.cid);
+    validateRoleSkillTree(objDir);
+    const destination = join(rolesDir, r.id);
+    assertPresetRoleDirectory(destination, { optional: true, empty: true });
+    roleCopies.push({ objDir, destination });
+  }
+
   mkdirSync(join(absOut, "roles"), { recursive: true });
   mkdirSync(join(absOut, "templates"), { recursive: true });
 
-  for (const r of activeRoles) {
-    const objDir = await resolveObject(absLedger, r.cid);
-    copyDirSync(objDir, join(absOut, "roles", r.id));
+  for (const { objDir, destination } of roleCopies) {
+    copyDirSync(objDir, destination);
   }
   for (const t of templates) {
     const objDir = await resolveObject(absLedger, t.cid);
@@ -776,6 +825,7 @@ export async function exportPreset({
     entry: "guide.md",
   });
 
+  validatePresetRoleTrees(absOut);
   const stored = await storeObject(absLedger, absOut);
   return {
     outputDir: absOut,
@@ -796,6 +846,7 @@ export async function defineRole({
 }) {
   const absLedger = resolve(ledgerDir);
   const absFrom = resolve(fromDir);
+  validateRoleSkillTree(absFrom);
   const meta = readRoleFromDir(absFrom, {
     id,
     title,

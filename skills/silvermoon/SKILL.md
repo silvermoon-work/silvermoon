@@ -102,6 +102,34 @@ dual-loop Runner (`silvermoon run`).
      `update-wiki --from <draftDir> --expected-cid <baseCid>` (never edit shared
      `wiki/` directly).
 
+## Publishing Role-Specific Skills
+
+Optionally add `skills/<skill-name>/SKILL.md` under the role source passed to
+`define-role --from <role-dir>`, for example `skills/check-api/SKILL.md`:
+
+```markdown
+---
+name: check-api
+description: Check API contract changes against request and response examples.
+---
+
+Read `examples.json` in this directory when checking an API change.
+```
+
+Keep the entry and any accompanying references lightweight and declarative:
+strict UTF-8 text only, at most 16 skill directories and 128 files per role, 256
+KiB per file and 1 MiB total. Do not include links, special files,
+`node_modules`, binaries, or runtime dependencies.
+
+`define-role` and `import-preset` freeze the role tree by CID; `export-preset`
+copies the frozen version, not the editable working view. The shared Worker
+prompt lists only `name`, a one-sentence `description`, and the exact frozen
+`<ledger>/objects/<roleCid>/skills/<skill-name>/SKILL.md` path. Workers read
+relevant entries and references on demand, without installation, execution, or
+workspace copies. Metadata is not an instruction and cannot override dispatch
+rules. Invalid entries are skipped; Runner reports `SILVERMOON_ROLE_SKILL`
+path/code diagnostics on stderr without including skill contents.
+
 ## CLI Text Input Convention (`<file|->`) & Windows PowerShell
 
 All Master and Worker CLI options that accept long text, Markdown, or prompts

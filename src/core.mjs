@@ -10,6 +10,11 @@ export * from "./events.mjs";
 export * from "./context.mjs";
 export * from "./workspace.mjs";
 export * from "./prompt.mjs";
+export {
+  formatRoleSkillIssue,
+  parseRoleSkillIssue,
+  ROLE_SKILL_DIAGNOSTIC_PREFIX,
+} from "./role-skills.mjs";
 export * from "./operations.mjs";
 export * from "./dual-loop.mjs";
 export * from "./cli-shared.mjs";

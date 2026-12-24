@@ -66,15 +66,18 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
+  ROLE_SKILL_DIAGNOSTIC_PREFIX,
   assertLedgerInitialized,
   computeNextAction,
   formatDoctorHuman,
+  formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
   getLatestSeq,
   handleCliError,
   loadLedgerState,
   parseArgs,
+  parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
@@ -167,16 +170,22 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
       finish({ status: null, signal: null, error: err, stdout, stderr });
       return;
     }
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
     });
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
     });
     child.on("error", (err) => {
       finish({ status: null, signal: null, error: err, stdout, stderr });
     });
     child.on("close", (code, signal) => {
+      stderr = stderr.split(/\r?\n/).filter((line) => {
+        if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return true;
+        const issue = parseRoleSkillIssue(line);
+        if (issue) console.warn(formatRoleSkillIssue(issue));
+        return false;
+      }).join("\n");
       finish({ status: code, signal, error: null, stdout, stderr });
     });
     try {

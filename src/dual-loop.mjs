@@ -61,12 +61,13 @@ function buildNeedUserDedupKey({
 export async function computeNextAction(
   state,
   {
-    ledgerDir,
+    ledgerDir: ledgerPath,
     adapter = null,
     skillRoot = resolveSkillRoot(),
     maxRejections = 3,
   } = {},
 ) {
+  const ledgerDir = ledgerPath && resolve(ledgerPath);
   const latestSeq = state.latestSeq ?? state.eventCount ?? 0;
 
   if (state.runner?.paused) {
