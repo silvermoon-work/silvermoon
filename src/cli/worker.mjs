@@ -11,7 +11,6 @@ import {
   getFlagString,
   getTaskTagList,
   handleCliError,
-  isTerminalStatus,
   loadLedgerState,
   parseArgs,
   planTextInputs,

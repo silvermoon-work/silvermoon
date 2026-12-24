@@ -518,7 +518,6 @@ import {
   getFlagString as getFlagString2,
   getTaskTagList,
   handleCliError as handleCliError2,
-  isTerminalStatus,
   loadLedgerState as loadLedgerState2,
   parseArgs as parseArgs2,
   planTextInputs,
