@@ -61,6 +61,21 @@ finding, Task ID, and deferral reason in the implementation deliverable
 records and links, not the implementation of deferred suggestions. Check related
 tasks and prior evidence before filing; on retry reuse an existing ID.
 
+### Review Convergence Discipline
+
+- **First review (no drip-feeding):** Review the whole proposal against the
+  stage contract. If rejecting, list all blocking defects with evidence in one
+  `reject-stage --reason`; do not stop at the first blocker.
+- **Re-review (no moving goalposts):** Check that the previous rejection's
+  blockers are resolved, verify any required follow-up records, and review the
+  revision for new blocking regressions. Do not reopen unchanged scope, raise
+  the approval bar, or promote nits to blockers.
+- **Planning proportionality:** For planning stages such as `test-plan`, use
+  `approve-stage` once every acceptance criterion has executable coverage and
+  the blocking gates are clear. Put assertion details and polish in
+  `approve-stage --comment` as `non-blocker` suggestions; review the actual
+  assertions in `implementation`.
+
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
 > `reject-stage --reason`) accept a UTF-8 file path or `-` (stdin) only — never

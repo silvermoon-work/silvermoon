@@ -63,7 +63,7 @@
         "attachments": []
       },
       "review": {
-        "instructions": "Verify every acceptance criterion and key user scenario is covered and blocking exit criteria are executable in the available environment.",
+        "instructions": "Verify executable coverage for every acceptance criterion and key user scenario, and clear blocking exit criteria executable in the available environment. List all blockers with evidence in the first rejection; on re-review, check prior fixes and new blocking regressions from the revision only. Approve when coverage and gates meet these criteria; leave assertion details and polish as non-blocker suggestions in approve-stage --comment for implementation review.",
         "attachments": []
       }
     },

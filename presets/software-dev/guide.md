@@ -40,8 +40,14 @@
 
 ## Review Findings and Follow-ups
 
-- Reject blockers with evidence and no separate task. Label suggestions
+- List all blockers with evidence in the first rejection; do not file separate
+  tasks for them. On re-review, check prior fixes and any new blocking
+  regressions from the revision without raising the bar. Label suggestions
   `non-blocker` in the rejection or intermediate approval; neither files a task.
+- Approve `test-plan` when every acceptance criterion has executable coverage
+  and blocking gates are clear. Leave assertion details and polish as
+  `non-blocker` suggestions in `approve-stage --comment`; review actual
+  assertions during `implementation`.
 - On rework, `dev` checks all reviews for the rejected proposal, fixes blockers
   inline, and either fixes suggestions without filing or creates a related bug
   backlog task. Record each deferred finding, Task ID, and reason in

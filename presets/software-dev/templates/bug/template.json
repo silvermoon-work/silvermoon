@@ -63,7 +63,7 @@
         "attachments": []
       },
       "review": {
-        "instructions": "Verify regression coverage.",
+        "instructions": "Verify executable regression coverage for every acceptance criterion and clear blocking gates. List all blockers with evidence in the first rejection; on re-review, check prior fixes and new blocking regressions from the revision only. Approve when coverage and gates meet these criteria; leave assertion details and polish as non-blocker suggestions in approve-stage --comment for implementation review.",
         "attachments": []
       }
     },

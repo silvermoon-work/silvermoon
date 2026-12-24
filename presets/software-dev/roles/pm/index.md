@@ -27,6 +27,16 @@ pass/fail checklists).
 - Ensure every acceptance criterion is externally observable and covered by the
   test plan.
 
+## Test-Plan Review
+
+- Give evidence for all blockers in the first rejection. On re-review, check
+  prior fixes and new blocking regressions from the revision only; do not raise
+  the approval bar.
+- Use `approve-stage` once every acceptance criterion has executable coverage
+  and blocking gates are clear. Put assertion details and polish in
+  `approve-stage --comment` as `non-blocker` suggestions for implementation
+  review.
+
 ## Acceptance
 
 - Require current `05-landing/` consensus from `dev` even when `deployment` is
