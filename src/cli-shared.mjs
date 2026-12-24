@@ -359,8 +359,13 @@ export function parseArgs(argv) {
 }
 
 function setFlag(flags, key, val) {
-  if (flags[key] === undefined) {
-    flags[key] = val;
+  if (!Object.hasOwn(flags, key)) {
+    Object.defineProperty(flags, key, {
+      value: val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   } else if (Array.isArray(flags[key])) {
     flags[key].push(val);
   } else {
