@@ -7,16 +7,19 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
   createTask,
+  closeTask,
   importPreset,
   initProject,
   isLedgerInitialized,
@@ -28,10 +31,7 @@ import {
   transact,
   withOsMutex,
 } from "../lib/core.mjs";
-import {
-  withProjectMaintenance,
-  withProjectWriter,
-} from "../src/project-maintenance.mjs";
+import { withProjectMaintenance } from "../src/project-maintenance.mjs";
 import { cliEnv } from "./cli-env.mjs";
 import {
   git,
@@ -198,8 +198,18 @@ test("verified archive preserves multisegment history, pending work, old objects
     "again.tar.gz",
   ]);
   assert.equal(backup.exit, 0, JSON.stringify(backup));
-  assert.equal(manifest(backup.archivePath).historySlug, "demo");
-  assert.equal(f.restore(backup.archivePath).slug, "new-name");
+  const again = manifest(backup.archivePath);
+  assert.equal(again.historySlug, "demo");
+  assert.equal(again.slug, "new-name");
+  const roundTrip = f.restore(backup.archivePath);
+  assert.equal(roundTrip.exit, 0, JSON.stringify(roundTrip));
+  assert.equal(roundTrip.slug, "new-name");
+  assert.equal(roundTrip.latestSeq, archived.latestSeq);
+  assert.deepEqual(listFiles(join(roundTrip.ledgerDir, "events")), before);
+  assert.deepEqual(
+    loadLedgerState(roundTrip.ledgerDir).tasks,
+    loadLedgerState(f.ledger).tasks,
+  );
   if (process.platform !== "win32") {
     assert.equal(lstatSync(backup.archivePath).mode & 0o777, 0o600);
     assert.equal(lstatSync(renamed.ledgerDir).mode & 0o777, 0o700);
@@ -208,6 +218,85 @@ test("verified archive preserves multisegment history, pending work, old objects
       0o600,
     );
   }
+});
+
+test("renamed restore is used by doctor, status, dispatch, Runner workspace and prune", async (t) => {
+  const f = await worktreeFixture(t, {
+    managed: true,
+    adapterSource: `
+    import { writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    for await (const part of process.stdin) void part;
+    writeFileSync(join(import.meta.dirname, "adapter-cwd"), process.cwd());
+  `,
+  });
+  const call = (args) => json((argv) => invoke(f.home, argv), args);
+  const before = listFiles(join(f.ledger, "events"));
+  const backup = call([
+    "archive-project",
+    "--project",
+    f.slug,
+    "--keep-source",
+  ]);
+  assert.equal(backup.exit, 0, JSON.stringify(backup));
+  const slug = "renamed-proj";
+  const restored = call([
+    "restore-project",
+    "--from",
+    backup.archivePath,
+    "--slug",
+    slug,
+  ]);
+  assert.equal(restored.exit, 0, JSON.stringify(restored));
+  const { ledgerDir } = restored;
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(ledgerDir, ".project-identity.json"), "utf8")),
+    { version: 1, historySlug: f.slug, slug },
+  );
+  assert.deepEqual(listFiles(join(ledgerDir, "events")), before);
+  const project = ["--project", slug];
+  const adapter = ["--adapter", "mock"];
+  const target = join(f.worktreeDir, slug, `task-${f.task.id}`);
+  assert.equal(existsSync(target), false);
+  const doctor = call(["doctor", ...project, ...adapter]);
+  assert.equal(doctor.exit, 0, JSON.stringify(doctor));
+  assert.equal(doctor.paths.ledger.path, ledgerDir);
+  assert.match(
+    doctor.checks.find(({ id }) => id === "ledger.state").detail,
+    /Ledger "renamed-proj" loaded cleanly/,
+  );
+  const status = call(["show-status", ...project, ...adapter]);
+  assert.equal(status.exit, 0, JSON.stringify(status));
+  assert.equal(status.project.slug, slug);
+  const next = call(["next-action", ...project, ...adapter]);
+  assert.equal(next.exit, 0, JSON.stringify(next));
+  assert.equal(next.kind, "dispatch");
+  assert.equal(next.parallelizable[0].taskId, f.task.id);
+  assert.equal(next.parallelizable[0].ledgerDir, ledgerDir);
+  assert.equal(next.parallelizable[0].workspace.worktreePath, target);
+  const run = call(["run", ...project, ...adapter, "--max-steps", "1"]);
+  assert.equal(run.exit, 0, JSON.stringify(run));
+  assert.equal(run.dispatches[0].taskId, f.task.id);
+  assert.equal(run.dispatches[0].exitCode, 0, JSON.stringify(run));
+  assert.equal(readFileSync(join(f.root, "adapter-cwd"), "utf8"), target);
+  assert.ok(existsSync(target));
+  assert.equal(existsSync(f.target), false);
+  await closeTask({
+    ledgerDir,
+    taskId: f.task.id,
+    resolution: "obsolete",
+    reason: "Can append and replay after restore",
+  });
+  const state = loadLedgerState(ledgerDir);
+  assert.equal(state.project.slug, slug);
+  assert.equal(state.tasks.get(f.task.id).status, "closed");
+  assert.ok(state.latestSeq > restored.latestSeq);
+  const pruned = call(["prune-worktrees", ...project, "--task", f.task.id]);
+  assert.equal(pruned.exit, 0, JSON.stringify(pruned));
+  assert.equal(pruned.worktreePath, target);
+  assert.equal(pruned.removed, true);
+  assert.equal(existsSync(target), false);
+  assert.deepEqual(listFiles(join(f.ledger, "events")), before);
 });
 
 test("does not overwrite archive outputs or occupied restore targets, including empty directories and dangling links", async (t) => {
@@ -315,14 +404,16 @@ test("rejects stale, malformed, unreadable or silently held locks and unresolved
   assert.equal(existsSync(f.cold), false);
 });
 
-test("maintenance gates exclude init, restore and writes outside the ledger mutex", async (t) => {
+test("maintenance gates exclude archive, restore, init and new writers, including residual gates", async (t) => {
   const f = await fixture(t);
   const backup = f.archive(["--keep-source"]);
   assert.equal(backup.exit, 0, JSON.stringify(backup));
-  await withProjectWriter(f.ledger, () => {
-    assert.equal(f.archive().code, "LOCK_BUSY");
-  });
+  let gate;
   await withProjectMaintenance(f.ledger, "test", async () => {
+    gate = join(
+      f.projects,
+      readdirSync(f.projects).find((name) => name.endsWith("-maintenance")),
+    );
     assert.equal(f.archive().code, "LOCK_BUSY");
     assert.equal(f.restore(backup.archivePath).code, "LOCK_BUSY");
     await assert.rejects(initProject({ ledgerDir: f.ledger, slug: "demo" }), {
@@ -333,6 +424,126 @@ test("maintenance gates exclude init, restore and writes outside the ledger mute
       { code: "LOCK_BUSY" },
     );
   });
+  mkdirSync(gate);
+  assert.equal(f.archive().code, "LOCK_BUSY");
+  assert.ok(existsSync(gate));
+  rmdirSync(gate);
+  assert.deepEqual(readdirSync(f.projects), ["demo"]);
+});
+
+test("archive excludes real writers before an object transaction and after a task transaction", async (t) => {
+  const f = await fixture(t);
+  const role = join(f.root, "dev");
+  mkdirSync(role);
+  writeFileSync(join(role, "index.md"), "---\nid: dev\n---\n# Dev\n");
+  let lastMarker;
+  for (const [window, args] of [
+    ["object", ["define-role", "--from", role]],
+    ["scaffold", ["create-task", "--title", "Scaffold after commit"]],
+  ]) {
+    const ready = join(f.root, `${window}-ready`);
+    const release = join(f.root, `${window}-release`);
+    const objects = join(f.ledger, "objects");
+    const context = join(f.ledger, "tasks", "1", "context");
+    const preload = installFault(
+      f.root,
+      (fs, _cp, { window, objects, context, ready, release }) => {
+        function barrier() {
+          fs.writeFileSync(ready, "");
+          const cell = new Int32Array(new SharedArrayBuffer(4));
+          const end = Date.now() + 25_000;
+          while (!fs.existsSync(release) && Date.now() < end)
+            Atomics.wait(cell, 0, 0, 25);
+          if (!fs.existsSync(release))
+            throw new Error("Writer barrier timed out");
+        }
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (
+            window === "object" &&
+            String(from).startsWith(
+              `${objects}${process.platform === "win32" ? "\\" : "/"}.tmp-`,
+            )
+          )
+            barrier();
+          return rename(from, to);
+        };
+        const mkdir = fs.mkdirSync;
+        fs.mkdirSync = (path, options) => {
+          if (window === "scaffold" && path === context) barrier();
+          return mkdir(path, options);
+        };
+      },
+      { window, objects, context, ready, release },
+    );
+    const writer = start(
+      f.home,
+      [...args, "--project", "demo", "--json"],
+      preload,
+    );
+    try {
+      await waitFor(ready, writer.child);
+      const marker = readdirSync(f.projects).find((name) =>
+        name.includes("-writer-"),
+      );
+      assert.ok(marker, "Writer must be registered outside the ledger");
+      lastMarker = join(f.projects, marker);
+      const state = loadLedgerState(f.ledger);
+      if (window === "object") assert.equal(state.roles.has("dev"), false);
+      else {
+        assert.equal(state.tasks.get("1").title, "Scaffold after commit");
+        assert.equal(existsSync(context), false);
+      }
+      const blocked = f.archive();
+      assert.equal(blocked.exit, 1);
+      assert.equal(blocked.code, "LOCK_BUSY", JSON.stringify(blocked));
+      assert.equal(existsSync(f.cold), false);
+      assert.ok(isLedgerInitialized(f.ledger));
+    } finally {
+      writeFileSync(release, "");
+      const outcome = await writer.done;
+      assert.equal(outcome.exit, 0, outcome.output || outcome.stderr);
+    }
+    assert.equal(existsSync(lastMarker), false);
+  }
+  writeFileSync(lastMarker, "0\n");
+  assert.equal(f.archive().code, "LOCK_BUSY");
+  assert.equal(readFileSync(lastMarker, "utf8"), "0\n");
+  assert.equal(existsSync(f.cold), false);
+  unlinkSync(lastMarker);
+  assert.equal(f.archive(["--keep-source"]).exit, 0);
+});
+
+test("writer rechecks the maintenance gate after registering but before modifying the ledger", async (t) => {
+  const f = await fixture(t);
+  const sidecar = join(f.root, "gate-path");
+  const preload = installFault(
+    f.root,
+    (fs, _cp, { sidecar }) => {
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        const result = write(path, ...args);
+        if (typeof path === "string" && path.includes("-writer-")) {
+          const gate = path.replace(/-writer-[^\\/]+$/, "-maintenance");
+          fs.mkdirSync(gate);
+          write(sidecar, gate);
+        }
+        return result;
+      };
+    },
+    { sidecar },
+  );
+  const before = listFiles(join(f.ledger, "events"));
+  const result = f.call(
+    ["create-task", "--title", "Must not write", "--project", "demo", "--json"],
+    { preload },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stderr).code, "LOCK_BUSY");
+  assert.deepEqual(listFiles(join(f.ledger, "events")), before);
+  const gate = readFileSync(sidecar, "utf8");
+  assert.equal(dirname(gate), f.projects);
+  rmdirSync(gate);
   assert.deepEqual(readdirSync(f.projects), ["demo"]);
 });
 
@@ -475,6 +686,68 @@ test("keeps the active ledger and Git changes after a dirty checkout blocks clea
       path.includes(".worktree-meta.json"),
     ),
   );
+});
+
+test("refuses legacy, unknown or mismatched worktrees and unrelated Git prune candidates", async (t) => {
+  const f = await worktreeFixture(t, { managed: true });
+  assert.equal(f.run().status, 0);
+  await f.close();
+  const archive = (name, ...flags) =>
+    json(
+      (args) => invoke(f.home, args),
+      [
+        "archive-project",
+        "--project",
+        f.slug,
+        "--out",
+        join(f.root, `${name}.tgz`),
+        ...flags,
+      ],
+    );
+  const blocked = (name, code) => {
+    const result = archive(name);
+    assert.equal(result.exit, 1);
+    assert.equal(result.code, "CLEANUP_BLOCKED", JSON.stringify(result));
+    assert.equal(result.verified, true);
+    assert.equal(result.sourceRemoved, false);
+    assert.ok(
+      result.cleanup.blocked.some((item) => item.code === code),
+      JSON.stringify(result),
+    );
+    assert.ok(existsSync(f.target) && isLedgerInitialized(f.ledger));
+  };
+  const legacy = join(dirname(f.meta), ".worktree");
+  mkdirSync(legacy);
+  blocked("legacy", "LEGACY_WORKTREE");
+  const kept = archive("legacy-backup", "--keep-source");
+  assert.equal(kept.exit, 0, JSON.stringify(kept));
+  assert.ok(
+    !manifest(kept.archivePath).entries.some(({ path }) =>
+      path.endsWith("/.worktree"),
+    ),
+  );
+  rmdirSync(legacy);
+  const unknown = join(dirname(f.target), "unknown");
+  mkdirSync(unknown);
+  blocked("unknown", "UNKNOWN_WORKTREE");
+  rmdirSync(unknown);
+  const meta = readFileSync(f.meta);
+  writeFileSync(
+    f.meta,
+    JSON.stringify({
+      ...JSON.parse(meta.toString()),
+      branch: "not-the-task-branch",
+    }),
+  );
+  blocked("mismatch", "WORKSPACE_MISMATCH");
+  writeFileSync(f.meta, meta);
+  const unrelated = join(f.root, "unrelated");
+  git(f.repo, "worktree", "add", "-qb", "unrelated", unrelated);
+  const admin = git(unrelated, "rev-parse", "--absolute-git-dir");
+  unlinkSync(join(admin, "gitdir"));
+  blocked("unrelated", "OTHER_PRUNE_CANDIDATES");
+  assert.ok(existsSync(admin));
+  assert.ok(existsSync(unrelated));
 });
 
 test("keeps the actual Runner mutex through verified publication and Git cleanup", async (t) => {
@@ -724,6 +997,88 @@ test("handles write failure, publication failure, and quarantine disposal failur
   assert.equal(existsSync(f.ledger), false);
   assert.ok(existsSync(failed.residualPath));
   assert.ok(existsSync(output));
+});
+
+test("final cleanup revalidation retains the live ledger and verified archive after source or worktree changes", async (t) => {
+  for (const change of ["ledger", "worktree"]) {
+    await t.test(change, async (t) => {
+      const f = await worktreeFixture(t, { managed: true });
+      assert.equal(f.run().status, 0);
+      await f.close();
+      const output = join(f.root, "verified.tgz");
+      const note = join(f.ledger, "late-note.md");
+      const addedTree = join(f.worktreeDir, f.slug, "late-checkout");
+      const preload = installFault(
+        f.root,
+        (fs, cp, { change, output, note, addedTree, target, repo }) => {
+          const spawn = cp.spawnSync;
+          cp.spawnSync = (command, args, options) => {
+            const result = spawn(command, args, options);
+            if (
+              command === "git" &&
+              args.includes("worktree") &&
+              args.includes("remove") &&
+              args.includes(target) &&
+              result.status === 0
+            ) {
+              if (!fs.existsSync(output))
+                throw new Error("Archive not published");
+              if (change === "ledger") fs.writeFileSync(note, "late edit");
+              else {
+                const added = spawn(
+                  "git",
+                  ["worktree", "add", "-qb", "late-checkout", addedTree],
+                  { ...options, cwd: repo },
+                );
+                if (added.status !== 0)
+                  throw new Error(
+                    `Cannot set up late checkout: ${added.stderr}`,
+                  );
+              }
+            }
+            return result;
+          };
+        },
+        { change, output, note, addedTree, target: f.target, repo: f.repo },
+      );
+      const call = (args, options) =>
+        json((argv, opts) => invoke(f.home, argv, opts), args, options);
+      const before = listFiles(join(f.ledger, "events"));
+      const archived = call(
+        ["archive-project", "--project", f.slug, "--out", output],
+        { preload },
+      );
+      assert.equal(archived.exit, 1);
+      assert.equal(
+        archived.code,
+        change === "ledger" ? "CLEANUP_FAILED" : "CLEANUP_BLOCKED",
+        JSON.stringify(archived),
+      );
+      assert.equal(archived.verified, true);
+      assert.equal(archived.archivePath, output);
+      assert.equal(archived.sourceRemoved, false);
+      assert.equal(archived.cleanup.status, "partial");
+      assert.deepEqual(archived.cleanup.removedTaskIds, [f.task.id]);
+      assert.deepEqual(listFiles(join(f.ledger, "events")), before);
+      if (change === "ledger")
+        assert.equal(readFileSync(note, "utf8"), "late edit");
+      else
+        assert.equal(
+          git(addedTree, "branch", "--show-current"),
+          "late-checkout",
+        );
+      const restored = call([
+        "restore-project",
+        "--from",
+        output,
+        "--slug",
+        "backup",
+      ]);
+      assert.equal(restored.exit, 0, JSON.stringify(restored));
+      assert.deepEqual(listFiles(join(restored.ledgerDir, "events")), before);
+      assert.equal(existsSync(join(restored.ledgerDir, basename(note))), false);
+    });
+  }
 });
 
 test("CLI help, strict JSON arguments and Worker namespace isolation", async (t) => {

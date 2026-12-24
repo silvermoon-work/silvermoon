@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -98,9 +99,12 @@ test("rejects gzip and USTAR corruption and extra members before making a usable
   const wrongNumber = Buffer.from(tar);
   wrongNumber.write("files/00000002", headerOffset);
   checksum(wrongNumber.subarray(headerOffset, headerOffset + 512));
-  const extension = Buffer.from(tar);
-  extension.write("x", headerOffset + 156);
-  checksum(extension.subarray(headerOffset, headerOffset + 512));
+  const rejectedTypes = [..."xgLK12346S"].map((type) => {
+    const changed = Buffer.from(tar);
+    changed.write(type, headerOffset + 156);
+    checksum(changed.subarray(headerOffset, headerOffset + 512));
+    return [`member-type-${type.toLowerCase()}`, gzipSync(changed)];
+  });
   for (const [name, bytes] of [
     ["truncated", f.bytes.subarray(0, -3)],
     ["concatenated", Buffer.concat([f.bytes, f.bytes])],
@@ -109,7 +113,7 @@ test("rejects gzip and USTAR corruption and extra members before making a usable
     ["bad-header", gzipSync(badHeader)],
     ["bad-padding", gzipSync(badPadding)],
     ["wrong-number", gzipSync(wrongNumber)],
-    ["extension-entry", gzipSync(extension)],
+    ...rejectedTypes,
     ["missing-end", gzipSync(tar.subarray(0, -512))],
     ["extra-end", gzipSync(Buffer.concat([tar, Buffer.alloc(512)]))],
   ]) {
@@ -149,9 +153,11 @@ test("rejects valid gzip and member digests with unsafe manifest slugs or member
     "space ",
     "e\u0301",
     ".runner.lock",
+    ".ledger.lock",
     ".ledger.lock.flock",
     "snapshots",
     "tasks/1/.worktree",
+    "tasks/1/.worktree-meta.json",
     ".project-identity.json",
     ".restore-incomplete",
     "file/nested",
@@ -212,6 +218,107 @@ test("rejects invalid source names, source links, hardlinks and unknown nested G
   assert.equal(readFileSync(external, "utf8"), "external content");
 });
 
+test("restore requires a readable regular archive file", async (t) => {
+  const f = await backupFixture(t);
+  for (const from of [f.root, join(f.root, "missing.tgz")]) {
+    const result = invoke(f.root, [
+      "restore-project",
+      "--from",
+      from,
+      "--json",
+    ]);
+    assert.equal(result.status, 1);
+    assert.ok(
+      ["INVALID_ARGUMENT", "IO_ERROR"].includes(JSON.parse(result.stdout).code),
+      result.stdout,
+    );
+  }
+  assert.deepEqual(readdirSync(f.projects), ["demo"]);
+});
+
+test(
+  "POSIX restore ignores permissions and ownership supplied by tar headers",
+  {
+    skip:
+      process.platform === "win32" && "requires POSIX ownership and mode bits",
+  },
+  async (t) => {
+    const f = await backupFixture(t);
+    const tar = gunzipSync(f.bytes);
+    const offset = 512 + pad(size(tar));
+    const header = tar.subarray(offset, offset + 512);
+    setOctal(header, 100, 0o777, 7);
+    setOctal(header, 108, process.getuid() + 1, 7);
+    setOctal(header, 116, process.getgid() + 1, 7);
+    checksum(header);
+    const out = f.restore(gzipSync(tar), "permissions");
+    assert.equal(out.exit, 0, JSON.stringify(out));
+    const restored = join(f.projects, "permissions");
+    const file = lstatSync(join(restored, ".bundle.yaml"));
+    assert.equal(file.mode & 0o777, 0o600);
+    assert.equal(file.uid, process.getuid());
+    assert.equal(file.gid, process.getgid());
+    assert.equal(lstatSync(restored).mode & 0o777, 0o700);
+  },
+);
+
+function changeMember(bytes, pathSuffix, transform) {
+  return editManifest(bytes, (m, members) => {
+    let offset = 0;
+    for (const entry of m.entries) {
+      if (entry.kind !== "file") continue;
+      const start = offset + 512;
+      const end = start + pad(entry.size);
+      if (entry.path.endsWith(pathSuffix)) {
+        const data = members.subarray(start, start + entry.size);
+        const changed = Buffer.from(transform(data.toString()));
+        assert.notDeepEqual(changed, data);
+        const header = Buffer.from(members.subarray(offset, start));
+        entry.size = changed.length;
+        entry.sha256 = createHash("sha256").update(changed).digest("hex");
+        setOctal(header, 124, entry.size, 11);
+        checksum(header);
+        return {
+          members: Buffer.concat([
+            members.subarray(0, offset),
+            header,
+            changed,
+            Buffer.alloc(pad(changed.length) - changed.length),
+            members.subarray(end),
+          ]),
+        };
+      }
+      offset = end;
+    }
+    assert.fail(`Unmatched member: ${pathSuffix}`);
+  });
+}
+
+test("rejects a valid-digest current event segment without a final newline before publication or restore", async (t) => {
+  const f = await backupFixture(t);
+  const path = join(f.ledger, "events", "current.jsonl");
+  const original = readFileSync(path, "utf8");
+  const unterminated = (text) => {
+    assert.ok(text.endsWith("\n"));
+    return text.slice(0, -1);
+  };
+  const bytes = changeMember(f.bytes, "events/current.jsonl", unterminated);
+  writeFileSync(path, unterminated(original));
+  for (const flags of [[], ["--keep-source"]]) {
+    const output = join(f.root, "bad-output.tgz");
+    const archived = f.archive(["--out", output, ...flags]);
+    assert.equal(archived.exit, 1);
+    assert.equal(archived.code, "LEDGER_INVALID", JSON.stringify(archived));
+    assert.equal(archived.phase, "verify");
+    assert.equal(existsSync(output), false);
+    assert.equal(readFileSync(path, "utf8"), unterminated(original));
+  }
+  const restored = f.restore(bytes, "not-committed");
+  assert.equal(restored.exit, 1);
+  assert.equal(restored.code, "LEDGER_INVALID", JSON.stringify(restored));
+  assert.deepEqual(readdirSync(f.projects), ["demo"]);
+});
+
 test("fails on oversize declarations, bad digests, invalid replay and corrupted referenced objects", async (t) => {
   const f = await backupFixture(t);
   const badSize = editManifest(f.bytes, (m) => {
@@ -226,40 +333,14 @@ test("fails on oversize declarations, bad digests, invalid replay and corrupted 
   const wrongHistory = editManifest(f.bytes, (m) => {
     m.historySlug = "different";
   });
-  function changeMember(pathSuffix, before, after) {
-    return editManifest(f.bytes, (m, members) => {
-      let offset = 0;
-      for (const entry of m.entries) {
-        if (entry.kind !== "file") continue;
-        if (entry.path.endsWith(pathSuffix)) {
-          const start = offset + 512;
-          const data = members.subarray(start, start + entry.size);
-          const changed = data.toString().replace(before, after);
-          assert.equal(Buffer.byteLength(changed), entry.size);
-          assert.notEqual(changed, data.toString());
-          data.write(changed);
-          entry.sha256 = createHash("sha256").update(data).digest("hex");
-          return;
-        }
-        offset += 512 + pad(entry.size);
-      }
-      assert.fail(`Unmatched member: ${pathSuffix}`);
-    });
-  }
-  const unknownEvent = changeMember(
-    "events/current.jsonl",
-    "project.initialized",
-    "project.unsupported",
+  const unknownEvent = changeMember(f.bytes, "events/current.jsonl", (text) =>
+    text.replace("project.initialized", "project.unsupported"),
   );
-  const corruptObject = changeMember(
-    "/index.md",
-    "shared architecture",
-    "shared architecturE",
+  const corruptObject = changeMember(f.bytes, "/index.md", (text) =>
+    text.replace("shared architecture", "shared architecturE"),
   );
-  const unsafeBundle = changeMember(
-    ".bundle.yaml",
-    '"README.md"',
-    '"../evilxx"',
+  const unsafeBundle = changeMember(f.bytes, ".bundle.yaml", (text) =>
+    text.replace('"README.md"', '"../evilxx"'),
   );
   for (const [bytes, code] of [
     [badSize, "LIMIT_EXCEEDED"],

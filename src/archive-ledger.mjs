@@ -9,6 +9,7 @@ import {
 } from "./archive-format.mjs";
 import {
   applyProjectIdentity,
+  CURRENT_SEGMENT_FILENAME,
   loadLedgerState,
   readEvents,
 } from "./events.mjs";
@@ -146,7 +147,14 @@ export async function verifyLedger(
         throw new Error("Unexpected event segment name.");
       const path = join(root, "events", name);
       requireFile(path);
-      for (const line of decode.decode(readFileSync(path)).split(/\r?\n/)) {
+      const text = decode.decode(readFileSync(path));
+      if (
+        name === CURRENT_SEGMENT_FILENAME &&
+        text.length &&
+        !text.endsWith("\n")
+      )
+        throw new Error("Current event segment is missing its final newline.");
+      for (const line of text.split(/\r?\n/)) {
         if (!line.trim()) continue;
         const event = parseUniqueJson(line);
         if (

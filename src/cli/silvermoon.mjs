@@ -512,6 +512,10 @@ async function runProjectArchiveCli(command, args) {
         console.error(
           `Verified archive: ${archivePath}. ${sourceRemoved ? "Active ledger removed." : "Active ledger retained."}`,
         );
+      if (cleanup?.removedTaskIds.length)
+        console.error(
+          `Removed worktrees for tasks: ${cleanup.removedTaskIds.join(", ")}.`,
+        );
       if (cleanup?.blocked.length)
         console.error(
           `Worktree cleanup: ${cleanup.blocked.map(({ taskId, code }) => `${taskId ?? "unknown"}: ${code}`).join(", ")}.`,
