@@ -106,10 +106,29 @@ function removeSoulFileIfExists(path) {
 }
 
 export function resolveSoul() {
+  if (arguments.length !== 0) {
+    throw makeSoulError(
+      "INVALID_SOUL_OPTIONS",
+      "resolveSoul does not accept arguments.",
+    );
+  }
   return readUserSoulFile(getUserSoulPath());
 }
 
-export function setSoul({ text, clear = false } = {}) {
+export function setSoul(options = {}) {
+  if (
+    arguments.length > 1 ||
+    options === null ||
+    typeof options !== "object" ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(options)) ||
+    Reflect.ownKeys(options).some((key) => key !== "text" && key !== "clear")
+  ) {
+    throw makeSoulError(
+      "INVALID_SOUL_OPTIONS",
+      "setSoul accepts only a Soul options object with text or clear.",
+    );
+  }
+  const { text, clear = false } = options;
   if ((clear === true) === (text !== undefined) || typeof clear !== "boolean") {
     throw makeSoulError(
       "INVALID_SOUL_OPTIONS",

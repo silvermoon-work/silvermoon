@@ -248,6 +248,40 @@ it("exports the user-only core API and rejects invalid mutations before touching
     assert.throws(() => core.setSoul({ text }), /must be a string/);
 });
 
+it("rejects legacy core Soul calls before reading or changing the user file", () => {
+  const { home, path } = fixture("legacy-core-options");
+  const previousHome = process.env.SILVERMOON_HOME;
+  process.env.SILVERMOON_HOME = home;
+  try {
+    mkdirSync(home);
+    const original = Buffer.from("\uFEFFOriginal user tone\r\n");
+    writeFileSync(path, original);
+    const legacy = { scope: "project", ledgerDir: home, mode: "replace" };
+    const invalid = { code: "INVALID_SOUL_OPTIONS" };
+    for (const options of [
+      { ...legacy, text: "replacement" },
+      { ...legacy, clear: true },
+      { scope: "project", clear: true },
+      { ledgerDir: home, text: "replacement" },
+      { mode: "replace", text: "replacement" },
+    ]) {
+      assert.throws(() => core.setSoul(options), invalid);
+      assert.deepEqual(readFileSync(path), original);
+    }
+
+    // A directory would raise SOUL_NOT_A_FILE if resolution got as far as I/O.
+    rmSync(path);
+    mkdirSync(path);
+    for (const args of [[{ ledgerDir: home }], [home], [undefined]]) {
+      assert.throws(() => core.resolveSoul(...args), invalid);
+    }
+    assert.throws(() => core.resolveSoul(), { code: "SOUL_NOT_A_FILE" });
+  } finally {
+    if (previousHome === undefined) delete process.env.SILVERMOON_HOME;
+    else process.env.SILVERMOON_HOME = previousHome;
+  }
+});
+
 it("reports encoding and read errors without fallback or disclosing either Soul", () => {
   const { dir, home, path, ok, run } = fixture("read-errors");
   const ledger = join(dir, "legacy");
