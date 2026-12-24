@@ -102,6 +102,43 @@ dual-loop Runner (`silvermoon run`).
      `update-wiki --from <draftDir> --expected-cid <baseCid>` (never edit shared
      `wiki/` directly).
 
+## Multi-Session Collaboration
+
+Use one project ledger and one Runner across sessions and repositories. Start
+with `silvermoon runner-status --project demo` (add `--json` for automation). Do
+not start a second Runner when one is running. Pause is separate from process
+liveness: if paused or the lock status is stale or unknown, coordinate with the
+operator before starting or resuming; never delete the lock to take over. Status
+is a local observation, not permission to start: the OS mutex still decides
+which Runner may run.
+
+Discover shared tags with `silvermoon list-tags --project demo`, then narrow
+your session's tasks and pending gates:
+
+```sh
+silvermoon list-tasks --project demo --workspace . --tag api
+silvermoon show-status --project demo --adapter copilot --workspace . --tag api
+silvermoon create-task --project demo --title "Update API docs" --tags api,docs
+silvermoon tag-task --project demo --task 1 --add review --remove docs
+```
+
+`--workspace` matches the task's configured workspace or source repository root,
+not a prefix or the temporary task worktree. Relative paths start at the
+invoking shell's working directory; matching is lexical, with case folding on
+Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with a
+letter or digit, then use letters, digits, `.`, `_` or `-`. Comma-separated tag
+lists trim surrounding whitespace, lowercase and deduplicate entries; `--tag`
+matches one whole tag. Both filters together require both matches.
+
+Filters affect only the view, not scheduling, dependencies, or permissions. Do
+not change tasks or act on gates owned by another session without coordination.
+Before changing shared Wiki, roles, or templates, re-read the latest CIDs,
+bindings and references and coordinate with other sessions. Use an isolated Wiki
+draft with `--expected-cid`. Before introducing tags into an existing project,
+coordinate a Runner stop, back up a consistent ledger and upgrade all readers
+and writers. Older readers cannot replay tag update events; do not remove
+history to downgrade.
+
 ## Publishing Role-Specific Skills
 
 Optionally add `skills/<skill-name>/SKILL.md` under the role source passed to

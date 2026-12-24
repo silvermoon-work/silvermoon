@@ -388,6 +388,29 @@ export function getFlagString(flags, key, fallback = null) {
   return Array.isArray(v) ? String(v[v.length - 1]) : String(v);
 }
 
+export function getStrictOptionalString(
+  flags,
+  key,
+  { allowEmpty = false } = {},
+) {
+  const raw = flags[key];
+  if (raw === undefined) return undefined;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (typeof raw !== "string") {
+    throw new Error(`Flag --${key} requires a value.`);
+  }
+  if (!allowEmpty && !raw.trim()) {
+    throw new Error(`Flag --${key} requires a non-empty value.`);
+  }
+  return raw;
+}
+
+export function getTaskTagList(flags, key) {
+  return getStrictOptionalString(flags, key)?.split(",") ?? [];
+}
+
 export function getFlagInt(flags, key, fallback = null) {
   const raw = getFlagString(flags, key, null);
   if (raw === null) return fallback;

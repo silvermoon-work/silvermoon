@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
+  RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   computeNextAction,
   formatDoctorHuman,
@@ -254,7 +255,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
       process.exit(preflight.exitCode);
     }
 
-    const runnerLockPath = join(ledgerDir, ".runner.lock");
+    const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
 
     const summary = await withExclusiveLock(
       runnerLockPath,
@@ -396,7 +397,12 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };
       },
-      { timeoutMs: 2_000, leaseMs: 60_000, renewIntervalMs: 5_000 },
+      {
+        timeoutMs: 2_000,
+        leaseMs: 60_000,
+        renewIntervalMs: 5_000,
+        runnerInfo: { adapter: adapterInfo.id, concurrency },
+      },
     );
 
     printOutput(flags, summary);
