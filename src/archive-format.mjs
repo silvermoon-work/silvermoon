@@ -427,7 +427,7 @@ export async function writeArchive(path, root, manifest) {
   );
 }
 
-function makeReader(inflate) {
+function makeReader(inflate, maxInflatedBytes) {
   const stream = inflate[Symbol.asyncIterator]();
   let chunk = Buffer.alloc(0);
   let count = 0;
@@ -436,7 +436,7 @@ function makeReader(inflate) {
     const result = await stream.next();
     if (!result.done) {
       count += result.value.length;
-      if (count > maxInflated)
+      if (count > maxInflatedBytes)
         limit("Archive uncompressed stream exceeds its limit.");
       crc = crc32(result.value, crc);
     }
@@ -502,7 +502,13 @@ async function readHeader(reader, name) {
 }
 
 // The gzip framing is checked separately: Gunzip accepts concatenated members.
-export async function verifyArchive(path, useManifest) {
+export async function verifyArchive(
+  path,
+  useManifest,
+  { maxInflatedBytes = maxInflated } = {},
+) {
+  if (!Number.isSafeInteger(maxInflatedBytes) || maxInflatedBytes < 1)
+    throw new RangeError("Expected a positive inflated stream limit.");
   const stat = sourceStat(path);
   if (!stat.isFile())
     throw archiveError("INVALID_ARGUMENT", "Archive must be a regular file.");
@@ -531,7 +537,10 @@ export async function verifyArchive(path, useManifest) {
       (error) => error,
     );
     try {
-      const reader = makeReader(inflate);
+      const reader = makeReader(
+        inflate,
+        Math.min(maxInflatedBytes, maxInflated),
+      );
       const length = await readHeader(reader, "manifest.json");
       if (length > maxManifest) limit("Archive manifest exceeds 16 MiB.");
       const manifest = parseManifest(await reader.read(length));

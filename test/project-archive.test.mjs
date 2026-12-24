@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -55,14 +56,17 @@ async function fixture(t) {
   const projects = join(root, "data", "projects");
   const ledger = join(projects, "demo");
   mkdirSync(home);
-  writeFileSync(
-    join(home, "config.json"),
-    JSON.stringify({
-      dataDir: "../data",
-      archiveDir: "../cold",
-      worktreeDir: "../trees",
-    }),
-  );
+  const writeConfig = (changes = {}) =>
+    writeFileSync(
+      join(home, "config.json"),
+      JSON.stringify({
+        dataDir: "../data",
+        archiveDir: "../cold",
+        worktreeDir: "../trees",
+        ...changes,
+      }),
+    );
+  writeConfig();
   await initProject({
     ledgerDir: ledger,
     slug: "demo",
@@ -78,6 +82,7 @@ async function fixture(t) {
     home,
     projects,
     ledger,
+    writeConfig,
     call,
     archive,
     restore,
@@ -312,6 +317,17 @@ test("does not overwrite archive outputs or occupied restore targets, including 
   assert.equal(output.archivePath, join(f.root, "new", "path.tar.gz"));
   assert.equal(f.archive(["--out", today]).code, "OUTPUT_EXISTS");
   assert.equal(readFileSync(today, "utf8"), "untouched");
+  const absolute = join(f.root, "absolute", "archive");
+  f.writeConfig({ archiveDir: absolute });
+  const configured = f.archive(["--keep-source"]);
+  assert.equal(configured.exit, 0, JSON.stringify(configured));
+  assert.equal(dirname(configured.archivePath), absolute);
+  assert.match(
+    basename(configured.archivePath),
+    /^demo-\d{4}-\d\d-\d\d\.tar\.gz$/,
+  );
+  assert.equal(configured.verified, true);
+  assert.ok(existsSync(configured.archivePath));
   mkdirSync(join(f.projects, "empty"));
   writeFileSync(join(f.projects, "file"), "untouched");
   symlinkSync(
@@ -363,6 +379,42 @@ test("rejects dangerous output paths and physical aliases before creating any ou
     "STORAGE_UNSAFE",
   );
   assert.equal(existsSync(join(f.projects, "projects")), false);
+});
+
+test("configured archiveDir cannot publish through an external alias to the ledger or checkout", async (t) => {
+  const f = await worktreeFixture(t, { managed: true });
+  const run = f.run();
+  assert.equal(run.status, 0, run.stderr);
+  await f.close();
+  const before = listFiles(join(f.ledger, "events"));
+  const metadata = readFileSync(f.meta);
+  const tracked = readFileSync(join(f.target, "tracked"));
+  const registrations = git(f.repo, "worktree", "list", "--porcelain");
+  for (const [name, target] of [
+    ["ledger", f.ledger],
+    ["checkout", f.target],
+  ]) {
+    const alias = join(f.root, `external-${name}`);
+    symlinkSync(
+      target,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const archiveDir = join(alias, "not-created");
+    f.writeConfig({ archiveDir });
+    const result = json(
+      (args) => invoke(f.home, args),
+      ["archive-project", "--project", f.slug],
+    );
+    assert.equal(result.exit, 1);
+    assert.equal(result.code, "STORAGE_UNSAFE", JSON.stringify(result));
+    assert.equal(existsSync(archiveDir), false);
+    assert.equal(existsSync(join(target, "not-created")), false);
+    assert.deepEqual(listFiles(join(f.ledger, "events")), before);
+    assert.deepEqual(readFileSync(f.meta), metadata);
+    assert.equal(git(f.repo, "worktree", "list", "--porcelain"), registrations);
+    assert.deepEqual(readFileSync(join(f.target, "tracked")), tracked);
+  }
 });
 
 test("rejects stale, malformed, unreadable or silently held locks and unresolved occupancy", async (t) => {
@@ -869,6 +921,127 @@ test(
       assert.notEqual(outcome.exit, 0, outcome.output);
     }
     assert.equal(existsSync(f.ledger), false);
+  },
+);
+
+test(
+  "a writer before registration and a prune queued on the Runner mutex reject a missing or replaced ledger",
+  {
+    skip:
+      !["win32", "linux"].includes(process.platform) &&
+      "requires the socket-backed Runner mutex for the prune retry barrier",
+  },
+  async (t) => {
+    for (const actor of ["writer", "prune"]) {
+      for (const replace of [false, true]) {
+        await t.test(
+          `${actor}: ${replace ? "replaced" : "missing"}`,
+          async (t) => {
+            const f = await worktreeFixture(t, { managed: true });
+            const run = f.run();
+            assert.equal(run.status, 0, run.stderr);
+            await f.close();
+            const ready = join(f.root, "queued");
+            const release = join(f.root, "continue");
+            const retired = join(f.root, "retired");
+            const preload = installFault(
+              f.root,
+              (fs, _cp, { actor, ready, release }, { Server }) => {
+                const write = fs.writeFileSync;
+                function barrier() {
+                  write(ready, "");
+                  const end = Date.now() + 25_000;
+                  const cell = new Int32Array(new SharedArrayBuffer(4));
+                  while (!fs.existsSync(release)) {
+                    if (Date.now() >= end) throw new Error("Barrier timed out");
+                    Atomics.wait(cell, 0, 0, 25);
+                  }
+                }
+                if (actor === "writer") {
+                  fs.writeFileSync = (path, ...args) => {
+                    if (String(path).includes("-writer-")) barrier();
+                    return write(path, ...args);
+                  };
+                } else {
+                  const listen = Server.prototype.listen;
+                  let attempts = 0;
+                  Server.prototype.listen = function (...args) {
+                    if (
+                      String(args[0]?.path).includes("silvermoon-lock-") &&
+                      ++attempts === 2
+                    )
+                      barrier();
+                    return listen.apply(this, args);
+                  };
+                }
+              },
+              { actor, ready, release },
+            );
+            const before = listFiles(join(f.ledger, "events"));
+            const metadata = readFileSync(f.meta);
+            const tracked = readFileSync(join(f.target, "tracked"));
+            const registrations = git(
+              f.repo,
+              "worktree",
+              "list",
+              "--porcelain",
+            );
+            const args =
+              actor === "writer"
+                ? ["create-task", "--title", "Must not write"]
+                : ["prune-worktrees", "--task", f.task.id];
+            let queued;
+            let outcome;
+            const retireWhileQueued = async () => {
+              queued = start(
+                f.home,
+                [...args, "--project", f.slug, "--json"],
+                preload,
+              );
+              await waitFor(ready, queued.child);
+              renameSync(f.ledger, retired);
+              if (replace) cpSync(retired, f.ledger, { recursive: true });
+            };
+            try {
+              if (actor === "prune")
+                await withOsMutex(join(f.ledger, lockName), retireWhileQueued);
+              else await retireWhileQueued();
+            } finally {
+              writeFileSync(release, "");
+              if (queued) outcome = await queued.done;
+            }
+            assert.equal(outcome.exit, 1, outcome.output || outcome.stderr);
+            if (actor === "writer")
+              assert.equal(JSON.parse(outcome.stderr).code, "LOCK_BUSY");
+            else {
+              const result = JSON.parse(outcome.output);
+              assert.equal(result.reason, "LOCK_BUSY");
+              assert.equal(result.removed, false);
+            }
+            assert.deepEqual(
+              readdirSync(dirname(f.ledger)),
+              replace ? [f.slug] : [],
+            );
+            for (const ledger of replace ? [retired, f.ledger] : [retired]) {
+              assert.deepEqual(listFiles(join(ledger, "events")), before);
+              assert.deepEqual(
+                readFileSync(
+                  join(ledger, "tasks", f.task.id, basename(f.meta)),
+                ),
+                metadata,
+              );
+              assert.equal(existsSync(join(ledger, lockName)), false);
+              assert.equal(existsSync(join(ledger, ".ledger.lock")), false);
+            }
+            assert.equal(
+              git(f.repo, "worktree", "list", "--porcelain"),
+              registrations,
+            );
+            assert.deepEqual(readFileSync(join(f.target, "tracked")), tracked);
+          },
+        );
+      }
+    }
   },
 );
 

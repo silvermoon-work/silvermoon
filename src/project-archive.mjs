@@ -680,19 +680,17 @@ function classify(error, phase, result) {
   });
 }
 
-export async function restoreProject({
-  storage,
-  from,
-  slug,
-  cwd = process.cwd(),
-}) {
+export async function restoreProject(
+  { storage, from, slug, cwd = process.cwd() },
+  verificationLimits,
+) {
   let phase = "validate";
   try {
     if (slug !== undefined) assertArchiveSlug(slug);
     const archivePath = cliPath(from, cwd, "--from");
     storage = getStorage(storage, cwd);
     phase = "verify";
-    return await verifyArchive(archivePath, async (manifest, extract) => {
+    const restore = async (manifest, extract) => {
       const target = slug ?? manifest.slug;
       phase = "claim";
       const { ledger, location } = projectLocation(storage, target, true);
@@ -782,7 +780,8 @@ export async function restoreProject({
           throw error;
         }
       });
-    });
+    };
+    return await verifyArchive(archivePath, restore, verificationLimits);
   } catch (error) {
     throw classify(error, phase);
   }
