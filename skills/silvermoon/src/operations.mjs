@@ -1,0 +1,2306 @@
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join, resolve } from "node:path";
+import {
+  ensureValidBundle,
+  ensureValidStageBundle,
+  parseFrontmatter,
+  scaffoldProjectBundle,
+  scaffoldTaskBundle,
+  writeBundleManifest,
+} from "./bundle.mjs";
+import { recommendModel, readUserConfig } from "./config.mjs";
+import { isLedgerInitialized, loadLedgerState, transact } from "./events.mjs";
+import {
+  copyDirSync,
+  resolveObject,
+  storeObject,
+  syncWorkingView,
+} from "./objects.mjs";
+import {
+  getBlockingChildren,
+  getEffectiveWaitStageIndex,
+  getNearestActiveUpstreamConsensusId,
+  isStageConsensusValid,
+} from "./tower.mjs";
+import {
+  detectJointDependencyCycle,
+  extractAssetReferences,
+  normalizeStageSpec,
+  normalizeTowerSpec,
+  normalizeWorkspaceSpec,
+  validateRoleId,
+  validateTowerSpec,
+} from "./validate.mjs";
+
+function makeError(code, message, details = null) {
+  const err = new Error(message);
+  err.code = code;
+  if (details) err.details = details;
+  return err;
+}
+
+function getMaxRelevantDirectiveSeq(state, taskId, role) {
+  let maxSeq = 0;
+  for (const d of state.directives.values()) {
+    const scopeMatch =
+      d.scope === "project" ||
+      (d.scope === "task" && d.taskId === String(taskId));
+    const roleMatch = !d.role || d.role === role;
+    if (scopeMatch && roleMatch && d.seq > maxSeq) {
+      maxSeq = d.seq;
+    }
+  }
+  return maxSeq;
+}
+
+function assertWaitForChildrenGate(state, task, stageIdx) {
+  const blockingChildren = getBlockingChildren(state._raw, task.id);
+  if (blockingChildren.length === 0) return;
+  const gateIdx = getEffectiveWaitStageIndex(task);
+  if (stageIdx !== gateIdx) return;
+
+  const incomplete = blockingChildren.filter((c) => c.status !== "completed");
+  if (incomplete.length > 0) {
+    throw makeError(
+      "CHILDREN_INCOMPLETE",
+      `Stage "${task.tower.stages[stageIdx].stageId}" on task ${task.id} is gated by waitForChildren; incomplete blocking children: ${incomplete.map((c) => `${c.id}(${c.status})`).join(", ")}.`,
+      {
+        taskId: task.id,
+        stageId: task.tower.stages[stageIdx].stageId,
+        incompleteChildren: incomplete.map((c) => ({
+          id: c.id,
+          status: c.status,
+        })),
+      },
+    );
+  }
+}
+
+function resolveValidatedAckDirectiveSeq(
+  state,
+  taskId,
+  role,
+  ackDirectiveSeq,
+  dispatchPreconditions,
+) {
+  if (dispatchPreconditions) {
+    const requiredWatermark = dispatchPreconditions.directiveWatermarkSeq;
+    if (
+      typeof requiredWatermark !== "number" ||
+      !Number.isSafeInteger(requiredWatermark) ||
+      requiredWatermark < 0
+    ) {
+      throw makeError(
+        "INVALID_DISPATCH_PRECONDITIONS",
+        `Dispatch directiveWatermarkSeq must be a non-negative safe integer (got ${JSON.stringify(requiredWatermark)}).`,
+      );
+    }
+    const maxRelevant = getMaxRelevantDirectiveSeq(state, taskId, role);
+    if (requiredWatermark !== maxRelevant) {
+      throw makeError(
+        requiredWatermark > maxRelevant
+          ? "INVALID_DIRECTIVE_ACK"
+          : "STALE_DISPATCH",
+        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match current latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+        { requiredWatermark, maxRelevant },
+      );
+    }
+    if (
+      ackDirectiveSeq !== null &&
+      ackDirectiveSeq !== undefined &&
+      Number(ackDirectiveSeq) !== requiredWatermark
+    ) {
+      throw makeError(
+        "FORBIDDEN",
+        `Cannot override Runner directiveWatermarkSeq=${requiredWatermark} with --ack-directives ${ackDirectiveSeq}.`,
+        {
+          requiredWatermark,
+          provided: ackDirectiveSeq,
+        },
+      );
+    }
+    return requiredWatermark;
+  }
+
+  if (ackDirectiveSeq === null || ackDirectiveSeq === undefined) {
+    return 0;
+  }
+  const num = Number(ackDirectiveSeq);
+  if (!Number.isSafeInteger(num) || num < 0) {
+    throw makeError(
+      "INVALID_DIRECTIVE_ACK",
+      `--ack-directives must be a non-negative safe integer (got ${ackDirectiveSeq}).`,
+    );
+  }
+  const maxRelevant = getMaxRelevantDirectiveSeq(state, taskId, role);
+  if (num > maxRelevant) {
+    throw makeError(
+      "INVALID_DIRECTIVE_ACK",
+      `--ack-directives ${num} exceeds latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+      { provided: num, maxRelevant },
+    );
+  }
+  return num;
+}
+
+function assertDependenciesCompleted(state, task, isDispatch = false) {
+  const incomplete = [];
+  for (const depId of task.dependsOn || []) {
+    const dep = state.tasks.get(String(depId));
+    if (!dep || dep.status !== "completed") {
+      incomplete.push(`${depId}(${dep ? dep.status : "missing"})`);
+    }
+  }
+  if (incomplete.length > 0) {
+    throw makeError(
+      isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
+      `Task ${task.id} cannot submit stage transitions while dependsOn tasks are incomplete: ${incomplete.join(", ")}.`,
+      { taskId: task.id, incompleteDeps: incomplete },
+    );
+  }
+}
+
+const REQUIRED_DISPATCH_KEYS = [
+  "dispatchId",
+  "taskId",
+  "stageId",
+  "action",
+  "role",
+  "roleCid",
+  "dispatchEpoch",
+  "towerRevision",
+  "contractRevision",
+  "approvalPolicyRevision",
+  "expectedUpstreamConsensusId",
+  "expectedProposalId",
+  "workspaceRevision",
+  "directiveWatermarkSeq",
+];
+
+function assertDispatchPreconditions(
+  state,
+  task,
+  stage,
+  stageIdx,
+  action,
+  role,
+  pre,
+) {
+  if (!pre) return;
+
+  const missingKeys = REQUIRED_DISPATCH_KEYS.filter(
+    (k) => !(k in pre) || pre[k] === undefined,
+  );
+  if (missingKeys.length > 0) {
+    throw makeError(
+      "INVALID_DISPATCH_PRECONDITIONS",
+      `Dispatch preconditions missing required fields: ${missingKeys.join(", ")}.`,
+      { missingKeys },
+    );
+  }
+
+  const mismatches = [];
+  if (String(pre.taskId) !== String(task.id)) {
+    mismatches.push(`taskId: expected=${pre.taskId}, actual=${task.id}`);
+  }
+  if (String(pre.stageId) !== stage.stageId) {
+    mismatches.push(
+      `stageId: expected=${pre.stageId}, actual=${stage.stageId}`,
+    );
+  }
+  if (String(pre.action) !== action) {
+    mismatches.push(`action: expected=${pre.action}, actual=${action}`);
+  }
+  if (String(pre.role) !== role) {
+    mismatches.push(`role: expected=${pre.role}, actual=${role}`);
+  }
+  if (state.roles.get(role)?.cid !== pre.roleCid) {
+    mismatches.push(
+      `roleCid: expected=${pre.roleCid}, actual=${state.roles.get(role)?.cid || null}`,
+    );
+  }
+  if (Number(pre.dispatchEpoch) !== task.dispatchEpoch) {
+    mismatches.push(
+      `dispatchEpoch: expected=${pre.dispatchEpoch}, actual=${task.dispatchEpoch}`,
+    );
+  }
+  if (Number(pre.towerRevision) !== task.towerRevision) {
+    mismatches.push(
+      `towerRevision: expected=${pre.towerRevision}, actual=${task.towerRevision}`,
+    );
+  }
+  if (Number(pre.contractRevision) !== stage.contractRevision) {
+    mismatches.push(
+      `contractRevision: expected=${pre.contractRevision}, actual=${stage.contractRevision}`,
+    );
+  }
+  if (Number(pre.approvalPolicyRevision) !== stage.approvalPolicyRevision) {
+    mismatches.push(
+      `approvalPolicyRevision: expected=${pre.approvalPolicyRevision}, actual=${stage.approvalPolicyRevision}`,
+    );
+  }
+  if (Number(pre.workspaceRevision) !== task.workspaceRevision) {
+    mismatches.push(
+      `workspaceRevision: expected=${pre.workspaceRevision}, actual=${task.workspaceRevision}`,
+    );
+  }
+  const actualUpstream = getNearestActiveUpstreamConsensusId(task, stageIdx);
+  const expectedUpstream =
+    pre.expectedUpstreamConsensusId === null ||
+    pre.expectedUpstreamConsensusId === "null" ||
+    pre.expectedUpstreamConsensusId === ""
+      ? null
+      : Number(pre.expectedUpstreamConsensusId);
+  if (expectedUpstream !== actualUpstream) {
+    mismatches.push(
+      `expectedUpstreamConsensusId: expected=${expectedUpstream}, actual=${actualUpstream}`,
+    );
+  }
+  const expectedProp =
+    pre.expectedProposalId === null ||
+    pre.expectedProposalId === "null" ||
+    pre.expectedProposalId === ""
+      ? null
+      : Number(pre.expectedProposalId);
+  if (expectedProp !== stage.currentProposalId) {
+    mismatches.push(
+      `expectedProposalId: expected=${expectedProp}, actual=${stage.currentProposalId}`,
+    );
+  }
+  const dispatchedWatermark = pre.directiveWatermarkSeq;
+  if (
+    typeof dispatchedWatermark !== "number" ||
+    !Number.isSafeInteger(dispatchedWatermark) ||
+    dispatchedWatermark < 0
+  ) {
+    throw makeError(
+      "INVALID_DISPATCH_PRECONDITIONS",
+      `Dispatch directiveWatermarkSeq must be a non-negative safe integer (got ${JSON.stringify(dispatchedWatermark)}).`,
+    );
+  }
+  const actualMaxDir = getMaxRelevantDirectiveSeq(state, task.id, role);
+  if (dispatchedWatermark > actualMaxDir) {
+    throw makeError(
+      "INVALID_DIRECTIVE_ACK",
+      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds current latest visible directive seq=${actualMaxDir} for (${task.id}, ${role}).`,
+      { dispatchedWatermark, actualMaxDir },
+    );
+  }
+  if (dispatchedWatermark < actualMaxDir) {
+    mismatches.push(
+      `directiveWatermarkSeq: dispatchedAt=${dispatchedWatermark}, latestRelevant=${actualMaxDir}`,
+    );
+  }
+
+  if (mismatches.length > 0) {
+    throw makeError(
+      "STALE_DISPATCH",
+      `In-flight dispatch is stale and rejected (draft preserved): ${mismatches.join("; ")}`,
+      {
+        dispatchId: pre.dispatchId || null,
+        taskId: task.id,
+        stageId: stage.stageId,
+        mismatches,
+      },
+    );
+  }
+}
+
+function readRoleFromDir(roleDir, overrides = {}) {
+  const indexPath = join(roleDir, "index.md");
+  if (!existsSync(indexPath)) {
+    throw new Error(`Role directory missing index.md: ${roleDir}`);
+  }
+  const raw = readFileSync(indexPath, "utf8");
+  const { meta } = parseFrontmatter(raw);
+  const id = validateRoleId(overrides.id || meta.id || basename(roleDir));
+  const title = String(overrides.title || meta.title || id).trim();
+  const summary = String(overrides.summary || meta.summary || "").trim();
+  const modelProfile = String(
+    overrides.modelProfile || meta.modelProfile || "balanced",
+  ).trim();
+  return {
+    id,
+    title,
+    summary,
+    modelProfile,
+  };
+}
+
+function readTemplateFromDir(templateDir, overrides = {}) {
+  const tplJsonPath = join(templateDir, "template.json");
+  if (!existsSync(tplJsonPath)) {
+    throw new Error(`Template directory missing template.json: ${templateDir}`);
+  }
+  const raw = JSON.parse(readFileSync(tplJsonPath, "utf8"));
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) {
+    throw new Error(
+      `Unsupported template schemaVersion ${raw.schemaVersion} in ${tplJsonPath}.`,
+    );
+  }
+  const id = String(overrides.id || raw.id || basename(templateDir)).trim();
+  if (!id) {
+    throw new Error(`Template id cannot be empty (${tplJsonPath}).`);
+  }
+  return {
+    id,
+    title: String(overrides.title || raw.title || id).trim(),
+    description: String(overrides.description || raw.description || "").trim(),
+    workspace: raw.workspace || { mode: "none" },
+    rawSpec: raw,
+  };
+}
+
+async function resolveTowerInput(state, ledgerDir, { templateId, towerJson }) {
+  if (templateId && towerJson) {
+    throw new Error("Specify either --template or --tower, not both.");
+  }
+  if (templateId) {
+    const tpl = state.templates.get(templateId);
+    if (!tpl) {
+      throw new Error(`Unknown template "${templateId}".`);
+    }
+    const towerSpec = normalizeTowerSpec(tpl.towerSpec, {
+      templateCid: tpl.cid,
+    });
+    await validateTowerSpec(towerSpec, { roles: state.roles, ledgerDir });
+    const assetReferences = extractAssetReferences(towerSpec);
+    return {
+      towerSpec,
+      origin: { kind: "template", templateId: tpl.id, templateCid: tpl.cid },
+      assetReferences,
+      templateWorkspace: tpl.workspace || { mode: "none" },
+    };
+  }
+  if (towerJson) {
+    const parsed =
+      typeof towerJson === "string" ? JSON.parse(towerJson) : towerJson;
+    const towerSpec = normalizeTowerSpec(parsed);
+    await validateTowerSpec(towerSpec, { roles: state.roles, ledgerDir });
+    const assetReferences = extractAssetReferences(towerSpec);
+    return {
+      towerSpec,
+      origin: { kind: "custom" },
+      assetReferences,
+      templateWorkspace: parsed.workspace || { mode: "none" },
+    };
+  }
+  return null;
+}
+
+function parseRenameMap(renames = []) {
+  const map = new Map();
+  for (const entry of renames) {
+    const idx = String(entry).indexOf("=");
+    if (idx <= 0 || idx === entry.length - 1) {
+      throw new Error(
+        `Invalid --rename "${entry}". Expected format: oldId=newId.`,
+      );
+    }
+    const oldId = entry.slice(0, idx).trim();
+    const newId = entry.slice(idx + 1).trim();
+    map.set(oldId, newId);
+  }
+  return map;
+}
+
+function remapTowerRoles(rawSpec, roleRenameMap) {
+  if (!roleRenameMap || roleRenameMap.size === 0) return rawSpec;
+  const copy = JSON.parse(JSON.stringify(rawSpec));
+  for (const s of copy.stages || []) {
+    if (roleRenameMap.has(s.proposer)) {
+      s.proposer = roleRenameMap.get(s.proposer);
+    }
+    if (Array.isArray(s.approvers)) {
+      s.approvers = s.approvers.map((a) =>
+        roleRenameMap.has(a) ? roleRenameMap.get(a) : a,
+      );
+    }
+  }
+  return copy;
+}
+
+function resolveWorkspaceForTask(explicitWs, templateWs) {
+  if (explicitWs) {
+    return normalizeWorkspaceSpec(explicitWs);
+  }
+  if (templateWs && templateWs.mode && templateWs.mode !== "none") {
+    if (templateWs.path) {
+      return normalizeWorkspaceSpec(templateWs);
+    }
+    // Template specifies git-worktree/dir without path; keep mode with path=null until set-workspace or activate
+    return { mode: templateWs.mode, path: null };
+  }
+  return { mode: "none" };
+}
+
+function assertWorkspaceReadyForActivation(ws) {
+  if (!ws || ws.mode === "none") return;
+  if ((ws.mode === "dir" || ws.mode === "git-worktree") && !ws.path) {
+    throw new Error(
+      `Task workspace mode "${ws.mode}" requires a valid --workspace-path before activation.`,
+    );
+  }
+  normalizeWorkspaceSpec(ws);
+}
+
+// ============================================================================
+// 1. RegisterDefinition: Project, Preset, Role, Model, Template
+// ============================================================================
+
+export async function initProject({ ledgerDir, slug, goal }) {
+  const absLedger = resolve(ledgerDir);
+  if (isLedgerInitialized(absLedger)) {
+    throw new Error(`Project ledger already initialized: ${absLedger}`);
+  }
+  scaffoldProjectBundle(absLedger, { slug, goal });
+  const wikiObj = await storeObject(absLedger, join(absLedger, "wiki"));
+
+  const { events, state } = await transact(absLedger, () => ({
+    events: [
+      {
+        type: "project.initialized",
+        actor: "silvermoon",
+        payload: { slug, goal, wikiCid: wikiObj.cid },
+      },
+    ],
+  }));
+
+  return {
+    ledgerDir: absLedger,
+    slug,
+    goal,
+    wikiCid: wikiObj.cid,
+    seq: events[0].seq,
+    state,
+  };
+}
+
+export async function importPreset({
+  ledgerDir,
+  presetRef,
+  skillRoot,
+  onConflict = "fail",
+  renames = [],
+}) {
+  const absLedger = resolve(ledgerDir);
+  let presetDir = resolve(presetRef);
+  if (!existsSync(presetDir) && skillRoot) {
+    const builtinCandidate = join(skillRoot, "presets", presetRef);
+    if (existsSync(builtinCandidate)) {
+      presetDir = builtinCandidate;
+    }
+  }
+  if (!existsSync(presetDir) || !statSync(presetDir).isDirectory()) {
+    throw new Error(`Preset directory not found: ${presetRef}`);
+  }
+  const packPath = join(presetDir, "pack.json");
+  if (!existsSync(packPath)) {
+    throw new Error(`Invalid preset bundle (missing pack.json): ${presetDir}`);
+  }
+  const pack = JSON.parse(readFileSync(packPath, "utf8"));
+  if (pack.schemaVersion !== 1 || !pack.id) {
+    throw new Error(`Invalid pack.json in ${presetDir}`);
+  }
+
+  const renameMap = parseRenameMap(renames);
+  const presetObj = await storeObject(absLedger, presetDir);
+
+  // Store every role and template bundle into immutable objects/<cid>/ first
+  const stagedRoles = [];
+  for (const rId of pack.roles || []) {
+    const rDir = join(presetDir, "roles", rId);
+    ensureValidBundle(rDir, {
+      fallbackTitle: `Role: ${rId}`,
+      fallbackEntry: "index.md",
+    });
+    const obj = await storeObject(absLedger, rDir);
+    const targetId = validateRoleId(renameMap.get(rId) || rId);
+    const meta = readRoleFromDir(rDir, { id: targetId });
+    stagedRoles.push({
+      sourceId: rId,
+      targetId,
+      cid: obj.cid,
+      objectDir: obj.objectDir,
+      meta,
+    });
+  }
+
+  const stagedTemplates = [];
+  for (const tId of pack.templates || []) {
+    const tDir = join(presetDir, "templates", tId);
+    ensureValidBundle(tDir, {
+      fallbackTitle: `Template: ${tId}`,
+      fallbackEntry: "template.json",
+      contentType: "application/json",
+    });
+    const obj = await storeObject(absLedger, tDir);
+    const targetId = renameMap.get(tId) || tId;
+    const meta = readTemplateFromDir(tDir, { id: targetId });
+    stagedTemplates.push({
+      sourceId: tId,
+      targetId,
+      cid: obj.cid,
+      objectDir: obj.objectDir,
+      meta,
+    });
+  }
+
+  // Single atomic transaction: conflict check + closure validation + commit
+  const { events, result } = await transact(absLedger, async (state) => {
+    const roleMappings = [];
+    const rolesToCommit = [];
+    const mergedRoles = new Map(state.roles);
+
+    for (const sr of stagedRoles) {
+      const existing = state.roles.get(sr.targetId);
+      if (existing) {
+        if (existing.cid === sr.cid && existing.status === "active") {
+          roleMappings.push({
+            sourceId: sr.sourceId,
+            targetId: sr.targetId,
+            cid: sr.cid,
+            action: "reused",
+          });
+          continue;
+        }
+        if (onConflict === "reuse") {
+          roleMappings.push({
+            sourceId: sr.sourceId,
+            targetId: sr.targetId,
+            cid: existing.cid,
+            action: "reused",
+          });
+          continue;
+        }
+        if (onConflict !== "overwrite") {
+          throw makeError(
+            "PRESET_CONFLICT",
+            `Role conflict on "${sr.targetId}" (existing cid=${existing.cid}, incoming cid=${sr.cid}). Pass --on-conflict reuse|overwrite or --rename ${sr.sourceId}=<newId>.`,
+            {
+              entity: "role",
+              id: sr.targetId,
+              existingCid: existing.cid,
+              incomingCid: sr.cid,
+            },
+          );
+        }
+      }
+      const roleRec = {
+        id: sr.targetId,
+        title: sr.meta.title,
+        summary: sr.meta.summary,
+        modelProfile: sr.meta.modelProfile,
+        cid: sr.cid,
+        status: "active",
+      };
+      rolesToCommit.push(roleRec);
+      mergedRoles.set(sr.targetId, roleRec);
+      roleMappings.push({
+        sourceId: sr.sourceId,
+        targetId: sr.targetId,
+        cid: sr.cid,
+        action: existing ? "overwritten" : "imported",
+      });
+    }
+
+    const templateMappings = [];
+    const templatesToCommit = [];
+    for (const st of stagedTemplates) {
+      const existing = state.templates.get(st.targetId);
+      if (existing) {
+        if (existing.cid === st.cid) {
+          templateMappings.push({
+            sourceId: st.sourceId,
+            targetId: st.targetId,
+            cid: st.cid,
+            action: "reused",
+          });
+          continue;
+        }
+        if (onConflict === "reuse") {
+          templateMappings.push({
+            sourceId: st.sourceId,
+            targetId: st.targetId,
+            cid: existing.cid,
+            action: "reused",
+          });
+          continue;
+        }
+        if (onConflict !== "overwrite") {
+          throw makeError(
+            "PRESET_CONFLICT",
+            `Template conflict on "${st.targetId}" (existing cid=${existing.cid}, incoming cid=${st.cid}). Pass --on-conflict reuse|overwrite or --rename ${st.sourceId}=<newId>.`,
+            {
+              entity: "template",
+              id: st.targetId,
+              existingCid: existing.cid,
+              incomingCid: st.cid,
+            },
+          );
+        }
+      }
+      const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
+      const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+      await validateTowerSpec(towerSpec, {
+        roles: mergedRoles,
+        ledgerDir: absLedger,
+      });
+      templatesToCommit.push({
+        id: st.targetId,
+        title: st.meta.title,
+        description: st.meta.description,
+        cid: st.cid,
+        workspace: st.meta.workspace,
+        towerSpec,
+      });
+      templateMappings.push({
+        sourceId: st.sourceId,
+        targetId: st.targetId,
+        cid: st.cid,
+        action: existing ? "overwritten" : "imported",
+      });
+    }
+
+    return {
+      events: [
+        {
+          type: "preset.imported",
+          actor: "silvermoon",
+          payload: {
+            id: pack.id,
+            title: pack.title || pack.id,
+            sourceCid: presetObj.cid,
+            roleMappings,
+            templateMappings,
+            roles: rolesToCommit,
+            templates: templatesToCommit,
+          },
+        },
+      ],
+      result: {
+        presetId: pack.id,
+        sourceCid: presetObj.cid,
+        roleMappings,
+        templateMappings,
+      },
+    };
+  });
+
+  // Sync latest working views for imported/overwritten roles and templates
+  for (const rm of result.roleMappings) {
+    if (rm.action === "imported" || rm.action === "overwritten") {
+      syncWorkingView(
+        await resolveObject(absLedger, rm.cid),
+        join(absLedger, "roles", rm.targetId),
+      );
+    }
+  }
+  for (const tm of result.templateMappings) {
+    if (tm.action === "imported" || tm.action === "overwritten") {
+      syncWorkingView(
+        await resolveObject(absLedger, tm.cid),
+        join(absLedger, "templates", tm.targetId),
+      );
+    }
+  }
+
+  return { ...result, seq: events[0].seq };
+}
+
+export async function exportPreset({
+  ledgerDir,
+  outputDir,
+  id,
+  title,
+  description = "",
+  defaultTemplate = null,
+  defaultTaskKind = "task",
+}) {
+  const absLedger = resolve(ledgerDir);
+  const absOut = resolve(outputDir);
+  const state = loadLedgerState(absLedger);
+
+  const activeRoles = [...state.roles.values()].filter(
+    (r) => r.status === "active",
+  );
+  const templates = [...state.templates.values()];
+
+  mkdirSync(join(absOut, "roles"), { recursive: true });
+  mkdirSync(join(absOut, "templates"), { recursive: true });
+
+  for (const r of activeRoles) {
+    const objDir = await resolveObject(absLedger, r.cid);
+    copyDirSync(objDir, join(absOut, "roles", r.id));
+  }
+  for (const t of templates) {
+    const objDir = await resolveObject(absLedger, t.cid);
+    copyDirSync(objDir, join(absOut, "templates", t.id));
+  }
+
+  const presetId = id || state.project?.slug || "exported-preset";
+  const pack = {
+    schemaVersion: 1,
+    id: presetId,
+    title: title || presetId,
+    description:
+      description ||
+      `Exported preset from ${state.project?.slug || "project"}.`,
+    defaultTemplate: defaultTemplate || templates[0]?.id || null,
+    defaultTaskKind,
+    guide: "guide.md",
+    roles: activeRoles.map((r) => r.id),
+    templates: templates.map((t) => t.id),
+  };
+
+  writeFileSync(
+    join(absOut, "pack.json"),
+    `${JSON.stringify(pack, null, 2)}\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(absOut, "guide.md"),
+    `# ${pack.title}\n\n${pack.description}\n`,
+    "utf8",
+  );
+  writeBundleManifest(absOut, {
+    title: pack.title,
+    description: pack.description,
+    entry: "guide.md",
+  });
+
+  const stored = await storeObject(absLedger, absOut);
+  return {
+    outputDir: absOut,
+    id: presetId,
+    cid: stored.cid,
+    roles: pack.roles,
+    templates: pack.templates,
+  };
+}
+
+export async function defineRole({
+  ledgerDir,
+  fromDir,
+  id,
+  title,
+  summary,
+  modelProfile,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const absFrom = resolve(fromDir);
+  const meta = readRoleFromDir(absFrom, {
+    id,
+    title,
+    summary,
+    modelProfile,
+  });
+
+  ensureValidBundle(absFrom, {
+    fallbackTitle: `Role: ${meta.title}`,
+    fallbackDescription: meta.summary,
+    fallbackEntry: "index.md",
+  });
+  const obj = await storeObject(absLedger, absFrom);
+
+  const { events } = await transact(absLedger, () => ({
+    events: [
+      {
+        type: "role.defined",
+        actor: "silvermoon",
+        payload: {
+          id: meta.id,
+          title: meta.title,
+          summary: meta.summary,
+          modelProfile: meta.modelProfile,
+          cid: obj.cid,
+        },
+      },
+    ],
+  }));
+
+  syncWorkingView(obj.objectDir, join(absLedger, "roles", meta.id));
+  return { ...meta, cid: obj.cid, seq: events[0].seq };
+}
+
+export async function retireRole({ ledgerDir, id }) {
+  const absLedger = resolve(ledgerDir);
+  const { events } = await transact(absLedger, (state) => {
+    const role = state.roles.get(id);
+    if (!role) {
+      throw new Error(`Unknown role "${id}".`);
+    }
+    if (role.status === "retired") {
+      throw new Error(`Role "${id}" is already retired.`);
+    }
+    const referencing = [];
+    for (const task of state.tasks.values()) {
+      if (task.status === "completed" || !task.tower) continue;
+      for (const s of task.tower.stages) {
+        if (s.proposer === id || (s.approvers || []).includes(id)) {
+          referencing.push(`${task.id}:${s.stageId}`);
+        }
+      }
+    }
+    if (referencing.length > 0) {
+      throw makeError(
+        "ROLE_IN_USE",
+        `Cannot retire role "${id}": still referenced by incomplete task stages: ${referencing.join(", ")}.`,
+        { role: id, references: referencing },
+      );
+    }
+    return {
+      events: [{ type: "role.retired", actor: "silvermoon", payload: { id } }],
+    };
+  });
+  return { id, status: "retired", seq: events[0].seq };
+}
+
+export async function setRoleModel({
+  ledgerDir,
+  harness,
+  role,
+  model,
+  reason = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!harness || !role || !model) {
+    throw new Error("set-role-model requires --harness, --role, and --model.");
+  }
+  const { events } = await transact(absLedger, (state) => {
+    if (!state.roles.has(role)) {
+      throw new Error(`Unknown role "${role}". Define or import it first.`);
+    }
+    return {
+      events: [
+        {
+          type: "role.model.set",
+          actor: "silvermoon",
+          payload: { harness, role, model, reason },
+        },
+      ],
+    };
+  });
+  return { harness, role, model, reason, seq: events[0].seq };
+}
+
+export async function syncRoleModels({
+  ledgerDir,
+  harness,
+  localConfig = readUserConfig(),
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!harness) {
+    throw new Error("sync-role-models requires --harness <id>.");
+  }
+  const { events, result } = await transact(absLedger, (state) => {
+    const pending = [];
+    const bound = [];
+    const skipped = [];
+    for (const role of state.roles.values()) {
+      if (role.status !== "active") continue;
+      const rec = recommendModel(harness, role, localConfig);
+      if (rec.model) {
+        pending.push({
+          type: "role.model.set",
+          actor: "silvermoon",
+          payload: {
+            harness,
+            role: role.id,
+            model: rec.model,
+            reason: `Synced from local config (${rec.profile})`,
+          },
+        });
+        bound.push({ role: role.id, model: rec.model, profile: rec.profile });
+      } else {
+        skipped.push({ role: role.id, profile: rec.profile });
+      }
+    }
+    return { events: pending, result: { harness, bound, skipped } };
+  });
+  return { ...result, eventCount: events.length };
+}
+
+export async function defineTemplate({ ledgerDir, fromDir, id }) {
+  const absLedger = resolve(ledgerDir);
+  const absFrom = resolve(fromDir);
+  const meta = readTemplateFromDir(absFrom, { id });
+  ensureValidBundle(absFrom, {
+    fallbackTitle: `Template: ${meta.title}`,
+    fallbackDescription: meta.description,
+    fallbackEntry: "template.json",
+    contentType: "application/json",
+  });
+  const obj = await storeObject(absLedger, absFrom);
+
+  const { events, result } = await transact(absLedger, async (state) => {
+    const towerSpec = normalizeTowerSpec(meta.rawSpec, {
+      templateCid: obj.cid,
+    });
+    await validateTowerSpec(towerSpec, {
+      roles: state.roles,
+      ledgerDir: absLedger,
+    });
+    return {
+      events: [
+        {
+          type: "template.defined",
+          actor: "silvermoon",
+          payload: {
+            id: meta.id,
+            title: meta.title,
+            description: meta.description,
+            cid: obj.cid,
+            workspace: meta.workspace,
+            towerSpec,
+          },
+        },
+      ],
+      result: {
+        id: meta.id,
+        cid: obj.cid,
+        stageCount: towerSpec.stages.length,
+      },
+    };
+  });
+
+  syncWorkingView(obj.objectDir, join(absLedger, "templates", meta.id));
+  return { ...result, seq: events[0].seq };
+}
+
+// ============================================================================
+// 2. CreateTask
+// ============================================================================
+
+export async function createTask({
+  ledgerDir,
+  actor = "silvermoon",
+  isWorker = false,
+  title,
+  kind = "task",
+  description = "",
+  parentId = null,
+  blocksParent = true,
+  dependsOn = [],
+  relatedTo = [],
+  templateId = null,
+  towerJson = null,
+  workspace = null,
+  activate = false,
+  reopenParent = false,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!title || !String(title).trim()) {
+    throw new Error("create-task requires --title.");
+  }
+  const effectiveActivate = isWorker ? false : Boolean(activate);
+
+  const { events, result } = await transact(absLedger, async (state) => {
+    const id = String(state.nextTaskSeq);
+
+    if (parentId !== null) {
+      const parent = state.tasks.get(String(parentId));
+      if (!parent) {
+        throw new Error(`Unknown parent task "${parentId}".`);
+      }
+      if (blocksParent !== false) {
+        const gateIdx = getEffectiveWaitStageIndex(parent);
+        const gateHasConsensus =
+          gateIdx >= 0 &&
+          parent.tower &&
+          parent.tower.stages[gateIdx].currentConsensusId !== null;
+        if (
+          (parent.status === "completed" || gateHasConsensus) &&
+          !reopenParent
+        ) {
+          throw makeError(
+            "REOPEN_PARENT_REQUIRED",
+            `Parent task ${parent.id} is already completed or its waitForChildren gate has consensus. Pass --reopen-parent to add a blocking child.`,
+            { parentId: parent.id },
+          );
+        }
+      }
+    }
+
+    for (const dep of dependsOn) {
+      if (!state.tasks.has(String(dep))) {
+        throw new Error(`Unknown dependency task "${dep}".`);
+      }
+    }
+    for (const rel of relatedTo) {
+      if (!state.tasks.has(String(rel))) {
+        throw new Error(`Unknown related task "${rel}".`);
+      }
+    }
+
+    const resolvedTower = await resolveTowerInput(state, absLedger, {
+      templateId,
+      towerJson,
+    });
+    const resolvedWs = resolveWorkspaceForTask(
+      workspace,
+      resolvedTower?.templateWorkspace,
+    );
+
+    if (effectiveActivate) {
+      if (!resolvedTower) {
+        throw new Error(
+          "Cannot --activate a task without a bound tower (provide --template or --tower).",
+        );
+      }
+      assertWorkspaceReadyForActivation(resolvedWs);
+    }
+
+    const candidateTask = {
+      id,
+      parentId: parentId ? String(parentId) : null,
+      blocksParent: parentId ? blocksParent !== false : false,
+      dependsOn: dependsOn.map(String),
+    };
+    const cycleCheck = detectJointDependencyCycle([
+      ...state.tasks.values(),
+      candidateTask,
+    ]);
+    if (cycleCheck.hasCycle) {
+      throw makeError(
+        "DEPENDENCY_CYCLE",
+        `Joint dependency cycle detected (dependsOn + blocksParent): ${cycleCheck.cycle.join(" -> ")}`,
+        { cycle: cycleCheck.cycle },
+      );
+    }
+
+    return {
+      events: [
+        {
+          type: "task.created",
+          actor,
+          payload: {
+            id,
+            title: String(title).trim(),
+            kind,
+            description,
+            parentId: candidateTask.parentId,
+            blocksParent: candidateTask.blocksParent,
+            dependsOn: candidateTask.dependsOn,
+            relatedTo: relatedTo.map(String),
+            status: effectiveActivate ? "active" : "backlog",
+            workspace: resolvedWs,
+            towerSpec: resolvedTower?.towerSpec || null,
+            origin: resolvedTower?.origin || null,
+            assetReferences: resolvedTower?.assetReferences || [],
+          },
+        },
+      ],
+      result: {
+        id,
+        title: String(title).trim(),
+        status: effectiveActivate ? "active" : "backlog",
+        hasTower: Boolean(resolvedTower),
+      },
+    };
+  });
+
+  scaffoldTaskBundle(absLedger, {
+    id: result.id,
+    title: result.title,
+    kind,
+    parentId,
+    description,
+  });
+
+  return { ...result, seq: events[0].seq };
+}
+
+// ============================================================================
+// 3. BindTower & Workspace
+// ============================================================================
+
+export async function setTower({ ledgerDir, taskId, templateId, towerJson }) {
+  const absLedger = resolve(ledgerDir);
+  const { events, result } = await transact(absLedger, async (state) => {
+    const task = state.tasks.get(String(taskId));
+    if (!task) throw new Error(`Unknown task "${taskId}".`);
+    if (task.status !== "backlog" || task.tower !== null) {
+      throw makeError(
+        "INVALID_STATE",
+        `set-tower is only allowed when status === "backlog" && tower === null (task ${task.id} has status=${task.status}, hasTower=${Boolean(task.tower)}).`,
+      );
+    }
+    const resolved = await resolveTowerInput(state, absLedger, {
+      templateId,
+      towerJson,
+    });
+    if (!resolved) {
+      throw new Error("set-tower requires --template or --tower.");
+    }
+    const batch = [
+      {
+        type: "task.tower.set",
+        actor: "silvermoon",
+        payload: {
+          taskId: task.id,
+          towerSpec: resolved.towerSpec,
+          origin: resolved.origin,
+          assetReferences: resolved.assetReferences,
+        },
+      },
+    ];
+
+    // Persist template/tower workspace onto task if task currently has mode="none" and template specifies one
+    const currentWs = task.workspace || { mode: "none" };
+    if (
+      currentWs.mode === "none" &&
+      resolved.templateWorkspace &&
+      resolved.templateWorkspace.mode &&
+      resolved.templateWorkspace.mode !== "none"
+    ) {
+      const mergedWs = resolveWorkspaceForTask(
+        null,
+        resolved.templateWorkspace,
+      );
+      batch.push({
+        type: "task.workspace.set",
+        actor: "silvermoon",
+        payload: { taskId: task.id, workspace: mergedWs },
+      });
+    }
+
+    return {
+      events: batch,
+      result: {
+        taskId: task.id,
+        origin: resolved.origin,
+        stageCount: resolved.towerSpec.stages.length,
+      },
+    };
+  });
+  return { ...result, seq: events[0].seq };
+}
+
+export async function setWorkspace({ ledgerDir, taskId, workspace }) {
+  const absLedger = resolve(ledgerDir);
+  const normalized = normalizeWorkspaceSpec(workspace);
+  const { events, state } = await transact(absLedger, (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task) throw new Error(`Unknown task "${taskId}".`);
+    return {
+      events: [
+        {
+          type: "task.workspace.set",
+          actor: "silvermoon",
+          payload: { taskId: task.id, workspace: normalized },
+        },
+      ],
+    };
+  });
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: String(taskId),
+    workspace: updated.workspace,
+    workspaceRevision: updated.workspaceRevision,
+    seq: events[0].seq,
+  };
+}
+
+// ============================================================================
+// 4. ChangeSchedule: activate / deactivate / directive / pause / resume
+// ============================================================================
+
+export async function activateTask({
+  ledgerDir,
+  taskId,
+  templateId = null,
+  towerJson = null,
+  workspace = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const { events, state } = await transact(absLedger, async (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task) throw new Error(`Unknown task "${taskId}".`);
+    if (task.status !== "backlog") {
+      throw makeError(
+        "INVALID_STATE",
+        `Task ${task.id} is already "${task.status}" (expected "backlog").`,
+      );
+    }
+
+    const batch = [];
+    let effectiveWs = task.workspace || { mode: "none" };
+    let workspaceChanged = false;
+
+    if (templateId || towerJson) {
+      if (task.tower !== null) {
+        throw makeError(
+          "INVALID_STATE",
+          `Task ${task.id} already has a bound tower; cannot pass --template/--tower on activate-task.`,
+        );
+      }
+      const resolved = await resolveTowerInput(st, absLedger, {
+        templateId,
+        towerJson,
+      });
+      batch.push({
+        type: "task.tower.set",
+        actor: "silvermoon",
+        payload: {
+          taskId: task.id,
+          towerSpec: resolved.towerSpec,
+          origin: resolved.origin,
+          assetReferences: resolved.assetReferences,
+        },
+      });
+      if (!workspace && (!effectiveWs || effectiveWs.mode === "none")) {
+        const fromTpl = resolveWorkspaceForTask(
+          null,
+          resolved.templateWorkspace,
+        );
+        if (JSON.stringify(fromTpl) !== JSON.stringify(effectiveWs)) {
+          effectiveWs = fromTpl;
+          workspaceChanged = true;
+        }
+      }
+    } else {
+      if (!task.tower) {
+        throw makeError(
+          "INVALID_STATE",
+          `Task ${task.id} has no tower. Provide --template/--tower or call set-tower first.`,
+        );
+      }
+      // Re-validate existing tower against active roles & objects
+      await validateTowerSpec(
+        {
+          stages: task.tower.stages.map((s) => ({
+            id: s.stageId,
+            label: s.label,
+            deliverable: s.deliverable,
+            proposer: s.proposer,
+            approvers: s.approvers,
+            allowSelfReview: s.allowSelfReview,
+            skipped: s.skipped,
+            waitForChildren: s.waitForChildren,
+            propose: s.propose,
+            review: s.review,
+          })),
+        },
+        { roles: st.roles, ledgerDir: absLedger },
+      );
+    }
+
+    if (workspace) {
+      effectiveWs = normalizeWorkspaceSpec(workspace);
+      workspaceChanged = true;
+    }
+
+    assertWorkspaceReadyForActivation(effectiveWs);
+
+    if (workspaceChanged) {
+      batch.push({
+        type: "task.workspace.set",
+        actor: "silvermoon",
+        payload: { taskId: task.id, workspace: effectiveWs },
+      });
+    }
+
+    const cycleCheck = detectJointDependencyCycle(st.tasks.values());
+    if (cycleCheck.hasCycle) {
+      throw makeError(
+        "DEPENDENCY_CYCLE",
+        `Joint dependency cycle detected: ${cycleCheck.cycle.join(" -> ")}`,
+        { cycle: cycleCheck.cycle },
+      );
+    }
+
+    batch.push({
+      type: "task.activated",
+      actor: "silvermoon",
+      payload: { taskId: task.id },
+    });
+
+    return { events: batch };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: updated.id,
+    status: updated.status,
+    workspace: updated.workspace,
+    towerRevision: updated.towerRevision,
+    events: events.map((e) => ({ seq: e.seq, type: e.type })),
+  };
+}
+
+export async function deactivateTask({ ledgerDir, taskId, reason = null }) {
+  const absLedger = resolve(ledgerDir);
+  const { events, state } = await transact(absLedger, (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task) throw new Error(`Unknown task "${taskId}".`);
+    if (task.status !== "active") {
+      throw makeError(
+        "INVALID_STATE",
+        `deactivate-task is only allowed for active tasks (task ${task.id} is "${task.status}"; completed tasks require explicit --reopen).`,
+      );
+    }
+    return {
+      events: [
+        {
+          type: "task.deactivated",
+          actor: "silvermoon",
+          payload: { taskId: task.id, reason },
+        },
+      ],
+    };
+  });
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: updated.id,
+    status: updated.status,
+    dispatchEpoch: updated.dispatchEpoch,
+    dependsOn: updated.dependsOn,
+    seq: events[0].seq,
+  };
+}
+
+export async function addDirective({
+  ledgerDir,
+  scope = "task",
+  taskId = null,
+  role = null,
+  text,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!text || !String(text).trim()) {
+    throw new Error("add-directive requires --text <file|->.");
+  }
+  if (scope !== "task" && scope !== "project") {
+    throw new Error(
+      `Invalid directive scope "${scope}". Use "task" or "project".`,
+    );
+  }
+  if (scope === "task" && !taskId) {
+    throw new Error(
+      "Task-scoped directive requires --task <id> (or use --scope project).",
+    );
+  }
+  const { events } = await transact(absLedger, (st) => {
+    if (scope === "task" && !st.tasks.has(String(taskId))) {
+      throw new Error(`Unknown task "${taskId}".`);
+    }
+    if (role && !st.roles.has(role)) {
+      throw new Error(`Unknown role "${role}".`);
+    }
+    const id = `dir-${st.latestSeq + 1}`;
+    return {
+      events: [
+        {
+          type: "directive.added",
+          actor: "silvermoon",
+          payload: {
+            id,
+            scope,
+            taskId: scope === "project" ? null : String(taskId),
+            role: role || null,
+            text: String(text),
+          },
+        },
+      ],
+    };
+  });
+  return {
+    id: events[0].payload.id,
+    seq: events[0].seq,
+    scope,
+    taskId: scope === "project" ? null : String(taskId),
+    role: role || null,
+  };
+}
+
+export async function pauseRunner({ ledgerDir, reason = null }) {
+  const absLedger = resolve(ledgerDir);
+  const { events } = await transact(absLedger, () => ({
+    events: [
+      { type: "runner.paused", actor: "silvermoon", payload: { reason } },
+    ],
+  }));
+  return { paused: true, reason, seq: events[0].seq };
+}
+
+export async function resumeRunner({ ledgerDir }) {
+  const absLedger = resolve(ledgerDir);
+  const { events } = await transact(absLedger, () => ({
+    events: [{ type: "runner.resumed", actor: "silvermoon", payload: {} }],
+  }));
+  return { paused: false, seq: events[0].seq };
+}
+
+// ============================================================================
+// 5. ChangeTower: configure / enable / approvers / insert / update
+// ============================================================================
+
+function taskStagesToSpec(task) {
+  return task.tower.stages.map((s) => ({
+    id: s.stageId,
+    label: s.label,
+    deliverable: s.deliverable,
+    proposer: s.proposer,
+    approvers: [...s.approvers],
+    allowSelfReview: s.allowSelfReview,
+    skipped: s.skipped,
+    waitForChildren: s.waitForChildren,
+    propose: s.propose,
+    review: s.review,
+  }));
+}
+
+export async function configureTower({
+  ledgerDir,
+  actor = "silvermoon",
+  taskId,
+  skip = [],
+  enable = [],
+  reopen = false,
+  monotonicOnly = false,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (monotonicOnly && skip.length > 0) {
+    throw makeError(
+      "FORBIDDEN",
+      "Worker enable-stage only allows re-enabling skipped stages (monotonic tightening).",
+    );
+  }
+  const { events, state } = await transact(absLedger, async (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status === "completed" && !reopen) {
+      throw makeError(
+        "REOPEN_REQUIRED",
+        `Task ${task.id} is completed. Pass --reopen to modify its tower.`,
+      );
+    }
+
+    const stageIds = new Set(task.tower.stages.map((s) => s.stageId));
+    for (const sId of [...skip, ...enable]) {
+      if (!stageIds.has(sId)) {
+        throw new Error(`Unknown stage "${sId}" on task ${task.id}.`);
+      }
+    }
+
+    const skipSet = new Set(skip);
+    const enableSet = new Set(enable);
+    const simulated = taskStagesToSpec(task).map((s) => ({
+      ...s,
+      skipped: skipSet.has(s.id)
+        ? true
+        : enableSet.has(s.id)
+          ? false
+          : s.skipped,
+    }));
+    await validateTowerSpec(
+      { stages: simulated },
+      { roles: st.roles, ledgerDir: absLedger },
+    );
+
+    return {
+      events: [
+        {
+          type: "task.tower.configured",
+          actor,
+          payload: { taskId: task.id, skip, enable, reopen: Boolean(reopen) },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: updated.id,
+    status: updated.status,
+    towerRevision: updated.towerRevision,
+    seq: events[0].seq,
+  };
+}
+
+export async function setStageApprovers({
+  ledgerDir,
+  actor = "silvermoon",
+  taskId,
+  stageId,
+  approvers = [],
+  addOnly = false,
+  reopen = false,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const { events, state } = await transact(absLedger, async (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status === "completed" && !reopen) {
+      throw makeError(
+        "REOPEN_REQUIRED",
+        `Task ${task.id} is completed. Pass --reopen to change stage approvers.`,
+      );
+    }
+    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+    if (idx < 0) {
+      throw new Error(`Unknown stage "${stageId}" on task ${task.id}.`);
+    }
+    const stage = task.tower.stages[idx];
+    const nextApprovers = addOnly
+      ? [...new Set([...stage.approvers, ...approvers])]
+      : [...new Set(approvers)];
+
+    const simulated = taskStagesToSpec(task);
+    simulated[idx].approvers = nextApprovers;
+    await validateTowerSpec(
+      { stages: simulated },
+      { roles: st.roles, ledgerDir: absLedger },
+    );
+
+    // If reducing approvers would auto-reach consensus on a waitForChildren stage, enforce gate!
+    if (stage.currentProposalId !== null) {
+      const propReviews = stage.reviews.filter(
+        (r) => r.proposalId === stage.currentProposalId,
+      );
+      const hasRejection = propReviews.some((r) => r.decision === "rejected");
+      const wouldAutoConsensus =
+        !hasRejection &&
+        nextApprovers.every((a) =>
+          propReviews.some(
+            (r) => r.approver === a && r.decision === "approved",
+          ),
+        );
+      if (wouldAutoConsensus) {
+        assertWaitForChildrenGate(st, task, idx);
+      }
+    }
+
+    return {
+      events: [
+        {
+          type: "task.stage.approvers.set",
+          actor,
+          payload: {
+            taskId: task.id,
+            stageId,
+            approvers: nextApprovers,
+            reopen: Boolean(reopen),
+          },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  const updatedStage = updated.tower.stages.find((s) => s.stageId === stageId);
+  return {
+    taskId: updated.id,
+    stageId,
+    approvers: updatedStage.approvers,
+    approvalPolicyRevision: updatedStage.approvalPolicyRevision,
+    currentConsensusId: updatedStage.currentConsensusId,
+    towerRevision: updated.towerRevision,
+    seq: events[0].seq,
+  };
+}
+
+export async function insertStage({
+  ledgerDir,
+  taskId,
+  stageSpec,
+  beforeStageId = null,
+  afterStageId = null,
+  index = null,
+  reopen = false,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const { events, state } = await transact(absLedger, async (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status === "completed" && !reopen) {
+      throw makeError(
+        "REOPEN_REQUIRED",
+        `Task ${task.id} is completed. Pass --reopen to insert a stage.`,
+      );
+    }
+    const normalizedStage = normalizeStageSpec(stageSpec);
+    const simulated = taskStagesToSpec(task);
+
+    let insertIdx = simulated.length;
+    if (beforeStageId) {
+      const i = simulated.findIndex((s) => s.id === beforeStageId);
+      if (i < 0) throw new Error(`Unknown --before stage "${beforeStageId}".`);
+      insertIdx = i;
+    } else if (afterStageId) {
+      const i = simulated.findIndex((s) => s.id === afterStageId);
+      if (i < 0) throw new Error(`Unknown --after stage "${afterStageId}".`);
+      insertIdx = i + 1;
+    } else if (Number.isInteger(index)) {
+      insertIdx = Math.max(0, Math.min(index, simulated.length));
+    }
+
+    simulated.splice(insertIdx, 0, normalizedStage);
+    await validateTowerSpec(
+      { stages: simulated },
+      { roles: st.roles, ledgerDir: absLedger },
+    );
+    const assetReferences = extractAssetReferences({
+      stages: [normalizedStage],
+    });
+
+    return {
+      events: [
+        {
+          type: "task.stage.inserted",
+          actor: "silvermoon",
+          payload: {
+            taskId: task.id,
+            index: insertIdx,
+            stage: normalizedStage,
+            assetReferences,
+            reopen: Boolean(reopen),
+          },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: updated.id,
+    stageId: events[0].payload.stage.id,
+    index: events[0].payload.index,
+    towerRevision: updated.towerRevision,
+    seq: events[0].seq,
+  };
+}
+
+export async function updateStage({
+  ledgerDir,
+  taskId,
+  stageId,
+  patch,
+  reopen = false,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const { events, state } = await transact(absLedger, async (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+    if (idx < 0) {
+      throw new Error(`Unknown stage "${stageId}" on task ${task.id}.`);
+    }
+    const stage = task.tower.stages[idx];
+    if (
+      (task.status === "completed" || stage.currentConsensusId !== null) &&
+      !reopen
+    ) {
+      throw makeError(
+        "REOPEN_REQUIRED",
+        `Stage "${stageId}" already has consensus or task ${task.id} is completed. Pass --reopen to update its contract.`,
+      );
+    }
+
+    const simulated = taskStagesToSpec(task);
+    const mergedRaw = {
+      ...simulated[idx],
+      ...patch,
+      id: simulated[idx].id,
+      propose: patch.propose
+        ? { ...simulated[idx].propose, ...patch.propose }
+        : simulated[idx].propose,
+      review: patch.review
+        ? { ...simulated[idx].review, ...patch.review }
+        : simulated[idx].review,
+    };
+    const normalized = normalizeStageSpec(mergedRaw);
+    simulated[idx] = normalized;
+    await validateTowerSpec(
+      { stages: simulated },
+      { roles: st.roles, ledgerDir: absLedger },
+    );
+
+    return {
+      events: [
+        {
+          type: "task.stage.updated",
+          actor: "silvermoon",
+          payload: {
+            taskId: task.id,
+            stageId,
+            stage: normalized,
+            reopen: Boolean(reopen),
+          },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  const updatedStage = updated.tower.stages.find((s) => s.stageId === stageId);
+  return {
+    taskId: updated.id,
+    stageId,
+    contractRevision: updatedStage.contractRevision,
+    towerRevision: updated.towerRevision,
+    seq: events[0].seq,
+  };
+}
+
+// ============================================================================
+// 6. SubmitProposal
+// ============================================================================
+
+export async function proposeStage({
+  ledgerDir,
+  role,
+  taskId,
+  stageId,
+  fromDir,
+  summary = null,
+  dispatchPreconditions = null,
+  ackDirectiveSeq = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  const absFrom = resolve(fromDir);
+
+  // Validate bundle & store immutable object before locking
+  const preState = loadLedgerState(absLedger);
+  const preTask = preState.tasks.get(String(taskId));
+  const preStage = preTask?.tower?.stages.find((s) => s.stageId === stageId);
+  ensureValidStageBundle(absFrom, {
+    taskId: String(taskId),
+    stageId,
+    stageLabel: preStage?.label || stageId,
+  });
+  const storedObj = await storeObject(absLedger, absFrom);
+
+  const { events, state } = await transact(absLedger, (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status !== "active") {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Task ${task.id} is "${task.status}" (must be "active" to propose).`,
+      );
+    }
+    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+    if (idx < 0 || task.tower.stages[idx].skipped) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Stage "${stageId}" does not exist or is skipped on task ${task.id}.`,
+      );
+    }
+    const stage = task.tower.stages[idx];
+    if (stage.proposer !== role) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "FORBIDDEN",
+        `Role "${role}" is not the proposer for stage "${stageId}" (expected "${stage.proposer}").`,
+      );
+    }
+
+    assertDispatchPreconditions(
+      st,
+      task,
+      stage,
+      idx,
+      "propose",
+      role,
+      dispatchPreconditions,
+    );
+
+    // Re-check all dependsOn tasks are completed inside the transaction
+    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+
+    // Check upstream consensus
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (!task.tower.stages[i].skipped) {
+        if (!isStageConsensusValid(task, i)) {
+          throw makeError(
+            "UPSTREAM_INCOMPLETE",
+            `Cannot propose stage "${stageId}" before upstream stage "${task.tower.stages[i].stageId}" reaches valid consensus.`,
+          );
+        }
+        break;
+      }
+    }
+
+    // Check waitForChildren gate (covers both propose and zero-approver auto-consensus)
+    assertWaitForChildrenGate(st, task, idx);
+
+    const upstreamConsensusId = getNearestActiveUpstreamConsensusId(task, idx);
+    const effectiveAck = resolveValidatedAckDirectiveSeq(
+      st,
+      task.id,
+      role,
+      ackDirectiveSeq,
+      dispatchPreconditions,
+    );
+
+    return {
+      events: [
+        {
+          type: "stage.proposed",
+          actor: role,
+          payload: {
+            taskId: task.id,
+            stageId,
+            proposer: role,
+            artifactCid: storedObj.cid,
+            summary,
+            contractRevision: stage.contractRevision,
+            upstreamConsensusId,
+            dispatchId: dispatchPreconditions?.dispatchId || null,
+            ackDirectiveSeq: effectiveAck,
+          },
+        },
+      ],
+    };
+  });
+
+  // Sync latest deliverable working view
+  const updatedTask = state.tasks.get(String(taskId));
+  const updatedStage = updatedTask.tower.stages.find(
+    (s) => s.stageId === stageId,
+  );
+  syncWorkingView(
+    storedObj.objectDir,
+    join(absLedger, "tasks", updatedTask.id, updatedStage.deliverable),
+  );
+
+  return {
+    taskId: updatedTask.id,
+    stageId,
+    proposalId: events[0].seq,
+    artifactCid: storedObj.cid,
+    currentConsensusId: updatedStage.currentConsensusId,
+    taskStatus: updatedTask.status,
+    seq: events[0].seq,
+  };
+}
+
+// ============================================================================
+// 7. SubmitReview: approveStage / rejectStage
+// ============================================================================
+
+export async function approveStage({
+  ledgerDir,
+  actor,
+  approver,
+  taskId,
+  stageId,
+  proposalId = null,
+  comment = null,
+  confirmation = null,
+  dispatchPreconditions = null,
+  ackDirectiveSeq = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (approver === "user" && actor !== "silvermoon") {
+    throw makeError(
+      "FORBIDDEN",
+      'Only the master CLI ("silvermoon") may record approvals on behalf of "user".',
+    );
+  }
+  if (approver === "user" && (!confirmation || !String(confirmation).trim())) {
+    throw new Error(
+      'User approval requires --confirmation <file|-> ("human confirmation basis") to record audit evidence.',
+    );
+  }
+  if (
+    approver === "user" &&
+    (proposalId === null || proposalId === undefined)
+  ) {
+    throw makeError(
+      "PROPOSAL_ID_REQUIRED",
+      "User approval requires explicit --proposal <proposalId> (never auto-approves latest proposal).",
+    );
+  }
+
+  const { events, state } = await transact(absLedger, (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status !== "active") {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Task ${task.id} is "${task.status}" (must be "active" to approve).`,
+      );
+    }
+    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+    if (idx < 0 || task.tower.stages[idx].skipped) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Stage "${stageId}" does not exist or is skipped on task ${task.id}.`,
+      );
+    }
+    const stage = task.tower.stages[idx];
+    if (!stage.approvers.includes(approver)) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "FORBIDDEN",
+        `Role "${approver}" is not an approver for stage "${stageId}" (approvers: [${stage.approvers.join(", ")}]).`,
+      );
+    }
+
+    assertDispatchPreconditions(
+      st,
+      task,
+      stage,
+      idx,
+      "review",
+      approver,
+      dispatchPreconditions,
+    );
+
+    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+
+    if (stage.currentProposalId === null) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Stage "${stageId}" has no active proposal to approve.`,
+      );
+    }
+    const targetProposalId =
+      proposalId !== null && proposalId !== undefined
+        ? Number(proposalId)
+        : stage.currentProposalId;
+    if (targetProposalId !== stage.currentProposalId) {
+      throw makeError(
+        "STALE_DISPATCH",
+        `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
+      );
+    }
+    const propReviews = stage.reviews.filter(
+      (r) => r.proposalId === targetProposalId,
+    );
+    if (propReviews.some((r) => r.decision === "rejected")) {
+      throw makeError(
+        "INVALID_STATE",
+        `Proposal ${targetProposalId} on stage "${stageId}" was already rejected; wait for a new proposal.`,
+      );
+    }
+
+    // Enforce waitForChildren gate on approval & potential completion
+    assertWaitForChildrenGate(st, task, idx);
+
+    const effectiveAck = resolveValidatedAckDirectiveSeq(
+      st,
+      task.id,
+      approver,
+      ackDirectiveSeq,
+      dispatchPreconditions,
+    );
+
+    return {
+      events: [
+        {
+          type: "stage.approved",
+          actor,
+          payload: {
+            taskId: task.id,
+            stageId,
+            proposalId: targetProposalId,
+            approver,
+            comment,
+            confirmation: approver === "user" ? String(confirmation) : null,
+            dispatchId: dispatchPreconditions?.dispatchId || null,
+            ackDirectiveSeq: effectiveAck,
+          },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  const updatedStage = updated.tower.stages.find((s) => s.stageId === stageId);
+  return {
+    taskId: updated.id,
+    stageId,
+    proposalId: events[0].payload.proposalId,
+    approver,
+    currentConsensusId: updatedStage.currentConsensusId,
+    taskStatus: updated.status,
+    seq: events[0].seq,
+  };
+}
+
+export async function rejectStage({
+  ledgerDir,
+  actor,
+  approver,
+  taskId,
+  stageId,
+  proposalId = null,
+  reason,
+  confirmation = null,
+  dispatchPreconditions = null,
+  ackDirectiveSeq = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!reason || !String(reason).trim()) {
+    throw new Error("reject-stage requires a non-empty --reason <file|->.");
+  }
+  if (approver === "user" && actor !== "silvermoon") {
+    throw makeError(
+      "FORBIDDEN",
+      'Only the master CLI ("silvermoon") may record rejections on behalf of "user".',
+    );
+  }
+  if (
+    approver === "user" &&
+    (proposalId === null || proposalId === undefined)
+  ) {
+    throw makeError(
+      "PROPOSAL_ID_REQUIRED",
+      "User rejection requires explicit --proposal <proposalId> (never auto-rejects latest proposal).",
+    );
+  }
+
+  const { events, state } = await transact(absLedger, (st) => {
+    const task = st.tasks.get(String(taskId));
+    if (!task || !task.tower) {
+      throw new Error(`Task "${taskId}" not found or has no tower.`);
+    }
+    if (task.status !== "active") {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Task ${task.id} is "${task.status}" (must be "active" to reject).`,
+      );
+    }
+    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+    if (idx < 0 || task.tower.stages[idx].skipped) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Stage "${stageId}" does not exist or is skipped on task ${task.id}.`,
+      );
+    }
+    const stage = task.tower.stages[idx];
+    if (!stage.approvers.includes(approver)) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "FORBIDDEN",
+        `Role "${approver}" is not an approver for stage "${stageId}".`,
+      );
+    }
+
+    assertDispatchPreconditions(
+      st,
+      task,
+      stage,
+      idx,
+      "review",
+      approver,
+      dispatchPreconditions,
+    );
+
+    assertDependenciesCompleted(st, task, Boolean(dispatchPreconditions));
+
+    if (stage.currentProposalId === null) {
+      throw makeError(
+        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+        `Stage "${stageId}" has no active proposal to reject.`,
+      );
+    }
+    const targetProposalId =
+      proposalId !== null && proposalId !== undefined
+        ? Number(proposalId)
+        : stage.currentProposalId;
+    if (targetProposalId !== stage.currentProposalId) {
+      throw makeError(
+        "STALE_DISPATCH",
+        `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
+      );
+    }
+
+    const effectiveAck = resolveValidatedAckDirectiveSeq(
+      st,
+      task.id,
+      approver,
+      ackDirectiveSeq,
+      dispatchPreconditions,
+    );
+
+    return {
+      events: [
+        {
+          type: "stage.rejected",
+          actor,
+          payload: {
+            taskId: task.id,
+            stageId,
+            proposalId: targetProposalId,
+            approver,
+            reason: String(reason),
+            confirmation: confirmation ? String(confirmation) : null,
+            dispatchId: dispatchPreconditions?.dispatchId || null,
+            ackDirectiveSeq: effectiveAck,
+          },
+        },
+      ],
+    };
+  });
+
+  const updated = state.tasks.get(String(taskId));
+  return {
+    taskId: updated.id,
+    stageId,
+    proposalId: events[0].payload.proposalId,
+    approver,
+    reason: events[0].payload.reason,
+    seq: events[0].seq,
+  };
+}
+
+// ============================================================================
+// 8. CommitKnowledge: prepareWikiDraft & updateWiki (Isolated Draft CAS)
+// ============================================================================
+
+export async function prepareWikiDraft({ ledgerDir, draftDir = null }) {
+  const absLedger = resolve(ledgerDir);
+  const state = loadLedgerState(absLedger);
+  const baseCid = state.wiki?.cid || null;
+  const targetDir = draftDir
+    ? resolve(draftDir)
+    : join(
+        absLedger,
+        ".wiki-drafts",
+        `wiki-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      );
+  mkdirSync(targetDir, { recursive: true });
+
+  if (baseCid) {
+    const objDir = await resolveObject(absLedger, baseCid);
+    copyDirSync(objDir, targetDir);
+  } else {
+    copyDirSync(join(absLedger, "wiki"), targetDir);
+  }
+
+  return {
+    draftDir: targetDir,
+    baseCid,
+  };
+}
+
+export async function updateWiki({
+  ledgerDir,
+  actor = "silvermoon",
+  fromDir,
+  expectedCid,
+  summary = null,
+}) {
+  const absLedger = resolve(ledgerDir);
+  if (!expectedCid || !String(expectedCid).trim()) {
+    throw new Error(
+      "update-wiki requires --expected-cid <cid> for CAS safety.",
+    );
+  }
+  if (!fromDir || !String(fromDir).trim()) {
+    throw new Error(
+      "update-wiki requires --from <draftDir> (prepare an isolated draft via prepare-wiki-draft; never edit shared wiki/ in place).",
+    );
+  }
+  const absFrom = resolve(fromDir);
+  const sharedWikiDir = resolve(join(absLedger, "wiki"));
+  if (absFrom.toLowerCase() === sharedWikiDir.toLowerCase()) {
+    throw makeError(
+      "FORBIDDEN",
+      "update-wiki --from cannot point to the shared wiki/ working view. Use an isolated draft directory from prepare-wiki-draft.",
+    );
+  }
+
+  ensureValidBundle(absFrom, {
+    fallbackTitle: "Project Wiki",
+    fallbackEntry: "index.md",
+  });
+  const stored = await storeObject(absLedger, absFrom);
+
+  const { events } = await transact(
+    absLedger,
+    (st) => {
+      if (st.wiki.cid !== expectedCid) {
+        throw makeError(
+          "WIKI_CAS_CONFLICT",
+          `Wiki CAS conflict: expectedCid=${expectedCid}, currentHeadCid=${st.wiki.cid}. Re-read wiki and merge before retrying (shared wiki/ untouched).`,
+          { expectedCid, headCid: st.wiki.cid },
+        );
+      }
+      return {
+        events: [
+          {
+            type: "wiki.updated",
+            actor,
+            payload: {
+              cid: stored.cid,
+              expectedCid,
+              summary,
+            },
+          },
+        ],
+      };
+    },
+    {
+      // Update shared wiki/ working view strictly inside the ledger write lock after commit!
+      afterCommit: () => {
+        syncWorkingView(stored.objectDir, sharedWikiDir);
+      },
+    },
+  );
+
+  return {
+    previousCid: expectedCid,
+    cid: stored.cid,
+    summary,
+    seq: events[0].seq,
+  };
+}
+
+// ============================================================================
+// Helper: list available builtin + imported presets
+// ============================================================================
+
+export function listAvailablePresets({ ledgerDir, skillRoot }) {
+  const state =
+    ledgerDir && isLedgerInitialized(ledgerDir)
+      ? loadLedgerState(ledgerDir)
+      : null;
+  const imported = state ? [...state.presets.values()] : [];
+  const builtin = [];
+  if (skillRoot) {
+    const presetsRoot = join(skillRoot, "presets");
+    if (existsSync(presetsRoot)) {
+      for (const entry of readdirSync(presetsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const packPath = join(presetsRoot, entry.name, "pack.json");
+        if (!existsSync(packPath)) continue;
+        try {
+          const pack = JSON.parse(readFileSync(packPath, "utf8"));
+          builtin.push({
+            id: pack.id,
+            title: pack.title || pack.id,
+            description: pack.description || "",
+            path: join(presetsRoot, entry.name),
+            roles: pack.roles || [],
+            templates: pack.templates || [],
+          });
+        } catch {
+          // ignore malformed dir
+        }
+      }
+    }
+  }
+  return { builtin, imported };
+}

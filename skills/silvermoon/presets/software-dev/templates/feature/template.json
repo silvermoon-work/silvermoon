@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "id": "feature",
+  "title": "Standard Feature Template",
+  "description": "6-stage software feature delivery tower blueprint.",
+  "workspace": {
+    "mode": "git-worktree"
+  },
+  "stages": [
+    {
+      "id": "requirements",
+      "label": "需求定义",
+      "deliverable": "01-requirements",
+      "proposer": "pm",
+      "approvers": ["user"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["task description", "wiki/"],
+        "instructions": "Define target users, problem, scope/non-goals, key scenarios, edge cases, and verifiable acceptance criteria. Stay strictly in the problem space (What & Why, never How).",
+        "output": "Write index.md (plus supporting diagrams/docs if needed) in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify scope clarity, non-goals, and observable pass/fail acceptance criteria.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "tech-design",
+      "label": "技术设计",
+      "deliverable": "02-tech-design",
+      "proposer": "arch",
+      "approvers": ["user"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/", "wiki/", "target codebase"],
+        "instructions": "Perform technical research, evaluate trade-offs, and define interfaces, data models, invariants, failure modes, security/performance boundaries, and implementation plan.",
+        "output": "Write index.md (plus diagrams or research notes) in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify alignment with requirements, contract invariants, rollback safety, and risk mitigation.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "test-plan",
+      "label": "测试计划",
+      "deliverable": "03-test-plan",
+      "proposer": "qa",
+      "approvers": ["pm"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/", "02-tech-design/"],
+        "instructions": "Check real environment reachability first. Author concrete functional, edge-case, and regression test cases; separate environment-executable blocking gates from non-blocking supplemental checks and state whether deployment verification is needed.",
+        "output": "Write index.md (plus matrices/fixtures) in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify every acceptance criterion and key user scenario is covered and blocking exit criteria are executable in the available environment.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "implementation",
+      "label": "工程实现",
+      "deliverable": "04-implementation",
+      "proposer": "dev",
+      "approvers": ["arch"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/", "02-tech-design/", "03-test-plan/"],
+        "instructions": "Implement production code and automated tests cleanly inside the task's dedicated git worktree/branch. Run build, lint, and automated tests and record changed files, commit SHA, and exact verification output.",
+        "output": "Write index.md (plus test logs) in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Inspect actual code diff, commits, and automated test evidence against requirements and tech-design. Check Tower Roadmap to ensure blocking runtime verification is not dropped if deployment is skipped.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "deployment",
+      "label": "部署验证",
+      "deliverable": "05-deployment",
+      "proposer": "dev",
+      "approvers": ["qa"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["03-test-plan/", "04-implementation/"],
+        "instructions": "Deploy or start the build in the target verification environment and document startup/access instructions and smoke-check evidence.",
+        "output": "Write index.md (plus smoke logs/artifacts) in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Execute manual/runtime verification and record every check honestly in 4-state format (PASS / FAIL / BLOCKED / NOT_RUN) with exact commands, exit codes, and observed evidence. File any unfixed reproducible defects to backlog.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "acceptance",
+      "label": "交付验收",
+      "deliverable": "06-acceptance",
+      "proposer": "pm",
+      "approvers": ["user"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": true,
+      "propose": {
+        "inputs": ["01-requirements/", "04-implementation/", "05-deployment/"],
+        "instructions": "Summarize delivered outcomes, step-by-step user verification instructions for each acceptance criterion, and any known caveats or follow-up backlog tasks.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Confirm the delivered solution satisfies all acceptance criteria and is ready to close.",
+        "attachments": []
+      }
+    }
+  ]
+}

@@ -1,12 +1,14 @@
 # Project Guidelines
 
-This repository hosts the Check ecosystem (`check-core`, `check-spec`,
-`check-sdk`, `check-runner`, `check-viewer`, `templates/check`) and Silvermoon
-(`silvermoon/*`) consuming published core `@ipab/*` packages from npm.
+This repository focuses on `skills/silvermoon` (the unified zero-dependency
+`silvermoon` CLI and Project Spirit skill). `skills/pmo` is temporarily retained
+as-is and excluded from workspace tooling and formatting checks.
 
-- Keep Check Runner and Check Core free of UI/Web runtime dependencies. Viewer
-  and Runner share execution and Result Bundle output through Check Core.
-
-- Do not reference `ipab` core source paths across repositories.
-- `silvermoon` is published to npm via `.github/workflows/publish-npm.yaml`
-  using Trusted Publishing (`environment: npm`).
+- Keep `skills/silvermoon` free of runtime `dependencies` (`esbuild` and
+  `ipfs-unixfs-importer` live in `devDependencies` and are bundled into
+  `lib/core.mjs` at build time).
+- Do not modify `skills/pmo/` unless explicitly requested.
+- `silvermoon` (`skills/silvermoon`) is published to npm via
+  `.github/workflows/publish-npm.yaml` using Trusted Publishing
+  (`environment: npm`, `id-token: write`). Manual workflow dispatch is dry-run
+  only.

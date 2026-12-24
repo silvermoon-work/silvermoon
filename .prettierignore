@@ -4,5 +4,9 @@ node_modules/
 pnpm-lock.yaml
 .turbo/
 .test-work/
+.test-tmp/
 .wrangler/
-skills/pmo/lib/core.mjs
+skills/pmo/
+skills/silvermoon/lib/
+skills/silvermoon/bin/
+skills/silvermoon/eval/overlay-silvermoon/

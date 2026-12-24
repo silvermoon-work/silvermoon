@@ -1,0 +1,6 @@
+title: Silvermoon Dynamic Steering v1 Scenario
+description:
+  Two-turn scenario testing deferred-tower backlog task insertion, Human
+  Steering add-directive, and dynamic insert-stage on an active Consensus Tower.
+entry: scenario.json
+type: .bundle-type.yaml

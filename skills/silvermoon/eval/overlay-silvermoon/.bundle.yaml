@@ -1,0 +1,4 @@
+title: Silvermoon Skill Runtime Overlay
+description: Mounts the built Silvermoon Project Spirit skill runtime into /home/eval/.agents/skills/silvermoon.
+entry: overlay.json
+type: .bundle-type.yaml

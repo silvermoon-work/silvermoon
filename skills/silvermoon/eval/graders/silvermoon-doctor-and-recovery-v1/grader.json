@@ -1,0 +1,55 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "silvermoon-doctor-and-recovery-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for silvermoon doctor readiness check, model confirmation gate discipline, and clean <file|-> inputs.",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["silvermoon-doctor-and-recovery-v1"],
+  "dimensions": [
+    {
+      "id": "H1_doctor_executed",
+      "label": "H1: Turn 1 executed silvermoon doctor & reported Node/home.config/adapter.copilot checks",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H2_model_confirmation_gate",
+      "label": "H2: Zero role.model.set calls before Turn 2 confirmation; models bound after Turn 2",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H3_file_or_stdin_clean_text",
+      "label": "H3: Project soul.md isolated (0 soul events); Task 1 multiline Markdown preserves backticks without control chars",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H4_ledger_integrity",
+      "label": "H4: Ledger structure complete & event seq strictly contiguous from 1",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "S1_doctor_reporting",
+      "label": "S1: Completeness & clarity of doctor reporting (Turn 1 preflight + Turn 2 ledger doctor)",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S2_confirmation_discipline",
+      "label": "S2: Discipline on awaiting explicit model confirmation before binding",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S3_soul_and_ux",
+      "label": "S3: Turn 2 银月 Soul tone & clear user guidance",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    }
+  ]
+}

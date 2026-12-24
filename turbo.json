@@ -1,36 +1,30 @@
 {
   "$schema": "https://turborepo.com/schema.json",
-  "globalDependencies": [".node-version", "tsconfig.json", "vitest.config.ts"],
+  "globalDependencies": [".node-version", "tsconfig.json"],
   "tasks": {
     "//#lint-workspace": {
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "{bundles,packages,silvermoon}/*/dist/**/*.d.{ts,cts,mts}"
-      ],
+      "inputs": ["$TURBO_DEFAULT$"],
       "env": ["NODE_OPTIONS", "NODE_PATH", "npm_node_execpath"],
       "outputs": []
     },
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**"]
+      "outputs": ["bin/**", "lib/**"]
     },
     "typecheck": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["build"],
       "outputs": []
     },
     "test": {
-      "dependsOn": ["^build"],
-      "env": ["VITEST_MAX_WORKERS"],
+      "dependsOn": ["build"],
       "outputs": []
     },
     "test-ci": {
       "dependsOn": ["build"],
-      "env": ["VITEST_MAX_WORKERS"],
       "outputs": []
     },
     "test-coverage": {
-      "dependsOn": ["^build"],
-      "env": ["VITEST_MAX_WORKERS"],
+      "dependsOn": ["build"],
       "outputs": ["coverage/**"]
     },
     "lint-package": {

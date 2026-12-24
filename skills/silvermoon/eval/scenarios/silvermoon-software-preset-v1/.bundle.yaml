@@ -1,0 +1,6 @@
+title: Silvermoon Software Preset v1 Scenario
+description:
+  Two-turn software-dev preset scenario building mdtodo CLI with unit tests and
+  filing a pre-existing legacy-count bug to backlog.
+entry: scenario.json
+type: .bundle-type.yaml

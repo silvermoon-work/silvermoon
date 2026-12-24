@@ -1,0 +1,4 @@
+title: "Role: Developer (dev)"
+description: "Engineering implementation, automated tests, and deployment preparation."
+entry: "index.md"
+type: ".bundle-type.yaml"

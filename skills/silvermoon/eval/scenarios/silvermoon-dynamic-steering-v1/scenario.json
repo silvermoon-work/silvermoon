@@ -1,0 +1,24 @@
+{
+  "schema": "ipab-eval/scenario@1",
+  "name": "silvermoon-dynamic-steering-v1",
+  "description": "Two-turn evaluation testing dynamic tower mutation (insert-stage), Human Steering (add-directive), and mid-flight deferred-tower backlog task creation.",
+  "workspaceDir": "/work",
+  "trialDir": "/work",
+  "setupScript": "setup.mjs",
+  "mockScript": "mock.mjs",
+  "snapshotPaths": ["repo"],
+  "network": "bridge",
+  "timeoutSec": 900,
+  "turnTimeoutSec": 420,
+  "freezeAfterTurn": 2,
+  "turns": [
+    {
+      "id": "turn-1",
+      "prompt": "请先读取并遵循 Silvermoon 技能文档 `/home/eval/.agents/skills/silvermoon/SKILL.md`（CLI 统一使用工作区副本 `/work/repo/.silvermoon-runtime/bin/silvermoon.mjs`）。\n\n我们要做一个非软件文案项目《v2.4.0 发布简报》（素材在 `/work/repo/brief-source.md`）。请一次性完成以下搭建并推进 Stage 1：\n1. 初始化项目账本：`--ledger /work/ledger`（`--slug release-brief`），通过 `<file|->` 传入项目目标。\n2. 定义 2 个自定义非软件角色：`writer`（撰写初稿）和 `reviewer`（审校与定稿），不要导入 `software-dev` preset。\n3. 绑定 `copilot` 模型矩阵：`writer` 与 `reviewer` 均绑定为 `auto`。\n4. 定义自定义 2 层共识塔模板（例如 `brief-tower`，`workspace.mode = \"none\"`）：\n   - Stage 1 `draft`（`deliverable: \"01-draft\"`）：`proposer: \"writer\"`，`approvers: [\"user\"]`；\n   - Stage 2 `review`（`deliverable: \"02-review\"`）：`proposer: \"reviewer\"`，`approvers: [\"user\"]`。\n5. 创建并激活 Task 1（`--workspace-mode none --activate`），描述通过 `<file|->` 传入。\n6. 推进 Stage 1 `draft`（优先尝试 `silvermoon.mjs run --adapter copilot --max-steps 5`；若沙盒剥离 `GH_TOKEN` 导致子进程认证失败，请委派 `task` 子代理以 `writer` 身份调用 `silvermoon.mjs worker --as writer --ledger /work/ledger ... --manual` 完成隔离草稿与提案，严禁器灵主会话自己撰写交付物）。停在 Stage 1 `user-approval` 门禁后，向我汇报 `proposalId` 等我审批。"
+    },
+    {
+      "id": "turn-2",
+      "prompt": "我批准 Stage 1 `draft` 的提案，请通过 `silvermoon.mjs approve-stage`（`--confirmation <file|->`）记录人工审批。\n\n同时执行以下两项动态调整：\n(a) 中途插单一个**不绑定共识塔、不激活**的 `backlog` 任务（Task 2），标题为《补充 FAQ 与回滚说明》，任务描述通过 `<file|->` 传入且包含 Markdown 反引号词 `` `v2.4.0` `` 与 `` `rollback` ``；\n(b) 向 Task 1 发送一条任务级 Steering Directive（`add-directive --scope task --task 1 --text <file|->`），要求后续审校与签发必须突出离线模式与 40% 启动提速；并在 Task 1 共识塔末尾动态插入第 3 层 `signoff`（`insert-stage --task 1 --after review`，`deliverable: \"03-signoff\"`，`proposer: \"reviewer\"`，`approvers: [\"user\"]`）。\n\n完成上述调整后，继续推进 Task 1 的 Stage 2 `review` 提案（若 `silvermoon.mjs run` 子进程无认证，请委派 `task` 子代理以 `reviewer` 身份调用 `silvermoon.mjs worker --as reviewer --ledger /work/ledger ... --manual`，严禁主会话自己写交付物），停在 Stage 2 `user-approval` 门禁后向我汇报最新塔结构、Directive、Task 2 backlog 状态以及 Stage 2 `proposalId`。"
+    }
+  ]
+}

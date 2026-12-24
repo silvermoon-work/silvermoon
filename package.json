@@ -2,7 +2,7 @@
   "name": "@silvermoon-work/silvermoon",
   "version": "0.0.0",
   "private": true,
-  "description": "Check protocol, SDK, viewer and Silvermoon workflow on IPAB.",
+  "description": "Silvermoon Project Spirit skill and unified zero-dependency CLI.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -24,7 +24,7 @@
     "check-prepare": "run-p format-check build",
     "check-release": "run-s check-prepare check-static lint test-coverage",
     "check-static": "run-p lint-package typecheck",
-    "clean": "rimraf --glob \"{dist,coverage,.turbo}\" \"{bundles,packages,silvermoon}/*/{dist,coverage,.turbo}\"",
+    "clean": "rimraf --glob \"{dist,coverage,.turbo}\" \"skills/silvermoon/{coverage,.turbo,.test-tmp}\"",
     "format": "prettier --write .",
     "format-check": "prettier --check . --cache --cache-strategy content",
     "lint": "turbo run lint-workspace",
@@ -39,22 +39,14 @@
     "@silvermoon-work/devtool.publish-gate": "0.2.0",
     "@eslint/js": "catalog:",
     "@types/node": "catalog:",
-    "@types/react": "catalog:",
-    "@types/react-dom": "catalog:",
-    "@vitest/coverage-v8": "catalog:",
     "eslint": "catalog:",
     "globals": "catalog:",
     "npm-run-all2": "8.0.4",
     "prettier": "catalog:",
     "publint": "catalog:",
-    "react": "catalog:",
-    "react-dom": "catalog:",
     "rimraf": "catalog:",
     "turbo": "catalog:",
     "typescript": "catalog:",
-    "typescript-eslint": "catalog:",
-    "vite": "catalog:",
-    "vitest": "catalog:",
-    "yaml": "catalog:"
+    "typescript-eslint": "catalog:"
   }
 }

@@ -1,0 +1,394 @@
+import { spawn } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BUILTIN_ADAPTER_NAMES,
+  assertLedgerInitialized,
+  computeNextAction,
+  formatDoctorHuman,
+  getFlagInt,
+  getFlagString,
+  getLatestSeq,
+  handleCliError,
+  loadLedgerState,
+  parseArgs,
+  printOutput,
+  readEventsAfter,
+  resolveAdapter,
+  resolveLedgerDir,
+  resolveWorkspaceRuntime,
+  runDoctor,
+  waitForLedgerEvent,
+  withExclusiveLock,
+} from "../lib/core.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const skillRoot = resolve(__dirname, "..");
+
+function printHelp() {
+  console.log(`Silvermoon Deterministic Runner (Single-Lease Dual-Loop Scheduler)
+
+Usage:
+  silvermoon run --ledger <path> --adapter <id> [options]
+  node bin/silvermoon.mjs run --ledger <path> --adapter <id> [options]
+
+Supported Adapters:
+  Built-ins: ${BUILTIN_ADAPTER_NAMES.join(", ")}
+  Custom: explicitly registered in ~/.silvermoon/config.json under "adapters.<id>"
+
+Options:
+  --ledger <path>          Project ledger directory (or --project <slug>)
+  --adapter <id>           Adapter ID (or SILVERMOON_ADAPTER env var)
+  --concurrency <n>        Max concurrent workers (default: 3)
+  --watch                  Keep running on user gates, auto-resuming when ledger changes
+  --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
+  --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
+  --dry-run                Print resolved adapter & next computed action without executing
+  --json                   Output structured JSON summary
+  -h, --help               Show this help message
+`);
+}
+
+function buildChildEnv(pkt) {
+  const preconditions = {
+    dispatchId: pkt.dispatchId,
+    taskId: pkt.taskId,
+    stageId: pkt.stageId,
+    action: pkt.action,
+    role: pkt.role,
+    roleCid: pkt.roleCid,
+    dispatchEpoch: pkt.dispatchEpoch,
+    towerRevision: pkt.towerRevision,
+    contractRevision: pkt.contractRevision,
+    approvalPolicyRevision: pkt.approvalPolicyRevision,
+    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
+    expectedProposalId: pkt.expectedProposalId,
+    workspaceRevision: pkt.workspaceRevision,
+    directiveWatermarkSeq: pkt.directiveWatermarkSeq,
+  };
+  return {
+    ...process.env,
+    SILVERMOON_LEDGER: pkt.ledgerDir,
+    SILVERMOON_ROLE: pkt.role,
+    SILVERMOON_TASK_ID: String(pkt.taskId),
+    SILVERMOON_STAGE_ID: pkt.stageId,
+    SILVERMOON_ACTION: pkt.action,
+    SILVERMOON_DISPATCH_ID: pkt.dispatchId,
+    SILVERMOON_ROLE_CID: pkt.roleCid || "",
+    SILVERMOON_DISPATCH_EPOCH: String(pkt.dispatchEpoch),
+    SILVERMOON_TOWER_REVISION: String(pkt.towerRevision),
+    SILVERMOON_CONTRACT_REVISION: String(pkt.contractRevision),
+    SILVERMOON_APPROVAL_POLICY_REVISION: String(pkt.approvalPolicyRevision),
+    SILVERMOON_WORKSPACE_REVISION: String(pkt.workspaceRevision),
+    SILVERMOON_EXPECTED_UPSTREAM_CONSENSUS_ID:
+      pkt.expectedUpstreamConsensusId === null
+        ? "null"
+        : String(pkt.expectedUpstreamConsensusId),
+    SILVERMOON_EXPECTED_PROPOSAL_ID:
+      pkt.expectedProposalId === null ? "null" : String(pkt.expectedProposalId),
+    SILVERMOON_DIRECTIVE_WATERMARK_SEQ: String(pkt.directiveWatermarkSeq),
+    SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions),
+  };
+}
+
+function spawnAdapter(adapterInfo, pkt, childEnv) {
+  return new Promise((resolveRun) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolveRun(res);
+    };
+
+    let child;
+    try {
+      child = spawn(adapterInfo.executable, adapterInfo.args, {
+        cwd: pkt.workspace?.cwd || pkt.ledgerDir,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+      return;
+    }
+
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (err) => {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+    });
+    child.on("close", (code, signal) => {
+      finish({ status: code, signal, error: null, stdout, stderr });
+    });
+
+    try {
+      child.stdin.end(JSON.stringify(pkt));
+    } catch {
+      // ignore EPIPE
+    }
+  });
+}
+
+function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
+  const expectedTypes =
+    pkt.action === "propose"
+      ? new Set(["stage.proposed"])
+      : new Set(["stage.approved", "stage.rejected"]);
+
+  const matched = eventsAfter.find(
+    (ev) =>
+      expectedTypes.has(ev.type) &&
+      ev.payload?.dispatchId === pkt.dispatchId &&
+      String(ev.payload?.taskId) === String(pkt.taskId) &&
+      ev.payload?.stageId === pkt.stageId,
+  );
+  if (matched) {
+    return {
+      outcome: "completed",
+      matchedEvent: { seq: matched.seq, type: matched.type },
+    };
+  }
+
+  const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
+  if (combinedErr.includes("STALE_DISPATCH")) {
+    return { outcome: "stale", matchedEvent: null };
+  }
+  if (
+    combinedErr.includes("CHILDREN_INCOMPLETE") ||
+    combinedErr.includes("CONFLICT")
+  ) {
+    return { outcome: "blocked", matchedEvent: null };
+  }
+  return { outcome: "failed", matchedEvent: null };
+}
+
+export async function runRunnerCli(argv = process.argv.slice(2)) {
+  const { flags } = parseArgs(argv);
+  if (flags.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  try {
+    const ledgerDir = resolveLedgerDir(
+      getFlagString(flags, "ledger"),
+      getFlagString(flags, "project"),
+    );
+    assertLedgerInitialized(ledgerDir);
+
+    const adapterId =
+      getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
+    const adapterInfo = resolveAdapter(adapterId, { skillRoot });
+
+    const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
+    const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
+    const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
+    const watchMode = Boolean(flags.watch);
+    const dryRun = Boolean(flags["dry-run"]);
+
+    if (dryRun) {
+      const state = loadLedgerState(ledgerDir);
+      const next = await computeNextAction(state, {
+        ledgerDir,
+        adapter: adapterInfo.id,
+        skillRoot,
+        maxRejections,
+      });
+      printOutput(flags, {
+        ok: true,
+        dryRun: true,
+        adapter: {
+          id: adapterInfo.id,
+          source: adapterInfo.source,
+          executable: adapterInfo.executable,
+          args: adapterInfo.args,
+        },
+        nextAction: next,
+      });
+      return;
+    }
+
+    // Fail-fast read-only preflight before acquiring lease or dispatching workers
+    const preflight = runDoctor({ adapter: adapterInfo.id, ledgerDir });
+    if (!preflight.ok) {
+      const failedChecks = preflight.checks.filter(
+        (c) => c.blocking && c.status === "fail",
+      );
+      if (flags.json) {
+        console.error(
+          JSON.stringify(
+            {
+              ok: false,
+              code: "PREFLIGHT_FAILED",
+              exitCode: preflight.exitCode,
+              preflight,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.error("[PREFLIGHT_FAILED] Runner preflight check failed:");
+        console.error(
+          formatDoctorHuman({ ...preflight, checks: failedChecks }),
+        );
+      }
+      process.exit(preflight.exitCode);
+    }
+
+    const runnerLockPath = join(ledgerDir, ".runner.lock");
+
+    const summary = await withExclusiveLock(
+      runnerLockPath,
+      async () => {
+        const dispatches = [];
+        const reportedNeedUserKeys = new Set();
+        const failedTaskIds = new Set();
+        let steps = 0;
+        let stopReason = "done";
+
+        while (steps < maxSteps) {
+          const state = loadLedgerState(ledgerDir);
+          const next = await computeNextAction(state, {
+            ledgerDir,
+            adapter: adapterInfo.id,
+            skillRoot,
+            maxRejections,
+          });
+
+          // Report new deduped need-user items
+          for (const item of next.needUserItems || []) {
+            if (!reportedNeedUserKeys.has(item.dedupKey)) {
+              reportedNeedUserKeys.add(item.dedupKey);
+              if (!flags.json) {
+                console.log(`[need-user:${item.reason}] ${item.message}`);
+              }
+            }
+          }
+
+          if (next.kind === "done") {
+            stopReason = "done";
+            break;
+          }
+          if (next.kind === "paused") {
+            stopReason = "paused";
+            if (!watchMode) break;
+            await waitForLedgerEvent(ledgerDir, next.latestSeq);
+            continue;
+          }
+
+          // Filter out tasks that already failed in this run without intervening events
+          const candidates = (next.parallelizable || []).filter(
+            (pkt) =>
+              !failedTaskIds.has(
+                `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
+              ),
+          );
+
+          if (candidates.length === 0) {
+            stopReason = next.reason || "need-user";
+            if (!watchMode) break;
+            const prevSeq = getLatestSeq(ledgerDir);
+            await waitForLedgerEvent(ledgerDir, prevSeq);
+            failedTaskIds.clear();
+            continue;
+          }
+
+          // Select up to `concurrency` non-conflicting packets (serialize same taskId and same dir resourceLockKey)
+          const batch = [];
+          const usedTasks = new Set();
+          const usedResourceKeys = new Set();
+
+          for (const pkt of candidates) {
+            if (batch.length >= concurrency) break;
+            if (steps + batch.length >= maxSteps) break;
+            if (usedTasks.has(pkt.taskId)) continue;
+            const resKey = pkt.workspace?.resourceLockKey || null;
+            if (resKey && usedResourceKeys.has(resKey)) continue;
+
+            // Ensure workspace runtime is prepared (e.g., create task dir or git-worktree)
+            const task = state.tasks.get(pkt.taskId);
+            pkt.workspace = resolveWorkspaceRuntime(ledgerDir, task, {
+              ensure: true,
+            });
+            usedTasks.add(pkt.taskId);
+            if (resKey) usedResourceKeys.add(resKey);
+            batch.push(pkt);
+          }
+
+          const seqBefore = getLatestSeq(ledgerDir);
+          steps += batch.length;
+
+          const results = await Promise.all(
+            batch.map(async (pkt) => {
+              const env = buildChildEnv(pkt);
+              const runRes = await spawnAdapter(adapterInfo, pkt, env);
+              const eventsAfter = readEventsAfter(ledgerDir, seqBefore);
+              const classification = classifyDispatchOutcome(
+                pkt,
+                eventsAfter,
+                runRes,
+              );
+              const record = {
+                dispatchId: pkt.dispatchId,
+                taskId: pkt.taskId,
+                stageId: pkt.stageId,
+                action: pkt.action,
+                role: pkt.role,
+                model: pkt.model,
+                outcome: classification.outcome,
+                matchedEvent: classification.matchedEvent,
+                exitCode: runRes.status,
+                error: runRes.error ? runRes.error.message : null,
+              };
+              if (
+                classification.outcome === "failed" ||
+                classification.outcome === "blocked"
+              ) {
+                failedTaskIds.add(
+                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
+                );
+              }
+              return record;
+            }),
+          );
+
+          dispatches.push(...results);
+        }
+
+        if (steps >= maxSteps && stopReason === "done") {
+          const finalState = loadLedgerState(ledgerDir);
+          const finalNext = await computeNextAction(finalState, {
+            ledgerDir,
+            adapter: adapterInfo.id,
+            skillRoot,
+            maxRejections,
+          });
+          if (finalNext.kind !== "done") {
+            stopReason = "max-steps";
+          }
+        }
+
+        return {
+          ok: true,
+          adapter: adapterInfo.id,
+          stopReason,
+          stepsExecuted: steps,
+          dispatches,
+          reportedNeedUserCount: reportedNeedUserKeys.size,
+        };
+      },
+      { timeoutMs: 2_000, leaseMs: 60_000, renewIntervalMs: 5_000 },
+    );
+
+    printOutput(flags, summary);
+  } catch (err) {
+    handleCliError(flags, err);
+  }
+}

@@ -1,0 +1,718 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  cleanupTaskWorktree,
+  loadLedgerState,
+  resolveAdapter,
+  resolveBoundModel,
+} from "../lib/core.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const skillRoot = resolve(__dirname, "..");
+const silvermoonBin = join(skillRoot, "bin", "silvermoon.mjs");
+
+const tmpRoot = join(
+  skillRoot,
+  ".test-tmp",
+  `e2e-${process.pid}-${Date.now()}`,
+);
+mkdirSync(tmpRoot, { recursive: true });
+
+after(() => {
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+function runCli(script, args, envExtra = {}, input = undefined) {
+  const res = spawnSync(process.execPath, [script, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, ...envExtra },
+    ...(input !== undefined ? { input } : {}),
+  });
+  return {
+    status: res.status,
+    stdout: (res.stdout || "").trim(),
+    stderr: (res.stderr || "").trim(),
+    json() {
+      return JSON.parse(this.stdout);
+    },
+  };
+}
+
+function createMockAdapterScript(filePath) {
+  // Deterministic mock adapter: reads DispatchPacket on stdin, uses silvermoon worker to propose or approve
+  const code = `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+const pkt = JSON.parse(raw);
+
+const base = [pkt.cliPath, "worker", "--as", pkt.role, "--ledger", pkt.ledgerDir];
+if (pkt.action === "propose") {
+  const prep = spawnSync(process.execPath, [...base, "prepare-draft", "--task", pkt.taskId, "--stage", pkt.stageId, "--json"], { encoding: "utf8" });
+  if (prep.status !== 0) { console.error(prep.stderr); process.exit(prep.status || 1); }
+  const draft = JSON.parse(prep.stdout);
+  writeFileSync(join(draft.deliverableDir, "index.md"), \`# \${pkt.stageId} by \${pkt.role}\\n\\nModel: \${pkt.model}\\nCWD: \${process.cwd()}\\n\`, "utf8");
+  const prop = spawnSync(process.execPath, [...base, "propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir, "--summary", \`auto-\${pkt.stageId}\`, "--json"], { encoding: "utf8" });
+  if (prop.status !== 0) { console.error(prop.stderr); process.exit(prop.status || 1); }
+  const ctx = spawnSync(process.execPath, [...base, "commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup", "--json"], { encoding: "utf8" });
+  if (ctx.status !== 0) { console.error(ctx.stderr); process.exit(ctx.status || 1); }
+} else if (pkt.action === "review") {
+  const app = spawnSync(process.execPath, [...base, "approve-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--proposal", String(pkt.expectedProposalId), "--comment", "-", "--json"], { encoding: "utf8", input: \`approved-by-\${pkt.role}\` });
+  if (app.status !== 0) { console.error(app.stderr); process.exit(app.status || 1); }
+}
+process.exit(0);
+`;
+  writeFileSync(filePath, code, "utf8");
+  return filePath;
+}
+
+describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Custom Tower, Multi-Harness)", () => {
+  it("Scenario A: software-dev preset (feature & bug), git-worktree, Runner dispatchId tracking & user approval", () => {
+    const homeDir = join(tmpRoot, "home-a");
+    mkdirSync(homeDir, { recursive: true });
+    const mockAdapterPath = createMockAdapterScript(
+      join(tmpRoot, "mock-adapter.mjs"),
+    );
+    writeFileSync(
+      join(homeDir, "config.json"),
+      JSON.stringify({
+        adapters: {
+          "mock-harness": {
+            executable: process.execPath,
+            args: [mockAdapterPath],
+            profiles: {
+              balanced: "mock-balanced",
+              reasoning: "mock-reasoning",
+              coding: "mock-coding",
+              multimodal: "mock-multimodal",
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+    const env = { SILVERMOON_HOME: homeDir };
+
+    // Create a real local git repository for git-worktree testing
+    const repoDir = join(tmpRoot, "sample-repo");
+    mkdirSync(repoDir, { recursive: true });
+    spawnSync("git", ["init"], { cwd: repoDir });
+    spawnSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: repoDir,
+    });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "README.md"), "# Sample Repo\n", "utf8");
+    spawnSync("git", ["add", "."], { cwd: repoDir });
+    spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+    const ledgerDir = join(tmpRoot, "ledger-a");
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "init-project",
+          "--ledger",
+          ledgerDir,
+          "--slug",
+          "app-a",
+          "--goal",
+          "-",
+          "--json",
+        ],
+        env,
+        "Build App A",
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "import-preset",
+          "--ledger",
+          ledgerDir,
+          "--preset",
+          "software-dev",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+    // Re-importing identical preset should reuse cleanly
+    const reimport = runCli(
+      silvermoonBin,
+      [
+        "import-preset",
+        "--ledger",
+        ledgerDir,
+        "--preset",
+        "software-dev",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(reimport.status, 0);
+    assert.ok(reimport.json().roleMappings.every((m) => m.action === "reused"));
+
+    // Sync models explicitly into project ledger for mock-harness
+    const sync = runCli(
+      silvermoonBin,
+      [
+        "sync-role-models",
+        "--ledger",
+        ledgerDir,
+        "--harness",
+        "mock-harness",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(sync.status, 0);
+    assert.equal(sync.json().bound.length, 4);
+
+    // Create & activate a bug task (skips tech-design & test-plan; requirements auto-consensus!)
+    const bug = runCli(
+      silvermoonBin,
+      [
+        "create-task",
+        "--ledger",
+        ledgerDir,
+        "--title",
+        "Fix crash on startup",
+        "--kind",
+        "bug",
+        "--template",
+        "bug",
+        "--workspace-mode",
+        "git-worktree",
+        "--workspace-path",
+        repoDir,
+        "--activate",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(bug.status, 0);
+    const bugId = bug.json().id;
+
+    // Run runner until it hits the user approval gate at acceptance
+    const run1 = runCli(
+      silvermoonBin,
+      [
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "mock-harness",
+        "--max-steps",
+        "20",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(run1.status, 0);
+    const run1Json = run1.json();
+    assert.equal(run1Json.stopReason, "user-approval");
+    assert.ok(run1Json.dispatches.length >= 5);
+    assert.ok(
+      run1Json.dispatches.every(
+        (d) => d.outcome === "completed" && d.matchedEvent !== null,
+      ),
+    );
+
+    // Verify isolated git worktree was created for the bug task
+    const wtPath = join(ledgerDir, "tasks", bugId, ".worktree");
+    assert.ok(existsSync(wtPath), "git-worktree should be created for task");
+
+    // Approve acceptance as user via silvermoon master CLI (requires explicit --proposal)
+    const preSt = loadLedgerState(ledgerDir);
+    const accProposalId = preSt.tasks
+      .get(bugId)
+      .tower.stages.find((s) => s.stageId === "acceptance").currentProposalId;
+    const app = runCli(
+      silvermoonBin,
+      [
+        "approve-stage",
+        "--ledger",
+        ledgerDir,
+        "--task",
+        bugId,
+        "--stage",
+        "acceptance",
+        "--proposal",
+        String(accProposalId),
+        "--confirmation",
+        "-",
+        "--json",
+      ],
+      env,
+      "User verified fix in staging",
+    );
+    assert.equal(app.status, 0);
+    assert.equal(app.json().taskStatus, "completed");
+
+    // Verify audit fields in state
+    const st = loadLedgerState(ledgerDir);
+    const accStage = st.tasks
+      .get(bugId)
+      .tower.stages.find((s) => s.stageId === "acceptance");
+    const userReview = accStage.reviews.find((r) => r.approver === "user");
+    assert.equal(userReview.actor, "silvermoon");
+    assert.equal(userReview.confirmation, "User verified fix in staging");
+
+    // Cleanup git worktree
+    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
+    assert.equal(cleaned.cleaned, true);
+    assert.equal(existsSync(wtPath), false);
+
+    // Export preset back out as standard IPAB bundle
+    const exportDir = join(tmpRoot, "exported-preset");
+    const exp = runCli(
+      silvermoonBin,
+      [
+        "export-preset",
+        "--ledger",
+        ledgerDir,
+        "--out",
+        exportDir,
+        "--id",
+        "my-dev",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(exp.status, 0);
+    assert.ok(existsSync(join(exportDir, "pack.json")));
+    assert.ok(existsSync(join(exportDir, ".bundle.yaml")));
+  });
+
+  it("Scenario B: non-software custom tower (none workspace, custom roles, deferred binding, worker backlog & monotonic tightening)", () => {
+    const homeDir = join(tmpRoot, "home-b");
+    mkdirSync(homeDir, { recursive: true });
+    const mockAdapterPath = createMockAdapterScript(
+      join(tmpRoot, "mock-adapter-b.mjs"),
+    );
+    writeFileSync(
+      join(homeDir, "config.json"),
+      JSON.stringify({
+        adapters: {
+          "mock-research": {
+            executable: process.execPath,
+            args: [mockAdapterPath],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const env = { SILVERMOON_HOME: homeDir };
+    const ledgerDir = join(tmpRoot, "ledger-b");
+
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "init-project",
+          "--ledger",
+          ledgerDir,
+          "--slug",
+          "research",
+          "--goal",
+          "-",
+          "--json",
+        ],
+        env,
+        "Deep research",
+      ).status,
+      0,
+    );
+
+    // Define custom roles: researcher & editor
+    const rDir = join(tmpRoot, "role-researcher");
+    mkdirSync(rDir, { recursive: true });
+    writeFileSync(
+      join(rDir, "index.md"),
+      "---\nid: researcher\ntitle: Researcher\nmodelProfile: reasoning\n---\n# Researcher\n",
+      "utf8",
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        ["define-role", "--ledger", ledgerDir, "--from", rDir, "--json"],
+        env,
+      ).status,
+      0,
+    );
+
+    const eDir = join(tmpRoot, "role-editor");
+    mkdirSync(eDir, { recursive: true });
+    writeFileSync(
+      join(eDir, "index.md"),
+      "---\nid: editor\ntitle: Editor\nmodelProfile: writing\n---\n# Editor\n",
+      "utf8",
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        ["define-role", "--ledger", ledgerDir, "--from", eDir, "--json"],
+        env,
+      ).status,
+      0,
+    );
+
+    // Bind models
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "set-role-model",
+          "--ledger",
+          ledgerDir,
+          "--harness",
+          "mock-research",
+          "--role",
+          "researcher",
+          "--model",
+          "opus",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "set-role-model",
+          "--ledger",
+          ledgerDir,
+          "--harness",
+          "mock-research",
+          "--role",
+          "editor",
+          "--model",
+          "sonnet",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+
+    // Worker creates a task -> forced into backlog without a tower
+    const wTask = runCli(
+      silvermoonBin,
+      [
+        "worker",
+        "--as",
+        "researcher",
+        "--ledger",
+        ledgerDir,
+        "create-task",
+        "--title",
+        "Market Analysis",
+        "--kind",
+        "research",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(wTask.status, 0);
+    assert.equal(wTask.json().status, "backlog");
+    assert.equal(wTask.json().hasTower, false);
+    const taskId = wTask.json().id;
+
+    // Atomically bind custom tower + activate in one transaction!
+    const customTower = JSON.stringify({
+      stages: [
+        {
+          id: "gather",
+          label: "Gather",
+          deliverable: "01-gather",
+          proposer: "researcher",
+          approvers: ["editor"],
+        },
+        {
+          id: "fact-check",
+          label: "Fact Check",
+          deliverable: "02-fact-check",
+          proposer: "editor",
+          approvers: [],
+          skipped: true,
+        },
+        {
+          id: "publish",
+          label: "Publish",
+          deliverable: "03-publish",
+          proposer: "editor",
+          approvers: [],
+        },
+      ],
+    });
+    const act = runCli(
+      silvermoonBin,
+      [
+        "activate-task",
+        "--ledger",
+        ledgerDir,
+        "--task",
+        taskId,
+        "--tower",
+        customTower,
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(act.status, 0);
+    assert.equal(act.json().events.length, 2); // task.tower.set + task.activated
+
+    // Worker monotonically tightens: re-enable skipped stage "fact-check" & add "researcher" as approver on "publish"
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "worker",
+          "--as",
+          "editor",
+          "--ledger",
+          ledgerDir,
+          "enable-stage",
+          "--task",
+          taskId,
+          "--stage",
+          "fact-check",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "worker",
+          "--as",
+          "editor",
+          "--ledger",
+          ledgerDir,
+          "add-approver",
+          "--task",
+          taskId,
+          "--stage",
+          "publish",
+          "--approver",
+          "researcher",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+
+    // Runner drives the entire custom non-software tower to completion!
+    const run = runCli(
+      silvermoonBin,
+      [
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "mock-research",
+        "--max-steps",
+        "20",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(run.status, 0);
+    assert.equal(run.json().stopReason, "done");
+    assert.equal(
+      loadLedgerState(ledgerDir).tasks.get(taskId).status,
+      "completed",
+    );
+  });
+
+  it("Scenario C: multi-harness model isolation, no local config fallback, and strict adapter IDs (no shell fallback)", () => {
+    const homeDir = join(tmpRoot, "home-c");
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(
+      join(homeDir, "config.json"),
+      JSON.stringify({
+        adapters: {
+          copilot: { profiles: { balanced: "local-only-should-not-bind" } },
+          claude: { profiles: { balanced: "claude-sonnet-4.6" } },
+        },
+      }),
+      "utf8",
+    );
+    const env = { SILVERMOON_HOME: homeDir };
+    const ledgerDir = join(tmpRoot, "ledger-c");
+
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "init-project",
+          "--ledger",
+          ledgerDir,
+          "--slug",
+          "multi-h",
+          "--goal",
+          "-",
+          "--json",
+        ],
+        env,
+        "harness",
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "import-preset",
+          "--ledger",
+          ledgerDir,
+          "--preset",
+          "software-dev",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+
+    // Bind pm ONLY on copilot, NOT on claude; bind arch on BOTH
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "set-role-model",
+          "--ledger",
+          ledgerDir,
+          "--harness",
+          "copilot",
+          "--role",
+          "pm",
+          "--model",
+          "gpt-5",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "set-role-model",
+          "--ledger",
+          ledgerDir,
+          "--harness",
+          "claude",
+          "--role",
+          "arch",
+          "--model",
+          "claude-opus-4.6",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+
+    // Task 1 needs pm; Task 2 needs arch
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "create-task",
+          "--ledger",
+          ledgerDir,
+          "--title",
+          "Needs PM",
+          "--tower",
+          JSON.stringify({
+            stages: [
+              { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
+            ],
+          }),
+          "--activate",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runCli(
+        silvermoonBin,
+        [
+          "create-task",
+          "--ledger",
+          ledgerDir,
+          "--title",
+          "Needs Arch",
+          "--tower",
+          JSON.stringify({
+            stages: [
+              {
+                id: "s1",
+                deliverable: "01-s1",
+                proposer: "arch",
+                approvers: [],
+              },
+            ],
+          }),
+          "--activate",
+          "--json",
+        ],
+        env,
+      ).status,
+      0,
+    );
+
+    const st = loadLedgerState(ledgerDir);
+    // resolveBoundModel must NOT fall back to local config.json!
+    assert.equal(resolveBoundModel(st, "claude", "pm").bound, false);
+    assert.equal(resolveBoundModel(st, "copilot", "pm").model, "gpt-5");
+
+    // On claude: Task 1 (pm) is blocked with missing-role-model, while Task 2 (arch) is STILL dispatchable!
+    const nextClaude = runCli(
+      silvermoonBin,
+      ["next-action", "--ledger", ledgerDir, "--adapter", "claude", "--json"],
+      env,
+    ).json();
+    assert.equal(nextClaude.kind, "dispatch");
+    assert.equal(nextClaude.parallelizable.length, 1);
+    assert.equal(nextClaude.parallelizable[0].role, "arch");
+    assert.ok(
+      nextClaude.needUserItems.some(
+        (i) => i.reason === "missing-role-model" && i.role === "pm",
+      ),
+    );
+
+    // Arbitrary shell command as --adapter MUST be rejected with ADAPTER_NOT_FOUND
+    const prevHome = process.env.SILVERMOON_HOME;
+    process.env.SILVERMOON_HOME = homeDir;
+    try {
+      assert.throws(
+        () => resolveAdapter("echo pwned", { skillRoot }),
+        (err) => err.code === "ADAPTER_NOT_FOUND",
+      );
+    } finally {
+      if (prevHome === undefined) delete process.env.SILVERMOON_HOME;
+      else process.env.SILVERMOON_HOME = prevHome;
+    }
+  });
+});

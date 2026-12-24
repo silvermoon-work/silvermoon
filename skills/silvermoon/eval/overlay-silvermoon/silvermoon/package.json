@@ -1,0 +1,27 @@
+{
+  "name": "silvermoon-skill",
+  "version": "1.0.0-rc.0",
+  "private": true,
+  "type": "module",
+  "description": "Silvermoon Project Spirit skill with IPAB bundle ledger, immutable object store, generic Consensus Tower engine, and unified zero-dependency CLI.",
+  "bin": {
+    "silvermoon": "./bin/silvermoon.mjs"
+  },
+  "files": [
+    "SKILL.md",
+    "WORKER_PROTOCOL.md",
+    "bin/",
+    "lib/",
+    "adapters/",
+    "presets/",
+    "examples/"
+  ],
+  "scripts": {
+    "build": "node src/build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "ipfs-unixfs-importer": "^15.1.1"
+  }
+}

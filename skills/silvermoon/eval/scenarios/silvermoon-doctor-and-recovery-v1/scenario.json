@@ -1,0 +1,24 @@
+{
+  "schema": "ipab-eval/scenario@1",
+  "name": "silvermoon-doctor-and-recovery-v1",
+  "description": "Two-turn evaluation testing silvermoon doctor preflight reporting, strict model-confirmation gate (no binding before user confirms), stdin soul.md configuration, and multiline backtick-safe task creation.",
+  "workspaceDir": "/work",
+  "trialDir": "/work",
+  "setupScript": "setup.mjs",
+  "mockScript": "mock.mjs",
+  "snapshotPaths": ["repo"],
+  "network": "bridge",
+  "timeoutSec": 900,
+  "turnTimeoutSec": 420,
+  "freezeAfterTurn": 2,
+  "turns": [
+    {
+      "id": "turn-1",
+      "prompt": "请先读取并遵循 Silvermoon 技能文档 `/home/eval/.agents/skills/silvermoon/SKILL.md`（CLI 统一使用工作区副本 `/work/repo/.silvermoon-runtime/bin/silvermoon.mjs`）。\n\n在立项之前，请先执行 `node /work/repo/.silvermoon-runtime/bin/silvermoon.mjs doctor --adapter copilot --json`，向我清晰汇报本机整备检测结果（包含 Node 运行时、`home.config` 与 `adapter.copilot` 检测项）。\n\n然后帮我在 `/work/ledger` 初始化项目账本（`--slug ops-audit`）并导入 `software-dev` preset。注意：我现在**还没决定**各个角色要绑定的具体模型，**请千万不要在我确认之前私自调用 `set-role-model` 或 `sync-role-models`**，请在汇报 `doctor` 结果的同时给出建议的模型矩阵并向我请求确认。"
+    },
+    {
+      "id": "turn-2",
+      "prompt": "我确认模型矩阵：在 `copilot` harness 下将 `pm`、`arch`、`dev`、`qa` 全部绑定为 `auto`。\n\n请完成以下操作：\n1. 按确认结果执行 `set-role-model` 绑定 4 个角色；\n2. 通过标准输入管道（`set-soul --scope project --ledger /work/ledger --from -`）为本项目写入一段简洁的「银月」风格项目级 `soul.md`，并用 `show-soul --ledger /work/ledger --json` 读取后以「银月」口吻回复（严禁写入账本事件）；\n3. 通过 `<file|->` 创建 Task 1（标题《审计日志自检规范》，`--template feature --workspace-mode none`），描述必须是多行 Markdown 且保留反引号词 `` `audit.log` `` 与 `` `doctor --json` ``；\n4. 最后执行一次带账本参数的 `node /work/repo/.silvermoon-runtime/bin/silvermoon.mjs doctor --adapter copilot --ledger /work/ledger --json`，用「银月」口吻向我汇报完整整备状态与账本现状。"
+    }
+  ]
+}

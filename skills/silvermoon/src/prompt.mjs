@@ -1,0 +1,156 @@
+/**
+ * Tiered prompt composition shared by all harness adapters (`adapters/{copilot,codex,claude}.mjs`).
+ *
+ * Tier 1 (Inline Required): action, current stage contract, dispatch preconditions/CLI usage, unacked directives.
+ * Tier 2 (Inline Summary): concise Tower Roadmap, immediate upstream consensus path & summary, latest rejection reason.
+ * Tier 3 (On-Demand Paths): WORKER_PROTOCOL.md, bound role object, frozen stage attachments, role context note, full upstream dir, wiki/.
+ */
+export function composeDispatchPrompt(pkt) {
+  const lines = [];
+
+  lines.push(
+    `You are acting as role "${pkt.role}" for Silvermoon Task #${pkt.taskId} (${pkt.taskTitle || ""}).`,
+  );
+
+  // --- Task Description (Tier 1) ---
+  if (pkt.taskDescription) {
+    lines.push("## Task Description");
+    if (pkt.taskDescription.length <= 1500) {
+      lines.push(pkt.taskDescription);
+    } else {
+      lines.push(
+        `${pkt.taskDescription.slice(0, 1500)}...\n(Truncated — read full description at: ${pkt.taskReadmePath || "task README.md"})`,
+      );
+    }
+  }
+
+  // --- Tier 1: Mandatory Inline ---
+  lines.push("## 1. Action & Stage Contract");
+  lines.push(
+    `- **Action**: \`${pkt.action}\` stage \`${pkt.stageId}\` (${pkt.stageLabel || pkt.stageId})`,
+  );
+  if (pkt.action === "review" && pkt.expectedProposalId) {
+    lines.push(
+      `- **Proposal to Review**: proposalId=${pkt.expectedProposalId}, artifactCid=${pkt.currentArtifactCid || "unknown"}`,
+    );
+    if (pkt.currentDeliverablePath) {
+      lines.push(`- **Deliverable Path**: ${pkt.currentDeliverablePath}`);
+    }
+  }
+  const contract = pkt.stageContract || {};
+  if (pkt.action === "propose") {
+    if (Array.isArray(contract.inputs) && contract.inputs.length > 0) {
+      lines.push(`- **Inputs**: ${contract.inputs.join(", ")}`);
+    }
+    if (contract.instructions) {
+      lines.push(`- **Instructions**: ${contract.instructions}`);
+    }
+    if (contract.output) {
+      lines.push(`- **Expected Output**: ${contract.output}`);
+    }
+  } else {
+    if (contract.instructions) {
+      lines.push(`- **Review Instructions**: ${contract.instructions}`);
+    }
+  }
+
+  lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
+  lines.push(
+    `- **Worker CLI (ONLY use \`worker\` subcommand; NEVER invoke master commands)**: \`node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" <command>\` (or \`silvermoon worker --as ${pkt.role} ...\` when \`silvermoon\` is on PATH)`,
+  );
+  lines.push(
+    `- **Dispatch ID**: \`${pkt.dispatchId}\` (dispatchEpoch=${pkt.dispatchEpoch}, towerRevision=${pkt.towerRevision}, contractRevision=${pkt.contractRevision}, approvalPolicyRevision=${pkt.approvalPolicyRevision}, workspaceRevision=${pkt.workspaceRevision})`,
+  );
+  if (pkt.workspace?.cwd) {
+    lines.push(
+      `- **Workspace**: mode=${pkt.workspace.mode}, cwd=${pkt.workspace.cwd}${pkt.workspace.branch ? `, branch=${pkt.workspace.branch}` : ""}`,
+    );
+  }
+  if (pkt.action === "propose") {
+    lines.push(
+      `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`,
+    );
+  } else {
+    lines.push(
+      `- **Submit Review**: run \`approve-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} [--comment <file|->]\` OR \`reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} --reason <file|->\`.`,
+    );
+  }
+  lines.push(
+    `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
+  );
+  lines.push(
+    [
+      "```powershell",
+      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+      "@'",
+      "Preserve `backticks`, $var, and multiline **Markdown**.",
+      `'@ | node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason -`,
+      "```",
+    ].join("\n"),
+  );
+
+  if (
+    Array.isArray(pkt.pendingDirectives) &&
+    pkt.pendingDirectives.length > 0
+  ) {
+    lines.push("## 3. Unacknowledged Directives (MUST follow)");
+    for (const d of pkt.pendingDirectives) {
+      lines.push(`- [seq=${d.seq} ${d.id} scope=${d.scope}] ${d.text}`);
+    }
+    const maxSeq = pkt.pendingDirectives[pkt.pendingDirectives.length - 1].seq;
+    lines.push(
+      `Pass \`--ack-directives ${maxSeq}\` (or rely on injected env) when submitting your proposal/review.`,
+    );
+  }
+
+  // --- Tier 2: Inline Summary ---
+  if (Array.isArray(pkt.towerRoadmap) && pkt.towerRoadmap.length > 0) {
+    lines.push("## 4. Tower Roadmap");
+    for (const s of pkt.towerRoadmap) {
+      lines.push(
+        `- ${s.stageId}: ${s.skipped ? "SKIPPED" : s.status} (proposer=${s.proposer}, approvers=[${(s.approvers || []).join(",") || "none"}])`,
+      );
+    }
+  }
+
+  if (pkt.upstreamArtifact) {
+    lines.push("## 5. Immediate Upstream Consensus");
+    lines.push(
+      `- Stage \`${pkt.upstreamArtifact.stageId}\` (consensusId=${pkt.upstreamArtifact.consensusId}, cid=${pkt.upstreamArtifact.artifactCid})`,
+    );
+    lines.push(`- Path: ${pkt.upstreamArtifact.objectPath}`);
+    if (pkt.upstreamArtifact.summary) {
+      lines.push(`- Summary: ${pkt.upstreamArtifact.summary}`);
+    }
+  }
+
+  if (pkt.rejectionReason) {
+    lines.push("## 6. Previous Rejection Reason to Address");
+    lines.push(pkt.rejectionReason);
+  }
+
+  // --- Tier 3: On-Demand Paths Only ---
+  lines.push("## 7. On-Demand Reference Paths (read as needed)");
+  if (pkt.workerProtocolPath) {
+    lines.push(`- **Worker Protocol**: ${pkt.workerProtocolPath}`);
+  }
+  if (pkt.roleObjectPath) {
+    lines.push(`- **Role Bundle (frozen)**: ${pkt.roleObjectPath}`);
+  }
+  if (pkt.contextPath) {
+    lines.push(`- **Role Context Note (<=60 lines)**: ${pkt.contextPath}`);
+  }
+  if (pkt.wikiPath) {
+    lines.push(
+      `- **Project Wiki**: ${pkt.wikiPath} (wikiCid=${pkt.wikiCid || "none"})`,
+    );
+  }
+  if (Array.isArray(pkt.attachmentPaths) && pkt.attachmentPaths.length > 0) {
+    lines.push("- **Frozen Stage Attachments**:");
+    for (const att of pkt.attachmentPaths) {
+      lines.push(`  - ${att.path} -> ${att.fullPath}`);
+    }
+  }
+
+  return lines.join("\n\n");
+}

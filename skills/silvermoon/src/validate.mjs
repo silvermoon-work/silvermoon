@@ -1,0 +1,459 @@
+import { existsSync, statSync } from "node:fs";
+import { join, normalize, resolve } from "node:path";
+import { resolveObject } from "./objects.mjs";
+
+export const ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const SAFE_DELIVERABLE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+export const RESERVED_ROLE_IDS = new Set(["user", "silvermoon"]);
+export const RESERVED_DELIVERABLE_NAMES = new Set(["context", ".", ".."]);
+export const WORKSPACE_MODES = new Set(["none", "dir", "git-worktree"]);
+
+export function validateRoleId(id) {
+  const val = String(id || "").trim();
+  if (!val) {
+    throw new Error("Role id cannot be empty.");
+  }
+  if (RESERVED_ROLE_IDS.has(val)) {
+    throw new Error(
+      `Role id "${val}" is reserved and cannot be used as a worker role.`,
+    );
+  }
+  if (!ROLE_ID_RE.test(val)) {
+    throw new Error(
+      `Invalid role id "${val}". Must match ${ROLE_ID_RE.toString()}.`,
+    );
+  }
+  return val;
+}
+
+export function validateStageId(id) {
+  const val = String(id || "").trim();
+  if (!val || !STAGE_ID_RE.test(val)) {
+    throw new Error(
+      `Invalid stage id "${id}". Must match ${STAGE_ID_RE.toString()}.`,
+    );
+  }
+  return val;
+}
+
+export function validateDeliverableName(name) {
+  const val = String(name || "").trim();
+  if (
+    !val ||
+    val.includes("/") ||
+    val.includes("\\") ||
+    val.includes("..") ||
+    RESERVED_DELIVERABLE_NAMES.has(val) ||
+    !SAFE_DELIVERABLE_RE.test(val)
+  ) {
+    throw new Error(
+      `Invalid stage deliverable "${name}". Must be a safe single relative directory name and cannot be "context".`,
+    );
+  }
+  return val;
+}
+
+export function normalizeAttachmentPath(rawPath) {
+  const val = String(rawPath || "")
+    .trim()
+    .replace(/\\/g, "/");
+  if (!val || val.startsWith("/") || val.includes("\0")) {
+    throw new Error(`Invalid attachment path "${rawPath}".`);
+  }
+  const segments = val.split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+    throw new Error(
+      `Invalid attachment path "${rawPath}": path traversal is forbidden.`,
+    );
+  }
+  return segments.join("/");
+}
+
+function normalizeAttachments(rawList, defaultSourceCid = null) {
+  if (!rawList) return [];
+  if (!Array.isArray(rawList)) {
+    throw new Error("Stage attachments must be an array.");
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    let path;
+    let sourceCid;
+    if (typeof item === "string") {
+      path = normalizeAttachmentPath(item);
+      sourceCid = defaultSourceCid ? String(defaultSourceCid).trim() : null;
+    } else if (item && typeof item === "object") {
+      path = normalizeAttachmentPath(item.path);
+      sourceCid = item.sourceCid
+        ? String(item.sourceCid).trim()
+        : defaultSourceCid
+          ? String(defaultSourceCid).trim()
+          : null;
+    } else {
+      throw new Error(`Invalid attachment entry: ${JSON.stringify(item)}`);
+    }
+    if (!sourceCid) {
+      throw new Error(
+        `Attachment "${path}" is missing sourceCid (cannot freeze reference without templateCid/sourceCid).`,
+      );
+    }
+    const key = `${sourceCid}:${path}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ path, sourceCid });
+    }
+  }
+  return out;
+}
+
+export function normalizeWorkspaceSpec(raw) {
+  if (!raw) {
+    return { mode: "none" };
+  }
+  if (typeof raw !== "object") {
+    throw new Error("Workspace specification must be an object.");
+  }
+  const mode = String(raw.mode || "none").trim();
+  if (!WORKSPACE_MODES.has(mode)) {
+    throw new Error(
+      `Invalid workspace mode "${mode}". Expected one of: none, dir, git-worktree.`,
+    );
+  }
+  if (mode === "none") {
+    return { mode: "none" };
+  }
+  const wsPath = raw.path ? String(raw.path).trim() : "";
+  if (!wsPath) {
+    throw new Error(`Workspace mode "${mode}" requires a non-empty "path".`);
+  }
+  const spec = { mode, path: resolve(wsPath) };
+  if (mode === "git-worktree" && raw.baseRef) {
+    spec.baseRef = String(raw.baseRef).trim();
+  }
+  return spec;
+}
+
+function assertStrictBoolean(value, fieldName, stageId, defaultValue = false) {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `Stage "${stageId}" field "${fieldName}" must be a boolean (got ${typeof value}: ${JSON.stringify(value)}).`,
+    );
+  }
+  return value;
+}
+
+export function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
+  if (!rawStage || typeof rawStage !== "object") {
+    throw new Error("Each stage in TowerSpec must be an object.");
+  }
+  const id = validateStageId(rawStage.id);
+  const label = String(rawStage.label || id).trim();
+  const deliverable = validateDeliverableName(rawStage.deliverable || id);
+  const proposer = String(rawStage.proposer || "").trim();
+  const rawApprovers = rawStage.approvers;
+  if (rawApprovers !== undefined && !Array.isArray(rawApprovers)) {
+    throw new Error(
+      `Stage "${id}" field "approvers" must be an array (got ${typeof rawApprovers}).`,
+    );
+  }
+  const approvers = [];
+  const seenApprovers = new Set();
+  for (const a of rawApprovers || []) {
+    if (typeof a !== "string" || !a.trim()) {
+      throw new Error(
+        `Stage "${id}" field "approvers" must contain only non-empty strings.`,
+      );
+    }
+    const clean = a.trim();
+    if (seenApprovers.has(clean)) continue;
+    seenApprovers.add(clean);
+    approvers.push(clean);
+  }
+
+  const rawPropose =
+    rawStage.propose && typeof rawStage.propose === "object"
+      ? rawStage.propose
+      : {};
+  const rawReview =
+    rawStage.review && typeof rawStage.review === "object"
+      ? rawStage.review
+      : {};
+
+  return {
+    id,
+    label,
+    deliverable,
+    proposer,
+    approvers,
+    allowSelfReview: assertStrictBoolean(
+      rawStage.allowSelfReview,
+      "allowSelfReview",
+      id,
+      false,
+    ),
+    skipped: assertStrictBoolean(rawStage.skipped, "skipped", id, false),
+    waitForChildren: assertStrictBoolean(
+      rawStage.waitForChildren,
+      "waitForChildren",
+      id,
+      false,
+    ),
+    propose: {
+      inputs: Array.isArray(rawPropose.inputs)
+        ? rawPropose.inputs.map((x) => String(x))
+        : [],
+      instructions: String(rawPropose.instructions || "").trim(),
+      output: String(
+        rawPropose.output ||
+          "Write index.md in draftDir and publish via worker propose-stage.",
+      ).trim(),
+      attachments: normalizeAttachments(rawPropose.attachments, templateCid),
+    },
+    review: {
+      instructions: String(rawReview.instructions || "").trim(),
+      attachments: normalizeAttachments(rawReview.attachments, templateCid),
+    },
+  };
+}
+
+/**
+ * Normalize a raw TowerSpec (or Template JSON) into canonical deterministic form.
+ * Freezes attachment references to `{ path, sourceCid }`.
+ */
+export function normalizeTowerSpec(rawSpec, { templateCid = null } = {}) {
+  if (!rawSpec || typeof rawSpec !== "object") {
+    throw new Error("TowerSpec must be an object with a stages array.");
+  }
+  if (!Array.isArray(rawSpec.stages)) {
+    throw new Error("TowerSpec.stages must be an array.");
+  }
+  const stages = rawSpec.stages.map((s) =>
+    normalizeStageSpec(s, { templateCid }),
+  );
+  return { stages };
+}
+
+export function extractAssetReferences(towerSpec) {
+  const seen = new Set();
+  const refs = [];
+  for (const stage of towerSpec.stages || []) {
+    for (const att of [
+      ...(stage.propose?.attachments || []),
+      ...(stage.review?.attachments || []),
+    ]) {
+      const key = `${att.sourceCid}:${att.path}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        refs.push({ path: att.path, sourceCid: att.sourceCid });
+      }
+    }
+  }
+  return refs;
+}
+
+/**
+ * Unified TowerSpec validator shared across all template/task/tower mutation entrypoints.
+ */
+export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
+  if (!spec || typeof spec !== "object" || !Array.isArray(spec.stages)) {
+    throw new Error("Invalid TowerSpec: missing stages array.");
+  }
+  if (spec.stages.length === 0) {
+    throw new Error("Invalid TowerSpec: stages must not be empty.");
+  }
+
+  const stageIds = new Set();
+  const deliverables = new Set();
+  let activeCount = 0;
+  let waitForChildrenCount = 0;
+
+  for (const stage of spec.stages) {
+    validateStageId(stage.id);
+    validateDeliverableName(stage.deliverable);
+
+    if (stageIds.has(stage.id)) {
+      throw new Error(`Duplicate stage id in TowerSpec: "${stage.id}".`);
+    }
+    stageIds.add(stage.id);
+
+    if (deliverables.has(stage.deliverable)) {
+      throw new Error(
+        `Duplicate stage deliverable in TowerSpec: "${stage.deliverable}".`,
+      );
+    }
+    deliverables.add(stage.deliverable);
+
+    if (!stage.skipped) {
+      activeCount += 1;
+    }
+
+    if (stage.waitForChildren) {
+      if (stage.skipped) {
+        throw new Error(
+          `Stage "${stage.id}" cannot have waitForChildren=true while skipped=true.`,
+        );
+      }
+      waitForChildrenCount += 1;
+      if (waitForChildrenCount > 1) {
+        throw new Error(
+          `TowerSpec allows at most 1 active waitForChildren stage (second found: "${stage.id}").`,
+        );
+      }
+    }
+
+    // Proposer validation
+    if (!stage.proposer || RESERVED_ROLE_IDS.has(stage.proposer)) {
+      throw new Error(
+        `Stage "${stage.id}" has invalid proposer "${stage.proposer}". "user" and "silvermoon" cannot be proposers.`,
+      );
+    }
+    if (roles) {
+      const proposerRole = roles.get(stage.proposer);
+      if (!proposerRole) {
+        throw new Error(
+          `Stage "${stage.id}" references unknown proposer role "${stage.proposer}".`,
+        );
+      }
+      if (proposerRole.status !== "active") {
+        throw new Error(
+          `Stage "${stage.id}" references retired proposer role "${stage.proposer}".`,
+        );
+      }
+    }
+
+    // Approvers validation
+    if (!Array.isArray(stage.approvers)) {
+      throw new Error(`Stage "${stage.id}" approvers must be an array.`);
+    }
+    const seenApprovers = new Set();
+    for (const approver of stage.approvers) {
+      if (seenApprovers.has(approver)) {
+        throw new Error(
+          `Stage "${stage.id}" has duplicate approver "${approver}".`,
+        );
+      }
+      seenApprovers.add(approver);
+      if (approver === "silvermoon") {
+        throw new Error(
+          `Stage "${stage.id}" cannot use reserved role "silvermoon" as an approver.`,
+        );
+      }
+      if (approver !== "user" && roles) {
+        const approverRole = roles.get(approver);
+        if (!approverRole) {
+          throw new Error(
+            `Stage "${stage.id}" references unknown approver role "${approver}".`,
+          );
+        }
+        if (approverRole.status !== "active") {
+          throw new Error(
+            `Stage "${stage.id}" references retired approver role "${approver}".`,
+          );
+        }
+      }
+      if (!stage.allowSelfReview && approver === stage.proposer) {
+        throw new Error(
+          `Stage "${stage.id}" forbids self-review: proposer "${stage.proposer}" cannot be in approvers unless allowSelfReview=true.`,
+        );
+      }
+    }
+
+    // Attachment resolution against immutable object store
+    if (ledgerDir) {
+      const allAtts = [
+        ...(stage.propose?.attachments || []),
+        ...(stage.review?.attachments || []),
+      ];
+      for (const att of allAtts) {
+        const normPath = normalizeAttachmentPath(att.path);
+        const objDir = await resolveObject(ledgerDir, att.sourceCid);
+        const fullPath = resolve(join(objDir, normPath));
+        const normalizedObj = normalize(objDir);
+        if (
+          !fullPath.startsWith(normalizedObj) ||
+          !existsSync(fullPath) ||
+          !statSync(fullPath).isFile()
+        ) {
+          throw new Error(
+            `Stage "${stage.id}" attachment "${normPath}" not found in object ${att.sourceCid}.`,
+          );
+        }
+      }
+    }
+  }
+
+  if (activeCount < 1) {
+    throw new Error(
+      "Invalid TowerSpec: at least 1 stage must be active (not skipped).",
+    );
+  }
+
+  return true;
+}
+
+/**
+ * Joint cycle detection across BOTH `dependsOn` (A waits for B) and `blocksParent` (Parent waits for Child).
+ * Returns `{ hasCycle: boolean, cycle: string[] | null }`.
+ */
+export function detectJointDependencyCycle(tasksIterable) {
+  const adj = new Map();
+  const nodes = new Set();
+
+  for (const t of tasksIterable) {
+    const id = String(t.id);
+    nodes.add(id);
+    if (!adj.has(id)) adj.set(id, new Set());
+
+    for (const dep of t.dependsOn || []) {
+      const depId = String(dep);
+      nodes.add(depId);
+      if (!adj.has(depId)) adj.set(depId, new Set());
+      // t waits for dep
+      adj.get(id).add(depId);
+    }
+
+    if (t.parentId && t.blocksParent !== false) {
+      const pId = String(t.parentId);
+      nodes.add(pId);
+      if (!adj.has(pId)) adj.set(pId, new Set());
+      // parent waits for blocking child
+      adj.get(pId).add(id);
+    }
+  }
+
+  const color = new Map(); // 0=white, 1=gray, 2=black
+  const stack = [];
+
+  function dfs(u) {
+    color.set(u, 1);
+    stack.push(u);
+    const neighbors = [...(adj.get(u) || [])].sort();
+    for (const v of neighbors) {
+      const c = color.get(v) || 0;
+      if (c === 1) {
+        const idx = stack.indexOf(v);
+        return [...stack.slice(idx), v];
+      }
+      if (c === 0) {
+        const found = dfs(v);
+        if (found) return found;
+      }
+    }
+    stack.pop();
+    color.set(u, 2);
+    return null;
+  }
+
+  const sortedNodes = [...nodes].sort();
+  for (const n of sortedNodes) {
+    if ((color.get(n) || 0) === 0) {
+      const cycle = dfs(n);
+      if (cycle) {
+        return { hasCycle: true, cycle };
+      }
+    }
+  }
+  return { hasCycle: false, cycle: null };
+}

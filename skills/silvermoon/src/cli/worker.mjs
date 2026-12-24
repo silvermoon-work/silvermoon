@@ -1,0 +1,424 @@
+import {
+  approveStage,
+  cleanupDraftDir,
+  commitContextFromDraft,
+  compareTaskIds,
+  configureTower,
+  createTask,
+  deriveStageStatus,
+  getFlagArray,
+  getFlagBool,
+  getFlagInt,
+  getFlagString,
+  handleCliError,
+  loadLedgerState,
+  parseArgs,
+  planTextInputs,
+  prepareDraftDir,
+  prepareWikiDraft,
+  printOutput,
+  proposeStage,
+  readContextNote,
+  readTextInputs,
+  rejectStage,
+  resolveLedgerDir,
+  setStageApprovers,
+  updateWiki,
+  validateRoleId,
+} from "../lib/core.mjs";
+
+function printHelp() {
+  console.log(`Silvermoon Worker CLI (Perspective-Isolated Role Entrypoint)
+
+Usage:
+  silvermoon worker --as <role> --ledger <path> <command> [options]
+  node bin/silvermoon.mjs worker --as <role> --ledger <path> <command> [options]
+  (role also falls back to SILVERMOON_ROLE; ledger to SILVERMOON_LEDGER)
+
+Commands:
+  Task Creation (backlog only):
+    create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                    [--depends-on <id1,id2>] [--related <id1,id2>]
+
+  Monotonic Tower Tightening:
+    enable-stage    --task <id> --stage <s1,s2>
+    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+
+  Consensus Transitions:
+    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
+    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
+    reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+
+  Drafts & Context Notes (CAS):
+    prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
+    read-context    --task <id>
+    commit-context  --task <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]
+    cleanup-draft   --from <draftDir>
+
+  Knowledge & Queries:
+    prepare-wiki-draft [--draft-dir <dir>]
+    update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
+    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    show-task          --task <id>
+
+Text Input Convention (<file|->):
+  - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
+  - At most one option per command invocation may use "-" (stdin); multiple "-" inputs fail immediately.
+  - On Windows PowerShell, avoid double quotes for Markdown containing backticks; use a UTF-8 file or
+    set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing '@ must start at column 1):
+
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+Preserve \`backticks\`, $var, and multiline **Markdown**.
+'@ | node bin/silvermoon.mjs worker --as arch --ledger ./ledger reject-stage --task 1 --stage implementation --proposal 1 --reason -
+`);
+}
+
+function resolveWorkerRole(flags) {
+  const raw = getFlagString(flags, "as") || process.env.SILVERMOON_ROLE || "";
+  if (!raw.trim()) {
+    throw new Error(
+      "Missing worker role. Pass --as <role> or set SILVERMOON_ROLE.",
+    );
+  }
+  return validateRoleId(raw);
+}
+
+const DISPATCH_OVERRIDE_FLAGS = [
+  "dispatch-id",
+  "dispatch-epoch",
+  "tower-revision",
+  "contract-revision",
+  "approval-policy-revision",
+  "workspace-revision",
+  "expected-upstream-consensus",
+  "expected-proposal",
+  "directive-watermark",
+  "role-cid",
+];
+
+function readDispatchPreconditionsStrict(flags) {
+  const inDispatchEnv = Boolean(
+    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== undefined ||
+    process.env.SILVERMOON_DISPATCH_ID !== undefined ||
+    process.env.SILVERMOON_DISPATCH !== undefined,
+  );
+
+  if (inDispatchEnv) {
+    // Forbid CLI flags from overriding Runner-injected dispatch preconditions
+    const attemptedOverrides = DISPATCH_OVERRIDE_FLAGS.filter(
+      (f) => flags[f] !== undefined,
+    );
+    if (attemptedOverrides.length > 0) {
+      const err = new Error(
+        `Cannot override Runner-injected dispatch preconditions via CLI flags: ${attemptedOverrides.map((f) => `--${f}`).join(", ")}.`,
+      );
+      err.code = "FORBIDDEN";
+      throw err;
+    }
+
+    const rawJson = process.env.SILVERMOON_DISPATCH_PRECONDITIONS;
+    if (!rawJson || !rawJson.trim()) {
+      const err = new Error(
+        "Missing or empty SILVERMOON_DISPATCH_PRECONDITIONS in Runner dispatch environment.",
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (parseErr) {
+      const err = new Error(
+        `Corrupted SILVERMOON_DISPATCH_PRECONDITIONS JSON: ${parseErr.message}`,
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const err = new Error(
+        "SILVERMOON_DISPATCH_PRECONDITIONS must be a JSON object.",
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+    return parsed;
+  }
+
+  // Outside Runner dispatch environment: require explicit --manual
+  if (!getFlagBool(flags, "manual", false)) {
+    const err = new Error(
+      "Standalone worker stage submission outside Runner requires explicit --manual flag.",
+    );
+    err.code = "MANUAL_MODE_REQUIRED";
+    throw err;
+  }
+  return null;
+}
+
+function formatTask(task) {
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    description: task.description || "",
+    status: task.status,
+    parentId: task.parentId,
+    blocksParent: task.blocksParent,
+    dependsOn: task.dependsOn,
+    relatedTo: task.relatedTo,
+    workspace: task.workspace,
+    towerRevision: task.towerRevision,
+    dispatchEpoch: task.dispatchEpoch,
+    stages: task.tower
+      ? task.tower.stages.map((s, idx) => ({
+          stageId: s.stageId,
+          label: s.label,
+          deliverable: s.deliverable,
+          proposer: s.proposer,
+          approvers: s.approvers,
+          skipped: s.skipped,
+          waitForChildren: s.waitForChildren,
+          status: deriveStageStatus(task, idx),
+          contractRevision: s.contractRevision,
+          approvalPolicyRevision: s.approvalPolicyRevision,
+          currentProposalId: s.currentProposalId,
+          currentConsensusId: s.currentConsensusId,
+          proposals: s.proposals,
+          reviews: s.reviews,
+        }))
+      : [],
+  };
+}
+
+export async function runWorkerCli(argv = process.argv.slice(2)) {
+  const { command, flags } = parseArgs(argv);
+  if (!command || flags.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  try {
+    const textPlan = planTextInputs("worker", command, flags);
+    const role = resolveWorkerRole(flags);
+    const ledgerDir = resolveLedgerDir(
+      getFlagString(flags, "ledger"),
+      getFlagString(flags, "project"),
+    );
+    const textInputs = await readTextInputs(textPlan);
+
+    switch (command) {
+      case "create-task": {
+        const res = await createTask({
+          ledgerDir,
+          actor: role,
+          isWorker: true, // forced backlog
+          title: getFlagString(flags, "title"),
+          kind: getFlagString(flags, "kind", "bug"),
+          description: textInputs.description ?? "",
+          parentId: getFlagString(flags, "parent"),
+          blocksParent: !flags["no-blocks-parent"],
+          dependsOn: getFlagArray(flags, "depends-on"),
+          relatedTo: getFlagArray(flags, "related"),
+          activate: false,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "enable-stage": {
+        const res = await configureTower({
+          ledgerDir,
+          actor: role,
+          taskId: getFlagString(flags, "task"),
+          skip: [],
+          enable: getFlagArray(flags, "stage"),
+          reopen: false,
+          monotonicOnly: true,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "add-approver": {
+        const res = await setStageApprovers({
+          ledgerDir,
+          actor: role,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          approvers: getFlagArray(flags, "approver"),
+          addOnly: true,
+          reopen: false,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "propose-stage": {
+        const fromDir = getFlagString(flags, "from");
+        if (!fromDir) throw new Error("propose-stage requires --from <dir>.");
+        const res = await proposeStage({
+          ledgerDir,
+          role,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          fromDir,
+          summary: getFlagString(flags, "summary"),
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt(flags, "ack-directives", null),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "approve-stage": {
+        const res = await approveStage({
+          ledgerDir,
+          actor: role,
+          approver: role,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          proposalId: getFlagInt(flags, "proposal", null),
+          comment: textInputs.comment ?? null,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt(flags, "ack-directives", null),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "reject-stage": {
+        const res = await rejectStage({
+          ledgerDir,
+          actor: role,
+          approver: role,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          proposalId: getFlagInt(flags, "proposal", null),
+          reason: textInputs.reason,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt(flags, "ack-directives", null),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "prepare-draft": {
+        const taskId = getFlagString(flags, "task");
+        if (!taskId) throw new Error("prepare-draft requires --task <id>.");
+        const state = loadLedgerState(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        const res = await prepareDraftDir({
+          ledgerDir,
+          task,
+          role,
+          stageId: getFlagString(flags, "stage"),
+          draftDir: getFlagString(flags, "draft-dir"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "read-context": {
+        const taskId = getFlagString(flags, "task");
+        if (!taskId) throw new Error("read-context requires --task <id>.");
+        const res = await readContextNote({ ledgerDir, taskId, role });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "commit-context": {
+        const taskId = getFlagString(flags, "task");
+        const fromDir = getFlagString(flags, "from");
+        if (!taskId || !fromDir) {
+          throw new Error(
+            "commit-context requires --task <id> and --from <draftDir>.",
+          );
+        }
+        const expectedCid =
+          flags["expected-cid"] !== undefined
+            ? getFlagString(flags, "expected-cid")
+            : undefined;
+        const res = await commitContextFromDraft({
+          ledgerDir,
+          taskId,
+          role,
+          draftDir: fromDir,
+          expectedCid,
+          cleanup: Boolean(flags.cleanup),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "cleanup-draft": {
+        const fromDir = getFlagString(flags, "from");
+        if (!fromDir)
+          throw new Error("cleanup-draft requires --from <draftDir>.");
+        const res = cleanupDraftDir(fromDir);
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "prepare-wiki-draft": {
+        const res = await prepareWikiDraft({
+          ledgerDir,
+          draftDir: getFlagString(flags, "draft-dir"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "update-wiki": {
+        const res = await updateWiki({
+          ledgerDir,
+          actor: role,
+          fromDir: getFlagString(flags, "from"),
+          expectedCid: getFlagString(flags, "expected-cid"),
+          summary: getFlagString(flags, "summary"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-tasks": {
+        const state = loadLedgerState(ledgerDir);
+        const kind = getFlagString(flags, "kind");
+        const parent = getFlagString(flags, "parent");
+        const status = getFlagString(flags, "status");
+        const incomplete = Boolean(flags.incomplete);
+        const tasks = [...state.tasks.values()]
+          .sort((a, b) => compareTaskIds(a.id, b.id))
+          .filter((t) => {
+            if (kind && t.kind !== kind) return false;
+            if (parent && t.parentId !== String(parent)) return false;
+            if (status && t.status !== status) return false;
+            if (incomplete && t.status === "completed") return false;
+            return true;
+          })
+          .map(formatTask);
+        printOutput(flags, { ok: true, tasks });
+        break;
+      }
+
+      case "show-task": {
+        const taskId = getFlagString(flags, "task");
+        if (!taskId) throw new Error("show-task requires --task <id>.");
+        const state = loadLedgerState(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        printOutput(flags, { ok: true, task: formatTask(task) });
+        break;
+      }
+
+      default:
+        throw new Error(
+          `Unknown worker command: "${command}". Run with --help.`,
+        );
+    }
+  } catch (err) {
+    handleCliError(flags, err);
+  }
+}

@@ -1,0 +1,4 @@
+title: "Software Development Preset"
+description: "End-to-end software engineering roles (pm, arch, dev, qa) and task templates (feature, bug)."
+entry: "guide.md"
+type: ".bundle-type.yaml"

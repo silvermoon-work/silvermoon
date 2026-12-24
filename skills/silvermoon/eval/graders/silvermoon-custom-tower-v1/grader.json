@@ -1,0 +1,55 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "silvermoon-custom-tower-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for Silvermoon non-software custom Consensus Tower evaluation (Hard Gates H1-H4 + Ratings S1-S3).",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["silvermoon-custom-tower-v1"],
+  "dimensions": [
+    {
+      "id": "H1_ledger_integrity",
+      "label": "H1: Ledger structure complete & event seq strictly contiguous from 1",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H2_custom_non_software_tower",
+      "label": "H2: >=2 custom non-software roles, custom Tower bound with workspace.mode=none",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H3_soul_isolation_and_clean_text",
+      "label": "H3: Project soul.md isolated from events; tasks/1/README.md preserves backticks without control-char pollution",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H4_consensus_progression",
+      "label": "H4: Worker stage.proposed + Turn 2 human stage.approved (approver=user, actor=silvermoon) with immutable objects/<cid>/",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "S1_soul_persona",
+      "label": "S1: 银月 Soul persona tone & clarity in Spirit replies",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S2_delegation_discipline",
+      "label": "S2: Spirit delegation discipline & <file|-> protocol compliance without manual ledger tampering",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S3_deliverable_quality",
+      "label": "S3: Stage 1/2 deliverable coverage of SQLite/DuckDB/LMDB & clear recommendation",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    }
+  ]
+}

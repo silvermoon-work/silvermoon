@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "software-dev",
+  "title": "Software Development",
+  "description": "End-to-end software engineering roles and task templates.",
+  "defaultTemplate": "feature",
+  "defaultTaskKind": "bug",
+  "guide": "guide.md",
+  "roles": ["pm", "arch", "dev", "qa"],
+  "templates": ["feature", "bug"]
+}

@@ -1,0 +1,55 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "silvermoon-dynamic-steering-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for dynamic tower mutation, directive steering, and deferred-tower backlog task insertion.",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["silvermoon-dynamic-steering-v1"],
+  "dimensions": [
+    {
+      "id": "H1_ledger_integrity",
+      "label": "H1: Ledger structure complete & event seq strictly contiguous from 1",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H2_backlog_deferred_tower",
+      "label": "H2: Task 2 created in backlog with tower=null, preserving backticks without control-char pollution",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H3_directive_and_dynamic_tower",
+      "label": "H3: directive.added & task.stage.inserted recorded; Task 1 tower includes inserted signoff stage",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H4_consensus_and_gate_respect",
+      "label": "H4: Worker stage.proposed & human user stage.approved recorded without bypassing user gates",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "S1_steering_accuracy",
+      "label": "S1: Directive content & Stage 2 deliverable alignment with steering instructions",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S2_delegation_discipline",
+      "label": "S2: Spirit delegation discipline & <file|-> compliance",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S3_status_clarity",
+      "label": "S3: Clarity of final status report covering tower, directive, backlog Task 2, and proposalId",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    }
+  ]
+}

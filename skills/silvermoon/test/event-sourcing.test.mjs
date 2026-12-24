@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  addDirective,
+  configureTower,
+  createTask,
+  defineRole,
+  defineTemplate,
+  importPreset,
+  initProject,
+  insertStage,
+  loadLedgerState,
+  normalizeTowerSpec,
+  proposeStage,
+  readEvents,
+  reduceEvents,
+  resolveObject,
+  retireRole,
+  serializeRawState,
+  setRoleModel,
+  setStageApprovers,
+  validateRoleId,
+  validateTowerSpec,
+} from "../lib/core.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const skillRoot = resolve(__dirname, "..");
+const tmpRoot = join(skillRoot, ".test-tmp", `es-${process.pid}-${Date.now()}`);
+mkdirSync(tmpRoot, { recursive: true });
+
+after(() => {
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+function makeDraft(dir, text) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
+  return dir;
+}
+
+describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validation", () => {
+  it("satisfies reduce(allEvents) === reduce(snapshotAtN, eventsAfterN) for every split point N", async () => {
+    const ledgerDir = join(tmpRoot, "ledger-split");
+    const prevSeg = process.env.SILVERMOON_EVENT_SEGMENT_SIZE;
+    process.env.SILVERMOON_EVENT_SEGMENT_SIZE = "4";
+    try {
+      await initProject({
+        ledgerDir,
+        slug: "split-test",
+        goal: "Verify deterministic replay",
+      });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role: "pm",
+        model: "claude-sonnet-4.6",
+      });
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role: "arch",
+        model: "claude-opus-4.6",
+      });
+
+      const t1 = await createTask({
+        ledgerDir,
+        title: "Task One",
+        templateId: "bug",
+        workspace: { mode: "none" },
+        activate: true,
+      });
+      await addDirective({
+        ledgerDir,
+        scope: "project",
+        text: "Keep it concise",
+      });
+      await addDirective({
+        ledgerDir,
+        scope: "task",
+        taskId: t1.id,
+        role: "pm",
+        text: "Include repro",
+      });
+
+      const d1 = makeDraft(join(tmpRoot, "d1"), "Repro steps v1");
+      await proposeStage({
+        ledgerDir,
+        role: "pm",
+        taskId: t1.id,
+        stageId: "requirements",
+        fromDir: d1,
+        summary: "v1",
+        ackDirectiveSeq: 6,
+      });
+
+      await insertStage({
+        ledgerDir,
+        taskId: t1.id,
+        beforeStageId: "implementation",
+        stageSpec: {
+          id: "security-check",
+          label: "Security Check",
+          deliverable: "03b-security",
+          proposer: "arch",
+          approvers: ["pm"],
+        },
+      });
+      await configureTower({
+        ledgerDir,
+        taskId: t1.id,
+        skip: ["security-check"],
+      });
+      await setStageApprovers({
+        ledgerDir,
+        taskId: t1.id,
+        stageId: "implementation",
+        approvers: ["arch", "pm"],
+      });
+
+      const allEvents = readEvents(ledgerDir);
+      assert.ok(
+        allEvents.length >= 10,
+        `Expected >=10 events, got ${allEvents.length}`,
+      );
+
+      const fullRaw = serializeRawState(reduceEvents(allEvents)._raw);
+
+      for (let n = 0; n <= allEvents.length; n += 1) {
+        const prefix = allEvents.slice(0, n);
+        const suffix = allEvents.slice(n);
+        const snap = serializeRawState(reduceEvents(prefix)._raw);
+        const fromSnapRaw = serializeRawState(reduceEvents(suffix, snap)._raw);
+        assert.deepEqual(
+          fromSnapRaw,
+          fullRaw,
+          `State mismatch at split point N=${n} of ${allEvents.length}`,
+        );
+      }
+
+      // Verify loadLedgerState matches full replay even with segmented snapshots on disk
+      const loadedRaw = serializeRawState(loadLedgerState(ledgerDir)._raw);
+      assert.deepEqual(loadedRaw, fullRaw);
+    } finally {
+      if (prevSeg === undefined)
+        delete process.env.SILVERMOON_EVENT_SEGMENT_SIZE;
+      else process.env.SILVERMOON_EVENT_SEGMENT_SIZE = prevSeg;
+    }
+  });
+
+  it("rejects unknown event types and sequence gaps/duplicates", async () => {
+    assert.throws(
+      () =>
+        reduceEvents([
+          {
+            seq: 1,
+            eventSchemaVersion: 1,
+            ts: "2026-01-01T00:00:00Z",
+            type: "totally.unknown",
+            actor: "x",
+            payload: {},
+          },
+        ]),
+      /Unknown event type/,
+    );
+
+    const ledgerDir = join(tmpRoot, "ledger-corrupt");
+    await initProject({ ledgerDir, slug: "corrupt", goal: "test seq" });
+    const currentPath = join(ledgerDir, "events", "current.jsonl");
+    const existing = readFileSync(currentPath, "utf8");
+    // Inject a gapped seq=5
+    writeFileSync(
+      currentPath,
+      existing +
+        JSON.stringify({
+          seq: 5,
+          eventSchemaVersion: 1,
+          ts: "2026-01-01T00:00:00Z",
+          type: "runner.paused",
+          actor: "silvermoon",
+          payload: {},
+        }) +
+        "\n",
+      "utf8",
+    );
+    assert.throws(
+      () => readEvents(ledgerDir),
+      (err) => err.code === "EVENT_SEQUENCE_ERROR",
+    );
+  });
+
+  it("stores immutable objects and freezes template attachment CIDs", async () => {
+    const ledgerDir = join(tmpRoot, "ledger-objects");
+    await initProject({ ledgerDir, slug: "obj-test", goal: "objects" });
+
+    const roleDir = join(tmpRoot, "role-writer");
+    mkdirSync(roleDir, { recursive: true });
+    writeFileSync(
+      join(roleDir, "index.md"),
+      "---\nid: writer\ntitle: Writer\nsummary: Writes docs\nmodelProfile: writing\n---\n# Writer\n",
+      "utf8",
+    );
+    const r = await defineRole({ ledgerDir, fromDir: roleDir });
+    const resolvedRoleDir = await resolveObject(ledgerDir, r.cid);
+    assert.ok(
+      readFileSync(join(resolvedRoleDir, "index.md"), "utf8").includes(
+        "# Writer",
+      ),
+    );
+
+    const tplDir = join(tmpRoot, "tpl-doc");
+    mkdirSync(tplDir, { recursive: true });
+    writeFileSync(join(tplDir, "style-guide.md"), "# Style Guide\n", "utf8");
+    writeFileSync(
+      join(tplDir, "template.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: "doc",
+        title: "Doc",
+        stages: [
+          {
+            id: "draft",
+            label: "Draft",
+            deliverable: "01-draft",
+            proposer: "writer",
+            approvers: ["user"],
+            propose: {
+              instructions: "Write doc",
+              attachments: ["style-guide.md"],
+            },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const tpl = await defineTemplate({ ledgerDir, fromDir: tplDir });
+    const task = await createTask({
+      ledgerDir,
+      title: "Write RFC",
+      templateId: "doc",
+      activate: true,
+    });
+    const state = loadLedgerState(ledgerDir);
+    const tObj = state.tasks.get(task.id);
+    assert.deepEqual(tObj.tower.assetReferences, [
+      { path: "style-guide.md", sourceCid: tpl.cid },
+    ]);
+    assert.deepEqual(tObj.tower.stages[0].propose.attachments, [
+      { path: "style-guide.md", sourceCid: tpl.cid },
+    ]);
+    // Also verify role cannot be retired while referenced by incomplete task
+    await assert.rejects(
+      () => retireRole({ ledgerDir, id: "writer" }),
+      (err) => err.code === "ROLE_IN_USE",
+    );
+  });
+
+  it("enforces all unified validateTowerSpec rules", async () => {
+    const ledgerDir = join(tmpRoot, "ledger-val");
+    await initProject({ ledgerDir, slug: "val-test", goal: "validate" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const state = loadLedgerState(ledgerDir);
+
+    assert.throws(() => validateRoleId("user"), /reserved/);
+    assert.throws(() => validateRoleId("silvermoon"), /reserved/);
+
+    // Deliverable "context" forbidden
+    assert.throws(
+      () =>
+        normalizeTowerSpec({
+          stages: [
+            { id: "s1", deliverable: "context", proposer: "pm", approvers: [] },
+          ],
+        }),
+      /context/,
+    );
+
+    // Self-review forbidden when allowSelfReview is false
+    await assert.rejects(
+      () =>
+        validateTowerSpec(
+          normalizeTowerSpec({
+            stages: [
+              {
+                id: "s1",
+                deliverable: "01-s1",
+                proposer: "pm",
+                approvers: ["pm"],
+              },
+            ],
+          }),
+          { roles: state.roles, ledgerDir },
+        ),
+      /self-review/,
+    );
+
+    // Multiple waitForChildren forbidden
+    await assert.rejects(
+      () =>
+        validateTowerSpec(
+          normalizeTowerSpec({
+            stages: [
+              {
+                id: "s1",
+                deliverable: "01-s1",
+                proposer: "pm",
+                approvers: [],
+                waitForChildren: true,
+              },
+              {
+                id: "s2",
+                deliverable: "02-s2",
+                proposer: "arch",
+                approvers: [],
+                waitForChildren: true,
+              },
+            ],
+          }),
+          { roles: state.roles, ledgerDir },
+        ),
+      /at most 1/,
+    );
+
+    // Skipped waitForChildren forbidden
+    await assert.rejects(
+      () =>
+        validateTowerSpec(
+          normalizeTowerSpec({
+            stages: [
+              { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
+              {
+                id: "s2",
+                deliverable: "02-s2",
+                proposer: "arch",
+                approvers: [],
+                skipped: true,
+                waitForChildren: true,
+              },
+            ],
+          }),
+          { roles: state.roles, ledgerDir },
+        ),
+      /waitForChildren=true while skipped=true/,
+    );
+
+    // All stages skipped forbidden
+    await assert.rejects(
+      () =>
+        validateTowerSpec(
+          normalizeTowerSpec({
+            stages: [
+              {
+                id: "s1",
+                deliverable: "01-s1",
+                proposer: "pm",
+                approvers: [],
+                skipped: true,
+              },
+            ],
+          }),
+          { roles: state.roles, ledgerDir },
+        ),
+      /at least 1 stage must be active/,
+    );
+
+    // Duplicate stage id / deliverable forbidden
+    await assert.rejects(
+      () =>
+        validateTowerSpec(
+          normalizeTowerSpec({
+            stages: [
+              { id: "s1", deliverable: "01-a", proposer: "pm", approvers: [] },
+              {
+                id: "s1",
+                deliverable: "02-b",
+                proposer: "arch",
+                approvers: [],
+              },
+            ],
+          }),
+          { roles: state.roles, ledgerDir },
+        ),
+      /Duplicate stage id/,
+    );
+  });
+});

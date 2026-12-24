@@ -1,0 +1,6 @@
+title: Silvermoon Custom Non-Software Tower v1 Grader
+description:
+  Deterministic offline grader for silvermoon-custom-tower-v1 verifying Hard
+  Gates H1-H4 and rating dimensions S1-S3 (1-5).
+entry: grader.json
+type: .bundle-type.yaml

@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "id": "bug",
+  "title": "Bug Fix Template",
+  "description": "Streamlined bug-fix tower (tech-design & test-plan skipped by default, requirements auto-consensus).",
+  "workspace": {
+    "mode": "git-worktree"
+  },
+  "stages": [
+    {
+      "id": "requirements",
+      "label": "缺陷确认",
+      "deliverable": "01-requirements",
+      "proposer": "pm",
+      "approvers": [],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["task description", "wiki/"],
+        "instructions": "Document reproduction steps, expected vs. actual behavior, impact, and regression acceptance criteria.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify reproduction clarity and regression criteria.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "tech-design",
+      "label": "技术设计",
+      "deliverable": "02-tech-design",
+      "proposer": "arch",
+      "approvers": ["user"],
+      "allowSelfReview": false,
+      "skipped": true,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/"],
+        "instructions": "Optional root-cause design for complex bugs when re-enabled.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify root-cause analysis and fix design.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "test-plan",
+      "label": "测试计划",
+      "deliverable": "03-test-plan",
+      "proposer": "qa",
+      "approvers": ["pm"],
+      "allowSelfReview": false,
+      "skipped": true,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/"],
+        "instructions": "Optional expanded regression test plan when re-enabled.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify regression coverage.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "implementation",
+      "label": "缺陷修复",
+      "deliverable": "04-implementation",
+      "proposer": "dev",
+      "approvers": ["arch"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["01-requirements/"],
+        "instructions": "Fix the defect and add a regression test inside the task's isolated git worktree/branch. Record root cause, diff summary, commit SHA, and test output.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Inspect root-cause fix and regression test coverage.",
+        "attachments": []
+      }
+    },
+    {
+      "id": "deployment",
+      "label": "修复验证",
+      "deliverable": "05-deployment",
+      "proposer": "dev",
+      "approvers": ["qa"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": ["04-implementation/"],
+        "instructions": "Prepare the fixed build for QA verification.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Verify the bug no longer reproduces using 4-state evidence (PASS / FAIL / BLOCKED / NOT_RUN).",
+        "attachments": []
+      }
+    },
+    {
+      "id": "acceptance",
+      "label": "验收关闭",
+      "deliverable": "06-acceptance",
+      "proposer": "pm",
+      "approvers": ["user"],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": true,
+      "propose": {
+        "inputs": ["01-requirements/", "04-implementation/", "05-deployment/"],
+        "instructions": "Summarize root cause, fix verification evidence, and user acceptance steps.",
+        "output": "Write index.md in draftDir and publish via worker propose-stage.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "Confirm the defect is resolved.",
+        "attachments": []
+      }
+    }
+  ]
+}

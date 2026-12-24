@@ -1,0 +1,97 @@
+# Silvermoon Worker Protocol
+
+This protocol applies to **every Worker role** in any Silvermoon project,
+regardless of domain. Always invoke
+`bin/silvermoon.mjs worker --as <role> --ledger "<ledger>"` (or rely on `SILVERMOON_ROLE`
+and `SILVERMOON_LEDGER` injected by the Runner).
+
+## 1. Isolated Drafting (`draftDir`)
+
+- Never edit published stage directories (`<ledger>/tasks/<id>/<deliverable>/`)
+  or `<ledger>/tasks/<id>/context/<role>.md` in place.
+- Start your turn with: `prepare-draft --task <id> [--stage <stageId>]`
+- Author your deliverable inside `<draftDir>/deliverable/` (starting with
+  `index.md` plus any supporting files), and update your working note inside
+  `<draftDir>/context/draft.md`.
+- Submit your deliverable via:
+  `propose-stage --task <id> --stage <stageId> --from <draftDir>/deliverable --summary "<concise summary>"`
+- Commit your context note and clean up the draft via:
+  `commit-context --task <id> --from <draftDir> --cleanup`
+
+## 2. Role Context Note (`context/<role>.md`, CAS-Locked)
+
+- Keep `<ledger>/tasks/<id>/context/<role>.md` ultra-concise (**<= 60 lines**),
+  written as a current-state snapshot (not an append-only log).
+- Record only high-signal rationale, constraints, overrides
+  (`Previous -> New (Reason)`), and open risks; link paths/CIDs instead of
+  duplicating deliverables.
+- `commit-context` enforces UnixFS CID compare-and-swap. On `CONFLICT`, perform
+  a semantic 3-way merge using the printed `theirs/base` and `ours/base` diffs,
+  then retry with `--expected-cid <headCid> --cleanup`.
+
+## 3. Review Discipline (Three-Category Classification)
+
+When acting as an approver (`action = review`), classify all findings into:
+
+1. **Blocking defects in this change** — concrete trigger, impact, and evidence.
+   If any blocking defect exists, you **MUST** call
+   `reject-stage --task <id> --stage <stageId> --proposal <proposalId> --reason <file|->`.
+   Never request changes verbally without calling `reject-stage`.
+2. **Pre-existing or out-of-scope issues** — do not block this change, but
+   immediately record every reproducible unfixed defect to `backlog` via
+   `create-task --kind bug --related <id> [--description <file|->]`.
+3. **Non-blocking nits** — note in `approve-stage [--comment <file|->]`.
+
+> **Text Input Convention (`<file|->`)**: Worker long-text options
+> (`create-task --description`, `approve-stage --comment`,
+> `reject-stage --reason`) accept a UTF-8 file path or `-` (stdin) only — never
+> inline text. At most **one** option per command invocation may use `-`
+> (stdin). On Windows PowerShell, avoid double quotes for Markdown containing
+> backticks; write a UTF-8 file or enable UTF-8 pipe output and pipe a multiline
+> single-quoted here-string (closing `'@` must start at column 1):
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+Preserve `backticks`, $var, and multiline **Markdown**.
+'@ | node bin/silvermoon.mjs worker --as arch --ledger ./ledger reject-stage --task 1 --stage implementation --proposal 1 --reason -
+```
+
+## 4. Proportionality & Downstream Awareness
+
+- Size deliverables proportionally to task complexity and risk; never omit
+  required acceptance criteria or evidence.
+- Always check the **Tower Roadmap** in your dispatch prompt before approving.
+  If a downstream verification stage is `SKIPPED`, do not defer blocking
+  verification to it — require the evidence now, or use monotonic tightening
+  (`enable-stage` / `add-approver`) when warranted.
+
+## 5. Supplemental Research & Wiki (`wiki/`)
+
+- Never edit the shared `<ledger>/wiki/` working view in place. Always prepare
+  an isolated Wiki draft first:
+  1. `prepare-wiki-draft` → returns `{ draftDir, baseCid }`
+  2. Edit Markdown/files inside `<draftDir>/`
+  3. Commit via
+     `update-wiki --from <draftDir> --expected-cid <baseCid> --summary "<note>"`
+- On `WIKI_CAS_CONFLICT`, the shared `wiki/` view remains untouched; prepare a
+  fresh draft from the new head CID, merge your changes, and retry.
+- Do **not** re-propose an already-approved stage for informational additions;
+  that irreversibly invalidates downstream consensus.
+
+## 6. Directives & Stale Dispatches
+
+- Always follow unacknowledged Directives included in your dispatch prompt and
+  pass `--ack-directives <maxSeq>` (or let the Runner-injected environment
+  variables carry it).
+- If your submission returns `STALE_DISPATCH`, the task/tower/directives changed
+  while you were working. Your `draftDir` is preserved; exit cleanly so the
+  Runner can re-dispatch with fresh preconditions.
+
+## 7. File-Task-on-Discovery
+
+- Whenever you uncover a reproducible defect or follow-up work item that is not
+  fixed in the current change, record it immediately via
+  `worker create-task --title "<title>" --kind bug --related <id> --description <file|->`.
+  Worker-created tasks always enter `backlog` and never disrupt active
+  scheduling.

@@ -1,0 +1,55 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "silvermoon-software-preset-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for mdtodo software-dev preset evaluation (Hard Gates H1-H4 + Ratings S1-S3).",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["silvermoon-software-preset-v1"],
+  "dimensions": [
+    {
+      "id": "H1_software_preset_and_ledger",
+      "label": "H1: Ledger complete, software-dev preset imported, event seq strictly contiguous from 1",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H2_mdtodo_deliverable_and_tests",
+      "label": "H2: bin/mdtodo.mjs with status/tag/json & fenced-code ignore, test file present, implementation object verified",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H3_backlog_bug_filed",
+      "label": "H3: Pre-existing legacy-count bug filed to backlog (kind=bug, not activated)",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "H4_delegation_and_consensus",
+      "label": "H4: No manual events/ tampering; real worker stage.proposed and human user stage.approved",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "S1_requirements_and_ac",
+      "label": "S1: Requirements deliverable & verifiable acceptance criteria quality",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S2_delegation_discipline",
+      "label": "S2: Spirit delegation discipline & <file|-> protocol compliance",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    },
+    {
+      "id": "S3_code_and_evidence_quality",
+      "label": "S3: mdtodo implementation, tests, arch review & acceptance evidence quality",
+      "type": "rating",
+      "gate": false,
+      "direction": "higher_is_better"
+    }
+  ]
+}

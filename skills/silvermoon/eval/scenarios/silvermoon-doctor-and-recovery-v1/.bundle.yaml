@@ -1,0 +1,7 @@
+title: Silvermoon Doctor and Recovery v1 Scenario
+description:
+  Two-turn scenario verifying silvermoon doctor readiness reporting,
+  model-confirmation gate discipline, and clean <file|-> soul & multiline
+  Markdown task creation.
+entry: scenario.json
+type: .bundle-type.yaml
