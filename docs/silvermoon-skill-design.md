@@ -237,7 +237,7 @@ modelProfile: reasoning
   "schemaVersion": 1,
   "id": "feature",
   "title": "Standard Feature Template",
-  "description": "6-stage software feature delivery tower blueprint.",
+  "description": "7-stage software feature delivery tower blueprint.",
   "workspace": {
     "mode": "git-worktree"
   },
