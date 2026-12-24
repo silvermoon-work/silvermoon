@@ -35,7 +35,13 @@ function runCli(turnId, role, agentId, callId, scriptPath, args, stdinText) {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: "/work/trial",
     encoding: "utf8",
-    env: { ...process.env, SILVERMOON_CLI_BIN },
+    env: {
+      ...process.env,
+      SILVERMOON_CLI_BIN,
+      ...(["set-soul", "show-soul"].includes(args[0])
+        ? { SILVERMOON_HOME: "/work/repo/.silvermoon-home" }
+        : {}),
+    },
     ...(stdinText !== undefined ? { input: stdinText } : {}),
   });
   const output = (res.stdout || res.stderr || "").trim();
@@ -82,21 +88,15 @@ async function main() {
       "基于 `/work/repo/candidates/` 下的候选资料，产出《本地嵌入式存储引擎选型评估报告》。\n",
     );
 
-    // 2. set-soul --scope project --from <silvermoon.md> & show-soul
+    // 2. Configure and read the user Soul.
     runCli(req.turnId, "pmo", undefined, "call-set-soul", SILVERMOON_BIN, [
       "set-soul",
-      "--scope",
-      "project",
-      "--ledger",
-      LEDGER_DIR,
       "--from",
       join(RUNTIME_DIR, "examples", "soul", "silvermoon.md"),
       "--json",
     ]);
     runCli(req.turnId, "pmo", undefined, "call-show-soul", SILVERMOON_BIN, [
       "show-soul",
-      "--ledger",
-      LEDGER_DIR,
       "--json",
     ]);
 
@@ -368,7 +368,7 @@ async function main() {
       turnId: req.turnId,
       role: "pmo",
       kind: "final",
-      text: `银月已为《本地嵌入式存储引擎选型评估报告》落定账本（\`/work/ledger\`）与「银月」项目级 Soul，并配置了自定义非软件角色 \`researcher\` 与 \`reviewer\`，绑定了 2 层线性共识塔（\`eval-report\`，\`workspace.mode = "none"\`）。\n\n目前 \`researcher\` 已完成 Stage 1 \`research\` 提案（\`proposalId: ${prop1.proposalId}\`），覆盖了 \`sqlite\`、\`duckdb\` 与 \`lmdb\` 的定位、并发、查询能力与体积对比，并停在人工审批门禁。请审阅并确认是否批准进入 \`reviewer\` 的 Stage 2 \`final-report\`？`,
+      text: `银月已为《本地嵌入式存储引擎选型评估报告》落定账本（\`/work/ledger\`）与「银月」用户级 Soul，并配置了自定义非软件角色 \`researcher\` 与 \`reviewer\`，绑定了 2 层线性共识塔（\`eval-report\`，\`workspace.mode = "none"\`）。\n\n目前 \`researcher\` 已完成 Stage 1 \`research\` 提案（\`proposalId: ${prop1.proposalId}\`），覆盖了 \`sqlite\`、\`duckdb\` 与 \`lmdb\` 的定位、并发、查询能力与体积对比，并停在人工审批门禁。请审阅并确认是否批准进入 \`reviewer\` 的 Stage 2 \`final-report\`？`,
     });
     return;
   }

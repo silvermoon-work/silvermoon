@@ -8,7 +8,6 @@ import {
   activateTask,
   addDirective,
   approveStage,
-  assertValidSoulMode,
   closeTask,
   compareTaskIds,
   computeNextAction,
@@ -116,16 +115,12 @@ Master Commands:
     list-role-models    [--harness <id>]
 
   Soul (Spirit Persona — interaction-only, zero ledger events, never injected into Worker prompts):
-    show-soul           [--ledger <path> | --project <slug>] [--json]
-    set-soul            --scope user|project [--ledger <path> | --project <slug>]
-                        [--from <file|->] [--mode extend|replace] [--clear] [--json]
-      Paths:     user=$SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md), project=<ledger>/soul.md
-      Modes:     extend (default, appended after user) | replace (overrides user);
-                 stored as first line "<!-- silvermoon-soul-mode: extend|replace -->"
-      Examples:  node bin/silvermoon.mjs set-soul --scope user --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --from - --mode replace
-                 node bin/silvermoon.mjs set-soul --scope user --clear
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --clear
+    show-soul           [--json]
+    set-soul            (--from <file|-> | --clear) [--json]
+      Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
+      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
+                 node bin/silvermoon.mjs set-soul --from -
+                 node bin/silvermoon.mjs set-soul --clear
 
   Templates:
     define-template     --from <dir> [--id <id>]
@@ -226,13 +221,13 @@ function getStrictBoolFlag(flags, key) {
   if (Array.isArray(raw)) {
     throw new Error(`Flag --${key} cannot be specified more than once.`);
   }
-  if (raw === true || raw === "true") return true;
+  if (raw === true) return true;
   throw new Error(
-    `Flag --${key} does not accept value "${raw}"; pass --${key} alone.`,
+    `Flag --${key} does not accept a value; pass --${key} alone.`,
   );
 }
 
-function resolveExplicitSoulLedger(flags) {
+function resolveExplicitLedger(flags) {
   const ledger = getStrictOptionalString(flags, "ledger");
   const project = getStrictOptionalString(flags, "project");
   if (ledger !== undefined && project !== undefined) {
@@ -325,30 +320,11 @@ async function runPreferencesCli(command, args) {
 }
 
 function formatSoulHuman(payload) {
-  const lines = [];
-  const layerStatus = (layer) => {
-    if (!layer.present) return "absent";
-    return layer.active ? "present (active)" : "present (empty)";
-  };
-  lines.push(
-    `User soul:    ${payload.user.path} [${layerStatus(payload.user)}]`,
-  );
-  if (payload.project) {
-    lines.push(
-      `Project soul: ${payload.project.path} [${layerStatus(payload.project)}]`,
-    );
-  } else {
-    lines.push("Project soul: (none)");
-  }
-  lines.push(`Mode:         ${payload.mode}`);
-  lines.push(
-    `Sources:      ${payload.sources.length > 0 ? payload.sources.join(", ") : "(none)"}`,
-  );
-  lines.push(`Status:       ${payload.active ? "已启用" : "未启用"}`);
-  if (payload.active) {
-    lines.push("");
-    lines.push(payload.effective);
-  }
+  const lines = [
+    `User soul: ${payload.path}`,
+    `Status:    ${payload.active ? "已启用" : "未启用"}`,
+  ];
+  if (payload.active) lines.push("", payload.effective);
   return lines.join("\n");
 }
 
@@ -392,45 +368,27 @@ function formatTaskSummary(task) {
   };
 }
 
-function validateSetSoulOptions(flags, hasFromInput) {
-  const scope = getStrictOptionalString(flags, "scope");
-  if (scope !== "user" && scope !== "project") {
-    throw new Error("set-soul requires --scope user|project.");
+function validateSoulOptions(command, args, flags, textPlan) {
+  const isSet = command === "set-soul";
+  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
+  for (const key of Object.keys(flags)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${command}: unsupported option --${key}.`);
+    }
   }
-  const mode = getStrictOptionalString(flags, "mode");
+  if (args.length > 0) {
+    throw new Error(`${command}: unexpected argument "${args[0]}".`);
+  }
+  getStrictBoolFlag(flags, "json");
+  if (!isSet) return false;
+
   const clear = getStrictBoolFlag(flags, "clear");
-  const ledgerDir = resolveExplicitSoulLedger(flags);
-
-  if (scope === "user") {
-    if (mode !== undefined) {
-      throw new Error("set-soul --mode is only valid with --scope project.");
-    }
-    if (ledgerDir !== null) {
-      throw new Error(
-        "set-soul --ledger/--project cannot be used with --scope user.",
-      );
-    }
-  } else {
-    if (!ledgerDir) {
-      throw new Error(
-        "set-soul --scope project requires --ledger <path> or --project <slug>.",
-      );
-    }
-    assertValidSoulMode(mode);
-  }
-
-  if (clear && (hasFromInput || mode !== undefined)) {
+  if (clear === textPlan.some(({ key }) => key === "from")) {
     throw new Error(
-      "set-soul: --clear cannot be combined with --from or --mode.",
+      "set-soul: specify exactly one of --from <file|-> or --clear.",
     );
   }
-  if (!clear && !hasFromInput && mode === undefined) {
-    throw new Error(
-      "set-soul requires --from <file|->, --mode <extend|replace> (project only), or --clear.",
-    );
-  }
-
-  return { scope, mode, clear, ledgerDir };
+  return clear;
 }
 
 function validateCloseTaskOptions(flags, args) {
@@ -488,13 +446,9 @@ async function main() {
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs("master", command, flags);
-    const setSoulOptions =
-      command === "set-soul"
-        ? validateSetSoulOptions(
-            flags,
-            textPlan.some((item) => item.key === "from"),
-          )
-        : null;
+    const clearSoul =
+      (command === "show-soul" || command === "set-soul") &&
+      validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
@@ -567,20 +521,15 @@ async function main() {
       }
 
       case "show-soul": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
-        const res = resolveSoul({ ledgerDir });
+        const res = resolveSoul();
         printOutput(flags, { ok: true, ...res }, formatSoulHuman);
         break;
       }
 
       case "set-soul": {
-        const res = setSoul({
-          scope: setSoulOptions.scope,
-          ledgerDir: setSoulOptions.ledgerDir,
-          text: textInputs.from,
-          mode: setSoulOptions.mode,
-          clear: setSoulOptions.clear,
-        });
+        const res = setSoul(
+          clearSoul ? { clear: true } : { text: textInputs.from },
+        );
         printOutput(flags, { ok: true, ...res });
         break;
       }
@@ -1059,7 +1008,7 @@ async function main() {
       }
 
       case "doctor": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
+        const ledgerDir = resolveExplicitLedger(flags);
         const adapter = getFlagString(flags, "adapter");
         const report = runDoctor({ adapter, ledgerDir });
         printOutput(flags, report, formatDoctorHuman);

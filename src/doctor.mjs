@@ -9,9 +9,9 @@ import {
 import { isAbsolute, join, resolve } from "node:path";
 import { BUILTIN_ADAPTER_NAMES, getSilvermoonHome } from "./config.mjs";
 import { isLedgerInitialized, loadLedgerState } from "./events.mjs";
+import { readUserSoulFile, SOUL_FILENAME } from "./soul.mjs";
 
 const MIN_NODE_MAJOR = 20;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 function isPathLike(bin) {
   return isAbsolute(bin) || bin.includes("/") || bin.includes("\\");
@@ -159,7 +159,7 @@ export function runDoctor({
   const checks = [];
   const resolvedHome = homeDir ? resolve(homeDir) : getSilvermoonHome();
   const configPath = join(resolvedHome, "config.json");
-  const soulPath = join(resolvedHome, "soul.md");
+  const soulPath = join(resolvedHome, SOUL_FILENAME);
 
   // 1. node.version
   const nodeVersion = process.versions.node;
@@ -249,23 +249,25 @@ export function runDoctor({
           hint: `Fix or remove ${configPath} so it contains valid JSON with an "adapters" object.`,
         });
       } else {
-        let soulWarn = null;
-        if (existsSync(soulPath)) {
-          try {
-            const buf = readFileSync(soulPath);
-            utf8Decoder.decode(buf);
-          } catch (err) {
-            soulWarn = `User soul.md (${soulPath}) is not valid readable UTF-8: ${err.message}`;
-          }
+        let soulError = null;
+        try {
+          readUserSoulFile(soulPath);
+        } catch (err) {
+          soulError = err;
         }
-        if (soulWarn) {
+        if (soulError) {
+          const needsManualHandling =
+            soulError.code === "SOUL_NOT_A_FILE" ||
+            soulError.code === "SOUL_SYMLINK_FORBIDDEN";
           checks.push({
             id: "home.config",
             label: "Silvermoon home & config",
             status: "warn",
             blocking: false,
-            detail: `Config OK (${resolvedHome}), but ${soulWarn}`,
-            hint: "Fix user soul.md encoding or clear it via `silvermoon set-soul --scope user --clear`.",
+            detail: `Config OK (${resolvedHome}), but ${soulError.message}`,
+            hint: needsManualHandling
+              ? "Remove or replace user soul.md manually with a regular file."
+              : "Fix user soul.md permissions or UTF-8 encoding, or run `silvermoon set-soul --clear`.",
           });
         } else {
           checks.push({

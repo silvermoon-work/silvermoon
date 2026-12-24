@@ -61,7 +61,7 @@ function runBin(
 ) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: cliEnv(envExtra),
+    env: cliEnv({ HOME: tmpRoot, USERPROFILE: tmpRoot, ...envExtra }),
     ...(cwd ? { cwd } : {}),
     ...(input !== undefined ? { input } : {}),
   });
@@ -86,7 +86,7 @@ function runWithOpenStdin(
 ) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [script, ...args], {
-      env: cliEnv(envExtra),
+      env: cliEnv({ HOME: tmpRoot, USERPROFILE: tmpRoot, ...envExtra }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -1184,65 +1184,34 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
 
     // 12. set-soul --from across all 3 input modes (verifying soul.md + zero ledger events + whitespace clear)
     const seqBeforeSoul = loadLedgerState(ledger).latestSeq;
-    const soulFilePayload = "User soul `file` with 中文 and $var";
-    const soulFile = writeUtf8File(base, "soul-in.md", soulFilePayload, true);
-    const setSoulFileRes = runBin(
-      silvermoonBin,
-      ["set-soul", "--scope", "user", "--from", soulFile, "--json"],
-      { envExtra: env },
-    );
-    assert.equal(setSoulFileRes.status, 0, setSoulFileRes.stderr);
-    assertExactUtf8(
-      readFileSync(join(home, "soul.md"), "utf8"),
-      `${soulFilePayload}\n`,
-      "set-soul user file",
-    );
-
-    const projSpacePayload = "Project soul `stdin-space` 中文";
-    const setSoulSpaceRes = runBin(
-      silvermoonBin,
-      [
-        "set-soul",
-        "--scope",
-        "project",
-        "--ledger",
-        ledger,
-        "--from",
-        "-",
-        "--json",
-      ],
-      { envExtra: env, input: projSpacePayload },
-    );
-    assert.equal(setSoulSpaceRes.status, 0, setSoulSpaceRes.stderr);
-    assert.match(
-      readFileSync(join(ledger, "soul.md"), "utf8"),
-      /Project soul `stdin-space` 中文/,
-    );
-
-    const projEqualsPayload = "Project soul `stdin-equals` 中文";
-    const setSoulEqualsRes = runBin(
-      silvermoonBin,
-      [
-        "set-soul",
-        "--scope",
-        "project",
-        "--ledger",
-        ledger,
-        "--from=-",
-        "--json",
-      ],
-      { envExtra: env, input: projEqualsPayload },
-    );
-    assert.equal(setSoulEqualsRes.status, 0, setSoulEqualsRes.stderr);
-    assert.match(
-      readFileSync(join(ledger, "soul.md"), "utf8"),
-      /Project soul `stdin-equals` 中文/,
-    );
+    for (const mode of INPUT_MODES) {
+      const payload = makePayload(mode);
+      const { args, input } = buildInputArgs(
+        base,
+        "from",
+        mode,
+        payload,
+        "soul-in.md",
+        true,
+      );
+      const result = runBin(silvermoonBin, ["set-soul", ...args, "--json"], {
+        envExtra: env,
+        input,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assertExactUtf8(
+        readFileSync(join(home, "soul.md"), "utf8"),
+        `${payload.replace(/\r\n?/g, "\n").trim()}\n`,
+        `set-soul ${mode}`,
+      );
+      assert.equal(existsSync(join(ledger, "soul.md")), false);
+      assert.equal(loadLedgerState(ledger).latestSeq, seqBeforeSoul);
+    }
 
     // Whitespace-only input clears Soul cleanly (per Soul contract)
     const clearWsRes = runBin(
       silvermoonBin,
-      ["set-soul", "--scope", "user", "--from", "-", "--json"],
+      ["set-soul", "--from", "-", "--json"],
       { envExtra: env, input: "   \r\n  " },
     );
     assert.equal(clearWsRes.status, 0, clearWsRes.stderr);
@@ -1472,12 +1441,17 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
     }
   });
 
-  it("enforces single-stdin invariant and set-soul pre-I/O checks (including --mode invalid) without hanging on unclosed stdin (AC-4, AC-5)", async () => {
+  it("enforces single-stdin and rejects invalid Soul options before reading open stdin", async () => {
     const base = makeSubTmp("single-stdin");
     const home = join(base, "home");
     const ledger = join(base, "ledger");
     mkdirSync(home, { recursive: true });
-    const env = { SILVERMOON_HOME: home };
+    const env = {
+      SILVERMOON_HOME: home,
+      SILVERMOON_LEDGER: ledger,
+      HOME: base,
+      USERPROFILE: base,
+    };
 
     await initProject({ ledgerDir: ledger, slug: "ss", goal: "single stdin" });
     const seqBefore = loadLedgerState(ledger).latestSeq;
@@ -1486,11 +1460,10 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
     // Seed both user and project souls to verify zero mutation on failed set-soul
     const userSoulPath = join(home, "soul.md");
     const projSoulPath = join(ledger, "soul.md");
-    const userSoulBefore = "EXISTING_USER_SOUL\n";
-    const projSoulBefore =
-      "<!-- silvermoon:soul mode=extend -->\nEXISTING_PROJECT_SOUL\n";
-    writeFileSync(userSoulPath, userSoulBefore, "utf8");
-    writeFileSync(projSoulPath, projSoulBefore, "utf8");
+    const userSoulBefore = Buffer.from("EXISTING_USER_SOUL\n");
+    const projSoulBefore = Buffer.from("EXISTING_LEGACY_SOUL\n");
+    writeFileSync(userSoulPath, userSoulBefore);
+    writeFileSync(projSoulPath, projSoulBefore);
 
     // Master approve-stage --confirmation - --comment - with unclosed stdin
     const r1 = await runWithOpenStdin(
@@ -1547,64 +1520,106 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
     assert.match(j2.error, /--reason/);
     assert.match(j2.error, /--confirmation/);
 
-    // set-soul --clear --from - with unclosed stdin must fail pre-I/O
-    const r3 = await runWithOpenStdin(
-      silvermoonBin,
-      ["set-soul", "--scope", "user", "--clear", "--from", "-", "--json"],
-      { envExtra: env },
-    );
-    assert.equal(r3.status, 1);
-    const j3 = parseStderrJson(r3.stderr, "set-soul --clear --from -");
-    assert.match(j3.error, /--clear cannot be combined/i);
-    assert.equal(readFileSync(userSoulPath, "utf8"), userSoulBefore);
+    const source = writeUtf8File(base, "soul-source.md", "replacement");
+    const badSource = join(base, "invalid.md");
+    writeFileSync(badSource, Buffer.from([0xff, 0xfe, 0x80]));
+    function assertRejected(res, option, args) {
+      assert.equal(res.status, 1, args.join(" "));
+      assert.equal(res.stdout, "");
+      const diagnostic = args.some(
+        (arg) => arg === "--json" || arg.startsWith("--json="),
+      )
+        ? parseStderrJson(res.stderr).error
+        : res.stderr;
+      assert.match(diagnostic, option);
+      assert.deepEqual(readFileSync(userSoulPath), userSoulBefore);
+      assert.deepEqual(readFileSync(projSoulPath), projSoulBefore);
+    }
 
-    // set-soul --scope user --mode replace --from - with unclosed stdin must fail pre-I/O
-    const r4 = await runWithOpenStdin(
-      silvermoonBin,
-      [
-        "set-soul",
-        "--scope",
-        "user",
-        "--mode",
-        "replace",
-        "--from",
-        "-",
-        "--json",
-      ],
-      { envExtra: env },
+    const removed = [
+      [["--ledger", ledger], /--ledger/],
+      [[`--ledger=${ledger}`], /--ledger/],
+      [["--project", "ss"], /--project/],
+      [["--project=ss"], /--project/],
+      [["--scope", "user"], /--scope/],
+      [["--scope=project"], /--scope/],
+      [["--mode", "replace"], /--mode/],
+      [["--mode=extend"], /--mode/],
+      [["--unknown"], /--unknown/],
+      [["--unknown=1"], /--unknown/],
+      [["--__proto__"], /--__proto__/],
+      [["foo"], /unexpected argument "foo"/],
+    ];
+    const setOnly = [
+      [["--text", "inline"], /--text\b/],
+      [["--from-file", "x.md"], /--from-file/],
+      [["--text-file", "x.md"], /--text-file/],
+    ];
+    for (const format of [[], ["--json"]]) {
+      for (const [invalid, diagnostic] of removed) {
+        const args = ["show-soul", ...invalid, ...format];
+        assertRejected(
+          runBin(silvermoonBin, args, { envExtra: env }),
+          diagnostic,
+          args,
+        );
+      }
+      for (const [invalid, diagnostic] of [...removed, ...setOnly]) {
+        const args = ["set-soul", "--from", source, ...invalid, ...format];
+        assertRejected(
+          runBin(silvermoonBin, args, { envExtra: env }),
+          diagnostic,
+          args,
+        );
+      }
+      for (const [invalid, diagnostic] of [
+        [[], /--from.*--clear/],
+        [["--from"], /--from.*requires a value/],
+        [["--from", ""], /--from.*cannot be empty/],
+        [["--clear=false"], /--clear.*does not accept a value/],
+        [["--clear", "--from", source], /--from.*--clear/],
+        [["--from", source, "--from", source], /--from.*more than once/],
+        [["--from", badSource], /--from.*UTF-8/],
+        [["--from", join(base, "missing.md")], /--from.*failed to access/],
+      ]) {
+        const args = ["set-soul", ...invalid, ...format];
+        assertRejected(
+          runBin(silvermoonBin, args, { envExtra: env }),
+          diagnostic,
+          args,
+        );
+      }
+      for (const [invalid, diagnostic] of [
+        ...removed,
+        ...setOnly,
+        [["--clear"], /--from.*--clear/],
+        [["--clear=false"], /--clear.*does not accept a value/],
+        [["--from=-"], /--from.*more than once/],
+        [["--from", "-"], /--from.*more than once/],
+        [["--from", source], /--from.*more than once/],
+      ]) {
+        const args = ["set-soul", "--from", "-", ...invalid, ...format];
+        assertRejected(
+          await runWithOpenStdin(silvermoonBin, args, { envExtra: env }),
+          diagnostic,
+          args,
+        );
+      }
+    }
+    for (const baseArgs of [["show-soul"], ["set-soul", "--from", source]]) {
+      const args = [...baseArgs, "--json=false"];
+      assertRejected(
+        runBin(silvermoonBin, args, { envExtra: env }),
+        /--json.*does not accept a value/,
+        args,
+      );
+    }
+    const badJson = ["set-soul", "--from", "-", "--json=false"];
+    assertRejected(
+      await runWithOpenStdin(silvermoonBin, badJson, { envExtra: env }),
+      /--json.*does not accept a value/,
+      badJson,
     );
-    assert.equal(r4.status, 1);
-    const j4 = parseStderrJson(r4.stderr, "set-soul user --mode replace");
-    assert.match(j4.error, /--mode is only valid/i);
-    assert.equal(readFileSync(userSoulPath, "utf8"), userSoulBefore);
-
-    // Regression: set-soul --scope project --ledger <ledger> --mode invalid --from - --json
-    // with unclosed stdin must fail IMMEDIATELY pre-I/O with INVALID_SOUL_MODE and leave Soul unchanged
-    const r5 = await runWithOpenStdin(
-      silvermoonBin,
-      [
-        "set-soul",
-        "--scope",
-        "project",
-        "--ledger",
-        ledger,
-        "--mode",
-        "invalid",
-        "--from",
-        "-",
-        "--json",
-      ],
-      { envExtra: env },
-    );
-    assert.equal(r5.status, 1);
-    const j5 = parseStderrJson(
-      r5.stderr,
-      "set-soul project --mode invalid --from -",
-    );
-    assert.equal(j5.code, "INVALID_SOUL_MODE");
-    assert.match(j5.error, /Invalid soul mode "invalid"/);
-    assert.equal(readFileSync(projSoulPath, "utf8"), projSoulBefore);
-    assert.equal(readFileSync(userSoulPath, "utf8"), userSoulBefore);
 
     // Zero ledger side effects
     assert.equal(loadLedgerState(ledger).latestSeq, seqBefore);
@@ -1702,18 +1717,9 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
           "--json",
         ],
       ],
-      [
-        silvermoonBin,
-        ["set-soul", "--scope", "user", "--text", "inline", "--json"],
-      ],
-      [
-        silvermoonBin,
-        ["set-soul", "--scope", "user", "--text-file", "x.md", "--json"],
-      ],
-      [
-        silvermoonBin,
-        ["set-soul", "--scope", "user", "--from-file", "x.md", "--json"],
-      ],
+      [silvermoonBin, ["set-soul", "--text", "inline", "--json"]],
+      [silvermoonBin, ["set-soul", "--text-file", "x.md", "--json"]],
+      [silvermoonBin, ["set-soul", "--from-file", "x.md", "--json"]],
       [
         silvermoonBin,
         [
@@ -2110,11 +2116,24 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
       masterHelp.stdout,
       /\$OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)/,
     );
-    assert.equal(
-      masterHelp.stdout.includes("set-soul") &&
-        masterHelp.stdout.includes("--text <text>"),
-      false,
+    const soulHelp = masterHelp.stdout
+      .split(/\r?\n/)
+      .filter((line) =>
+        /(?:show|set)-soul|SILVERMOON_HOME\/soul\.md/.test(line),
+      );
+    assert.ok(
+      soulHelp.some((line) => /^\s*show-soul\s+\[--json\]$/.test(line)),
     );
+    assert.ok(
+      soulHelp.some((line) =>
+        /^\s*set-soul\s+\(--from <file\|-> \| --clear\) \[--json\]$/.test(line),
+      ),
+    );
+    assert.doesNotMatch(
+      soulHelp.join("\n"),
+      /--(?:scope|mode|ledger|project|text)\b/,
+    );
+    assert.match(masterHelp.stdout, /--ledger <path> \| --project <slug>/);
     const masterExamples = extractPowerShellExamples(
       masterHelp.stdout,
       "silvermoon --help",

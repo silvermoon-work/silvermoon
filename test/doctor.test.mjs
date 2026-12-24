@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,7 +36,7 @@ after(() => {
 function runCli(script, args, envExtra = {}) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...envExtra },
+    env: { ...process.env, HOME: tmpRoot, USERPROFILE: tmpRoot, ...envExtra },
   });
   return {
     status: res.status,
@@ -120,7 +126,7 @@ describe("Silvermoon Doctor & Runner Preflight", () => {
     );
   });
 
-  it("fails with exitCode 3 when config.json is corrupted and warns on non-UTF-8 soul.md", () => {
+  it("fails with exitCode 3 when config.json is corrupted", () => {
     const badHome = join(tmpRoot, "bad-config-home");
     mkdirSync(badHome, { recursive: true });
     writeFileSync(join(badHome, "config.json"), "{broken json", "utf8");
@@ -135,27 +141,109 @@ describe("Silvermoon Doctor & Runner Preflight", () => {
     const homeCheck = parsed.checks.find((c) => c.id === "home.config");
     assert.equal(homeCheck?.status, "fail");
     assert.equal(homeCheck?.blocking, true);
+  });
 
-    // Non-UTF-8 soul.md should produce non-blocking warn (not fail)
-    const warnHome = join(tmpRoot, "warn-soul-home");
-    mkdirSync(warnHome, { recursive: true });
-    writeFileSync(join(warnHome, "soul.md"), Buffer.from([0xff, 0xfe, 0x80]));
-    const warnReport = runDoctor({
-      homeDir: warnHome,
-      adapter: "copilot",
-      runCommand: () => ({
-        ok: true,
-        status: 0,
-        stdout: "copilot 1.0",
-        stderr: "",
-        error: null,
+  it("checks only the user Soul while preserving Doctor project selection and adapter probing", async (t) => {
+    const home = join(tmpRoot, "doctor-soul-home");
+    const ledger = join(home, "projects", "doctor-soul");
+    mkdirSync(home);
+    writeFileSync(
+      join(home, "config.json"),
+      JSON.stringify({
+        adapters: {
+          "mock-ok": { executable: process.execPath, args: ["noop.mjs"] },
+        },
       }),
-    });
-    assert.equal(warnReport.ok, true);
-    assert.equal(
-      warnReport.checks.find((c) => c.id === "home.config")?.status,
-      "warn",
     );
+    await initProject({
+      ledgerDir: ledger,
+      slug: "doctor-soul",
+      goal: "lint Soul",
+    });
+    const invalid = Buffer.concat([
+      Buffer.from(
+        "PRIVATE_SOUL_SENTINEL\n<!-- silvermoon-soul-mode: invalid -->\n",
+      ),
+      Buffer.from([0xff, 0xfe, 0x80]),
+    ]);
+    writeFileSync(join(ledger, "soul.md"), invalid);
+    const env = { SILVERMOON_HOME: home };
+    const adapter = "mock-ok";
+    function cli(args) {
+      const result = runCli(silvermoonBin, ["doctor", ...args, "--json"], env);
+      assert.equal(result.status, 0, result.stderr);
+      return result.json();
+    }
+    function check(report, hasLedger) {
+      assert.equal(report.ok, true);
+      assert.equal(report.exitCode, 0);
+      assert.equal(
+        report.checks.find(({ id }) => id === "adapter.mock-ok")?.status,
+        "pass",
+      );
+      assert.ok(!report.checks.some(({ id }) => id === "adapter.availability"));
+      if (hasLedger)
+        assert.equal(
+          report.checks.find(({ id }) => id === "ledger.state")?.status,
+          "pass",
+        );
+      assert.ok(!JSON.stringify(report).includes("PRIVATE_SOUL_SENTINEL"));
+      return report.checks.find(({ id }) => id === "home.config");
+    }
+    for (const report of [
+      runDoctor({ homeDir: home, ledgerDir: ledger, adapter }),
+      runDoctor({ homeDir: home, ledgerDir: ledger }),
+      cli(["--ledger", ledger, "--adapter", adapter]),
+      cli(["--project", "doctor-soul", "--adapter", adapter]),
+      cli(["--ledger", ledger]),
+    ]) {
+      assert.equal(check(report, true).status, "pass");
+      assert.ok(!JSON.stringify(report).includes("soul.md"));
+    }
+    for (const format of [[], ["--json"]]) {
+      const result = runCli(
+        silvermoonBin,
+        ["doctor", "--ledger", ledger, "--project", "doctor-soul", ...format],
+        env,
+      );
+      assert.equal(result.status, 1);
+      assert.match(
+        format.length ? result.json().error : result.stderr,
+        /--ledger.*--project.*not both/,
+      );
+    }
+
+    function checkWarning(pattern) {
+      for (const report of [
+        runDoctor({ homeDir: home, adapter }),
+        cli(["--adapter", adapter]),
+        cli([]),
+      ]) {
+        const warning = check(report, false);
+        assert.equal(warning.status, "warn");
+        assert.equal(warning.blocking, false);
+        assert.match(warning.hint, pattern);
+        assert.doesNotMatch(warning.hint, /--scope/);
+      }
+    }
+    const path = join(home, "soul.md");
+    writeFileSync(path, invalid);
+    checkWarning(/silvermoon set-soul --clear/);
+    rmSync(path);
+    mkdirSync(path);
+    checkWarning(/manually/);
+    await t.test("does not follow a user Soul symlink", (linkTest) => {
+      rmSync(path, { recursive: true });
+      try {
+        symlinkSync(join(ledger, "soul.md"), path, "file");
+      } catch (err) {
+        if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes(err.code))
+          throw err;
+        linkTest.skip(`Cannot create symlinks: ${err.code}`);
+        return;
+      }
+      checkWarning(/manually/);
+    });
   });
 
   it("fails on unknown --adapter or non-executable adapter", () => {
