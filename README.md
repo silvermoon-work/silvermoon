@@ -47,9 +47,10 @@ Cleanup only removes a verified checkout of a completed or closed task when its
 branch tip is reachable from the integration branch and the checkout has no
 outstanding changes or untracked or ignored files. Back up private files and
 move disposable build outputs out of the checkout before retrying. Cleanup keeps
-the task branch and ledger. Stop the Runner before changing storage roots;
-Silvermoon does not migrate or remove checkouts in the old ledger-local
-`.worktree` layout.
+the task branch and ledger. A checkout recreated at the same path on the same
+branch is not treated as the original worktree. Stop the Runner before changing
+storage roots; Silvermoon does not migrate or remove checkouts in the old
+ledger-local `.worktree` layout.
 
 ## Structure
 

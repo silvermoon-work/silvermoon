@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -6,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
@@ -25,6 +27,9 @@ import {
 import { isCanonicalTaskId } from "./tower.mjs";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+const instanceMarker = "silvermoon-worktree-instance";
+const instanceIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export function normalizeResourceLockKey(targetPath) {
   const normalized = normalize(resolve(targetPath));
@@ -359,6 +364,15 @@ export function readWorktreeRecord(ctx) {
       throw mismatch(ctx.worktreePath, `recorded ${key} does not match`);
   }
   if (
+    typeof meta.instanceId !== "string" ||
+    !instanceIdPattern.test(meta.instanceId)
+  ) {
+    throw mismatch(
+      ctx.worktreePath,
+      "missing or invalid recorded worktree instance ID",
+    );
+  }
+  if (
     !["ready", "removing", "prunePending", "removed"].includes(meta.phase) ||
     typeof meta.gitDir !== "string" ||
     !isAbsolute(meta.gitDir) ||
@@ -437,6 +451,25 @@ export function verifyWorktree(ctx, registration, meta) {
     (meta && !samePath(meta.gitDir, gitDir))
   ) {
     throw mismatch(worktreePath, "Git directory identity or branch changed");
+  }
+  if (meta) {
+    const markerPath = join(gitDir, instanceMarker);
+    let marker;
+    try {
+      if (lstatSync(markerPath, { throwIfNoEntry: false })?.isFile())
+        marker = readFileSync(markerPath, "utf8");
+    } catch (cause) {
+      throw mismatch(
+        worktreePath,
+        `cannot read Git worktree instance marker: ${cause.message}`,
+      );
+    }
+    if (marker !== `${meta.instanceId}\n`) {
+      throw mismatch(
+        worktreePath,
+        "Git worktree instance marker is missing or does not match",
+      );
+    }
   }
   return gitDir;
 }
@@ -522,9 +555,16 @@ function ensureTaskWorktree(ledgerDir, task, projectSlug, storage) {
         );
       }
       const gitDir = verifyWorktree(after, matchingRegistration(after), null);
+      // Git removes this private directory when the linked worktree is removed.
+      const instanceId = randomUUID();
+      writeFileSync(join(gitDir, instanceMarker), `${instanceId}\n`, {
+        flag: "wx",
+        flush: true,
+      });
       writeWorkspaceRecord(ctx.metaPath, {
         ...after.expected,
         gitDir,
+        instanceId,
         integrationRef: target,
         createdAt: new Date().toISOString(),
         phase: "ready",

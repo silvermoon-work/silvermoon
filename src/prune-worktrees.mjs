@@ -88,7 +88,7 @@ function assertClean(ctx) {
       "UNVERIFIABLE",
       `Incomplete Git index output at ${cwd}.`,
     );
-  const status = git(cwd, [
+  const { stdout: status, stderr } = git(cwd, [
     "status",
     "--porcelain=v1",
     "-z",
@@ -96,7 +96,13 @@ function assertClean(ctx) {
     "--ignored=matching",
     "--ignore-submodules=none",
     "--no-renames",
-  ]).stdout;
+  ]);
+  if (stderr.length) {
+    throw workspaceError(
+      "UNVERIFIABLE",
+      `Cannot verify a complete Git status scan at ${cwd}: ${stderr.toString("utf8").trim()}`,
+    );
+  }
   if (!status.length) return;
   const items = status.toString("utf8").split("\0");
   if (items.at(-1) !== "")

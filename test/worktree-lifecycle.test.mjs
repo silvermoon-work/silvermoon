@@ -92,6 +92,7 @@ writeFileSync(join(process.cwd(), "worker-env"), JSON.stringify({
         worktreeRealPath: realpathSync(target),
         branch: `silvermoon/task-${id}`,
         gitDir: record.gitDir,
+        instanceId: record.instanceId,
         createdAt: true,
         phase: "ready",
         integrationRef: "refs/heads/main",
@@ -100,6 +101,10 @@ writeFileSync(join(process.cwd(), "worker-env"), JSON.stringify({
     assert.equal(
       dirname(record.gitDir),
       join(record.gitCommonDir, "worktrees"),
+    );
+    assert.equal(
+      readFileSync(join(record.gitDir, "silvermoon-worktree-instance"), "utf8"),
+      `${record.instanceId}\n`,
     );
     assert.deepEqual(meta(join(target, "worker-env")), {
       home: f.home,
@@ -116,6 +121,7 @@ writeFileSync(join(process.cwd(), "worker-env"), JSON.stringify({
     "{",
     JSON.stringify({ ...meta(f.meta), version: 1 }),
     JSON.stringify({ ...meta(f.meta), workspaceRevision: 999 }),
+    JSON.stringify({ ...meta(f.meta), instanceId: undefined }),
   ]) {
     writeFileSync(f.meta, malformed);
     assert.match(f.run().stderr, /WORKSPACE_MISMATCH/);

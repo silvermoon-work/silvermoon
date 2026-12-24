@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -243,6 +244,92 @@ test("TC-PRN-08/09/10: preserves occupied, moved and unrelated registered worktr
   assertRetained(f, "OTHER_PRUNE_CANDIDATES");
   assert.ok(existsSync(unrelatedGitDir));
   assert.equal(readFileSync(join(old, "sentinel"), "utf8"), "old checkout");
+});
+
+test("TC-PRN-09: refuses to adopt or remove a rebuilt Git worktree with identical paths and branch", async (t) => {
+  const f = await worktreeFixture(t, { baseRef: "main" });
+  run(f);
+  const before = readFileSync(f.meta);
+  const { branch, gitDir } = record(f);
+  git(f.repo, "worktree", "remove", f.target);
+  git(f.repo, "worktree", "add", "--", f.target, branch);
+  assert.equal(
+    realpathSync(git(f.target, "rev-parse", "--absolute-git-dir")),
+    gitDir,
+  );
+  assert.equal(
+    git(f.target, "rev-parse", "HEAD"),
+    git(f.repo, "rev-parse", "main"),
+  );
+  assert.equal(git(f.target, "status", "--porcelain"), "");
+  const registration = git(f.repo, "worktree", "list", "--porcelain");
+  const reuse = f.run();
+  assert.notEqual(reuse.status, 0, reuse.stdout);
+  assert.match(reuse.stderr, /WORKSPACE_MISMATCH.*instance marker/s);
+  await f.close();
+  for (const flags of [["--dry-run"], []]) {
+    const result = assertRetained(f, "WORKSPACE_MISMATCH", { flags });
+    assert.match(result.hint, /instance marker/);
+    assert.deepEqual(readFileSync(f.meta), before);
+    assert.equal(git(f.repo, "worktree", "list", "--porcelain"), registration);
+    assert.equal(
+      readFileSync(join(f.target, "tracked"), "utf8").trim(),
+      "tracked",
+    );
+  }
+  writeFileSync(
+    join(gitDir, "silvermoon-worktree-instance"),
+    "00000000-0000-4000-8000-000000000000\n",
+  );
+  assert.match(assertRetained(f, "WORKSPACE_MISMATCH").hint, /does not match/);
+  assert.deepEqual(readFileSync(f.meta), before);
+  assert.equal(git(f.repo, "worktree", "list", "--porcelain"), registration);
+});
+
+test("TC-PRN-06: successful Git status with a scan warning blocks preview and removal", async (t) => {
+  const f = await worktreeFixture(t);
+  run(f);
+  await f.close();
+  const before = readFileSync(f.meta);
+  const removeCalls = join(f.root, "remove-calls");
+  const warning =
+    "warning: could not open directory 'private/': Permission denied";
+  const preload = installFault(
+    f.root,
+    (fs, cp, { removeCalls, warning }) => {
+      const spawn = cp.spawnSync;
+      cp.spawnSync = (bin, args, options) => {
+        if (
+          bin === "git" &&
+          args.includes("status") &&
+          args.includes("--porcelain=v1")
+        ) {
+          return {
+            status: 0,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from(`${warning}\n`),
+          };
+        }
+        if (
+          bin === "git" &&
+          args.includes("worktree") &&
+          args.includes("remove")
+        )
+          fs.appendFileSync(removeCalls, "remove\n");
+        return spawn(bin, args, options);
+      };
+    },
+    { removeCalls, warning },
+  );
+  for (const flags of [["--dry-run"], []]) {
+    const result = assertRetained(f, "UNVERIFIABLE", { flags, preload });
+    assert.match(result.hint, /cannot verify a complete Git status scan/i);
+    assert.ok(result.hint.includes(warning), result.hint);
+    assert.ok(result.hint.includes(f.target), result.hint);
+    assert.deepEqual(readFileSync(f.meta), before);
+    assert.equal(phase(f), "ready");
+    assert.equal(existsSync(removeCalls), false);
+  }
 });
 
 test("TC-PRN-11/14/15: final check, Git failures, and durable recovery do not repeat removal", async (t) => {
