@@ -35,7 +35,11 @@ await build({
   sourcemap: false,
   plugins: [stubUnusedRabinWasm],
   banner: {
-    js: "// Built by src/build.mjs — self-contained zero-runtime-dependency Silvermoon core (includes ipfs-unixfs-importer).",
+    js: [
+      "// Built by src/build.mjs — self-contained zero-runtime-dependency Silvermoon core (includes ipfs-unixfs-importer and yaml).",
+      'import { createRequire } from "node:module";',
+      "const require = createRequire(import.meta.url);",
+    ].join("\n"),
   },
 });
 

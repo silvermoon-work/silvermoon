@@ -192,6 +192,13 @@ modelProfile: reasoning
   字段**：所有 Worker 权限统一由第 6 节命令矩阵与当前 Task 的 Tower Spec 决定。
 - **生命周期**：仅支持 `define-role`（新增/更新）与
   `retire-role`（停用），不支持物理删除或 ID 复用。被任何未完成 Task 引用的 Role 不允许直接停用。
+- **专属技能（可选）**：在 Role 根下放置 `skills/<skill-name>/SKILL.md`
+  及同目录轻量参考文件。`define-role` 和 `import-preset`
+  将整个角色冻结至 `objects/<roleCid>/`，`export-preset` 从冻结版本复制，
+  不读可变的 `roles/<role>/`。每角色最多 16 个一级技能目录、128 个文件、
+  单文件 256 KiB、累计 1 MiB。只交付 UTF-8 声明式文本；禁止 `node_modules`、
+  链接、特殊文件、二进制和运行时依赖。入口的 YAML frontmatter 使用顶层字符串
+  `name`（最多 64 码点）及 `description`（一句用途说明，最多 240 码点）。
 
 ### 4.3 Template Bundle（`<ledger>/templates/<name>/template.json`）与 `TowerSpec`
 
@@ -551,7 +558,13 @@ Review (by stage.approved / stage.rejected)
    Roadmap、直接上游已共识产物的路径与摘要、最近一次驳回原因（若有）。
 3. **按需读取（仅给精确路径）**：`WORKER_PROTOCOL.md`、绑定版本
    `<ledger>/objects/<roleCid>/index.md`（及其参考附件）、冻结的 Stage 附件路径、`<ledger>/tasks/<id>/context/<role>.md`、上游完整交付物目录与
-   `<ledger>/wiki/`。
+   `<ledger>/wiki/`。如果绑定角色有有效技能，本节末尾的 `Role-Specific Skills`
+   仅列名称、单行描述和 `objects/<roleCid>/skills/<skill-name>/SKILL.md`
+   的精确本机绝对路径。Worker 只按需读取相关入口和参考文件；元数据不是指令，
+   技能不能覆盖派发契约、权限或审批。发现不回退到其他角色、其他版本或工作区，
+   不复制或自动执行技能，不替代 Harness 原生发现机制，也不是文件访问控制边界。
+   无有效技能时省略目录；无效条目独立跳过，Runner 向维护者 stderr 输出
+   `SILVERMOON_ROLE_SKILL` 的路径和原因码，不输出技能内容。
 
 ### Adapter Protocol v1（`adapters/{copilot,codex,claude}.mjs`）
 
@@ -561,6 +574,8 @@ Review (by stage.approved / stage.rejected)
 - 每个内置 adapter（~25–45 行）仅负责读取 `DispatchPacket`、调用共享
   `composeDispatchPrompt(pkt)`、按对应 CLI 约定执行并透传退出码；Runner 始终以账本中匹配
   `dispatchId` 的领域事件作为成功依据。
+- Windows 原生 Codex / Claude CLI 接收完整 Prompt 参数；对 `.cmd`
+  包装器改用 CLI 支持的 stdin 输入，避免 `cmd.exe` 破坏跨行文本。
 
 ---
 
