@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { parseRunnerLockBytes, readRunnerLockBytes } from "./runner-status.mjs";
 import {
   applyEventsToRawState,
   createEmptyRawState,
@@ -505,40 +506,66 @@ async function acquireOsMutex(lockPath, timeoutMs) {
 export async function withExclusiveLock(
   lockPath,
   fn,
-  { timeoutMs = 15_000, leaseMs = 60_000, renewIntervalMs = 0 } = {},
+  {
+    timeoutMs = 15_000,
+    leaseMs = 60_000,
+    renewIntervalMs = 0,
+    runnerInfo,
+  } = {},
 ) {
   mkdirSync(resolve(lockPath, ".."), { recursive: true });
   const osLock = await acquireOsMutex(lockPath, timeoutMs);
   const ownerToken = randomUUID();
   const createdAt = new Date().toISOString();
+  const runnerFields = runnerInfo
+    ? {
+        startedAt: createdAt,
+        adapter: runnerInfo.adapter,
+        concurrency: runnerInfo.concurrency,
+      }
+    : {};
+  const readOwner = () =>
+    runnerInfo
+      ? parseRunnerLockBytes(readRunnerLockBytes(lockPath))?.ownerToken
+      : readLockMeta(lockPath)?.ownerToken;
 
-  const writeMeta = (renewedAt) => {
-    try {
-      const payload = JSON.stringify({
-        ownerToken,
-        pid: process.pid,
-        createdAt,
-        renewedAt,
-        leaseMs,
-      });
-      atomicWriteSync(lockPath, `${payload}\n`);
-    } catch {
-      // Diagnostic metadata write failure never weakens OS kernel mutex
+  let lastRenewalWarning = -Infinity;
+  const warnRunnerLock = (phase, error) => {
+    if (!runnerInfo) return;
+    if (phase === "renewal") {
+      const now = performance.now();
+      if (now - lastRenewalWarning < 60_000) return;
+      lastRenewalWarning = now;
     }
+    console.error(
+      `[RUNNER_LOCK_DIAGNOSTIC] ${phase} failed (${error?.code ?? "ERROR"}); OS mutex still held.`,
+    );
+  };
+  const writeMeta = (renewedAt) => {
+    const payload = JSON.stringify({
+      ownerToken,
+      pid: process.pid,
+      createdAt,
+      renewedAt,
+      leaseMs,
+      ...runnerFields,
+    });
+    atomicWriteSync(lockPath, `${payload}\n`);
   };
 
-  writeMeta(createdAt);
+  try {
+    writeMeta(createdAt);
+  } catch (error) {
+    warnRunnerLock("initial write", error);
+  }
 
   let renewTimer = null;
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
       try {
-        const current = readLockMeta(lockPath);
-        if (current && current.ownerToken === ownerToken) {
-          writeMeta(new Date().toISOString());
-        }
-      } catch {
-        // ignore transient renewal failure
+        if (readOwner() === ownerToken) writeMeta(new Date().toISOString());
+      } catch (error) {
+        warnRunnerLock("renewal", error);
       }
     }, renewIntervalMs);
     if (typeof renewTimer.unref === "function") {
@@ -553,8 +580,7 @@ export async function withExclusiveLock(
       clearInterval(renewTimer);
     }
     try {
-      const current = readLockMeta(lockPath);
-      if (current && current.ownerToken === ownerToken) {
+      if (readOwner() === ownerToken) {
         unlinkSync(lockPath);
       }
     } catch {

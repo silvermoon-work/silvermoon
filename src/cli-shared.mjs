@@ -40,6 +40,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "set-soul": Object.freeze([
       Object.freeze({ key: "from", required: false }),
     ]),
+    "set-preferences": Object.freeze([
+      Object.freeze({ key: "from", required: false }),
+    ]),
   }),
   worker: Object.freeze({
     "create-task": Object.freeze([
@@ -362,8 +365,13 @@ export function parseArgs(argv) {
 }
 
 function setFlag(flags, key, val) {
-  if (flags[key] === undefined) {
-    flags[key] = val;
+  if (!Object.hasOwn(flags, key)) {
+    Object.defineProperty(flags, key, {
+      value: val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   } else if (Array.isArray(flags[key])) {
     flags[key].push(val);
   } else {
@@ -389,6 +397,29 @@ export function getFlagString(flags, key, fallback = null) {
   const v = flags[key];
   if (v === undefined || v === false || v === true) return fallback;
   return Array.isArray(v) ? String(v[v.length - 1]) : String(v);
+}
+
+export function getStrictOptionalString(
+  flags,
+  key,
+  { allowEmpty = false } = {},
+) {
+  const raw = flags[key];
+  if (raw === undefined) return undefined;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (typeof raw !== "string") {
+    throw new Error(`Flag --${key} requires a value.`);
+  }
+  if (!allowEmpty && !raw.trim()) {
+    throw new Error(`Flag --${key} requires a non-empty value.`);
+  }
+  return raw;
+}
+
+export function getTaskTagList(flags, key) {
+  return getStrictOptionalString(flags, key)?.split(",") ?? [];
 }
 
 export function getFlagInt(flags, key, fallback = null) {

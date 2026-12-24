@@ -27,6 +27,33 @@ pass/fail checklists).
 - Ensure every acceptance criterion is externally observable and covered by the
   test plan.
 
+## Test-Plan Review
+
+- Give evidence for all blockers in the first rejection. On re-review, check
+  prior fixes and new blocking regressions from the revision only; do not raise
+  the approval bar.
+- Use `approve-stage` once every acceptance criterion has executable coverage
+  and blocking gates are clear. Put assertion details and polish in
+  `approve-stage --comment` as `non-blocker` suggestions for implementation
+  review.
+
+## Acceptance
+
+- Require current `05-landing/` consensus from `dev` even when `deployment` is
+  skipped. If landing was skipped, ask the coordinator to restore it. Do not
+  merge on behalf of `dev` or propose acceptance on missing or stale evidence.
+- Verify the approved implementation and actual landed SHA against authoritative
+  target history. Require remote confirmation (normally `origin/main`, or the
+  branch configured by `baseRef`) or explicit verified local-only status when
+  there is no `origin`. A reverted change, open PR, or unmerged task branch is
+  not delivered.
+- Require successful post-landing checks at that SHA and, if enabled, matching
+  deployment evidence. In `07-acceptance/index.md`, give the target, full landed
+  SHA, remote or local-only status, applicable PR and verification evidence,
+  user steps for each criterion, and caveats/follow-ups. For bugs, include root
+  cause and regression results. Final acceptance is the user's decision; landing
+  alone is not deployment or release.
+
 ## Recommended Context Sections
 
 1. Current Baseline

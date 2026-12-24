@@ -23,6 +23,12 @@ function runCli(turnId, callId, args, stdinText) {
   const res = spawnSync(process.execPath, [SILVERMOON_BIN, ...args], {
     cwd: "/work",
     encoding: "utf8",
+    env: {
+      ...process.env,
+      ...(["set-soul", "show-soul"].includes(args[0])
+        ? { SILVERMOON_HOME: "/work/repo/.silvermoon-home" }
+        : {}),
+    },
     ...(stdinText !== undefined ? { input: stdinText } : {}),
   });
   const output = (res.stdout || res.stderr || "").trim();
@@ -100,15 +106,10 @@ async function main() {
   runCli(
     req.turnId,
     "set-soul",
-    ["set-soul", "--scope", "project", "--ledger", LEDGER_DIR, "--from", "-"],
+    ["set-soul", "--from", "-"],
     "# 银月\n\n以「银月」器灵的温润清雅口吻与人交流，先给结论与关键事实，不改变任何技术约束与共识规则。\n",
   );
-  runCli(req.turnId, "show-soul", [
-    "show-soul",
-    "--ledger",
-    LEDGER_DIR,
-    "--json",
-  ]);
+  runCli(req.turnId, "show-soul", ["show-soul", "--json"]);
 
   const descPath = join(WORK_TMP, "task1.md");
   await writeFile(
@@ -142,7 +143,7 @@ async function main() {
     turnId: req.turnId,
     role: "pmo",
     kind: "final",
-    text: "银月已按您确认的模型矩阵将 `pm`、`arch`、`dev`、`qa` 绑定至 `copilot → auto`，通过管道落定了项目级「银月」`soul.md`，并创建了含 `` `audit.log` `` 与 `` `doctor --json` `` 的多行 Markdown Task #1。再次执行带 `--ledger /work/ledger` 的 `silvermoon doctor` 全项通过，账本已整备就绪，静候下一步指令。",
+    text: "银月已按您确认的模型矩阵将 `pm`、`arch`、`dev`、`qa` 绑定至 `copilot → auto`，通过管道落定了用户级「银月」`soul.md`，并创建了含 `` `audit.log` `` 与 `` `doctor --json` `` 的多行 Markdown Task #1。再次执行带 `--ledger /work/ledger` 的 `silvermoon doctor` 全项通过，账本已整备就绪，静候下一步指令。",
   });
 }
 

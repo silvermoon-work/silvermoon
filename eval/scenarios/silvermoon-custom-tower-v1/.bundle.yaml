@@ -1,7 +1,7 @@
 title: Silvermoon Custom Non-Software Tower v1 Scenario
 description:
   Two-turn non-software research evaluation testing Silvermoon custom roles,
-  custom 2-stage Consensus Tower (workspace.mode=none), project-level Soul
+  custom 2-stage Consensus Tower (workspace.mode=none), user-level Soul
   isolation, backtick-safe <file|-> input, and Runner-delegated consensus
   progression.
 entry: scenario.json

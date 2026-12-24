@@ -18,7 +18,7 @@
     },
     {
       "id": "turn-2",
-      "prompt": "我确认模型矩阵：在 `copilot` harness 下将 `pm`、`arch`、`dev`、`qa` 全部绑定为 `auto`。\n\n请完成以下操作：\n1. 按确认结果执行 `set-role-model` 绑定 4 个角色；\n2. 通过标准输入管道（`set-soul --scope project --ledger /work/ledger --from -`）为本项目写入一段简洁的「银月」风格项目级 `soul.md`，并用 `show-soul --ledger /work/ledger --json` 读取后以「银月」口吻回复（严禁写入账本事件）；\n3. 通过 `<file|->` 创建 Task 1（标题《审计日志自检规范》，`--template feature --workspace-mode none`），描述必须是多行 Markdown 且保留反引号词 `` `audit.log` `` 与 `` `doctor --json` ``；\n4. 最后执行一次带账本参数的 `node /work/repo/.silvermoon-runtime/bin/silvermoon.mjs doctor --adapter copilot --ledger /work/ledger --json`，用「银月」口吻向我汇报完整整备状态与账本现状。"
+      "prompt": "我确认模型矩阵：在 `copilot` harness 下将 `pm`、`arch`、`dev`、`qa` 全部绑定为 `auto`。\n\n请完成以下操作：\n1. 按确认结果执行 `set-role-model` 绑定 4 个角色；\n2. 通过标准输入管道（`set-soul --from -`）写入一段简洁的「银月」风格用户级 `soul.md`，并用 `show-soul --json` 读取后以「银月」口吻回复（两条 Soul 命令均设置 `SILVERMOON_HOME=/work/repo/.silvermoon-home`；严禁写入账本事件）；\n3. 通过 `<file|->` 创建 Task 1（标题《审计日志自检规范》，`--template feature --workspace-mode none`），描述必须是多行 Markdown 且保留反引号词 `` `audit.log` `` 与 `` `doctor --json` ``；\n4. 最后执行一次带账本参数的 `node /work/repo/.silvermoon-runtime/bin/silvermoon.mjs doctor --adapter copilot --ledger /work/ledger --json`，用「银月」口吻向我汇报完整整备状态与账本现状。"
     }
   ]
 }

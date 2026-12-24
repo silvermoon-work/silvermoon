@@ -2,17 +2,18 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs as parseStrictArgs } from "node:util";
 import {
   BUILTIN_ADAPTER_NAMES,
   activateTask,
   addDirective,
   approveStage,
   assertStorage,
-  assertValidSoulMode,
   closeTask,
   compareTaskIds,
   computeNextAction,
   configureTower,
+  countTaskTags,
   createTask,
   deactivateTask,
   defineRole,
@@ -20,24 +21,30 @@ import {
   deriveStageStatus,
   exportPreset,
   formatDoctorHuman,
-  getDefaultProjectsDir,
+  formatRunnerStatus,
   getFlagArray,
   getFlagBool,
   getFlagInt,
   getFlagString,
   getLatestSeq,
+  getStrictOptionalString,
+  getTaskTagList,
   handleCliError,
   importPreset,
   initProject,
   insertStage,
+  inspectRunner,
   isCanonicalTaskId,
-  isTerminalStatus,
   listAvailablePresets,
   loadLedgerState,
+  matchesTaskFocus,
   parseArgs,
+  parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
   planTextInputs,
+  preferencesError,
+  preparePreferencesUpdate,
   prepareWikiDraft,
   printOutput,
   pruneTaskWorktree,
@@ -48,12 +55,14 @@ import {
   resolveBoundModel,
   resolveLedgerDir,
   resolveObject,
-  resolveStorage,
   requireLedger,
+  resolvePreferences,
   resolveSoul,
+  resolveStorage,
   resumeRunner,
   retireRole,
   runDoctor,
+  selectListedTasks,
   setRoleModel,
   setSoul,
   setStageApprovers,
@@ -62,11 +71,13 @@ import {
   slugifyProjectName,
   storageError,
   syncRoleModels,
+  tagTask,
   updateStage,
   updateWiki,
   waitForLedgerEvent,
 } from "../lib/core.mjs";
 import { runRunnerCli } from "./runner.mjs";
+import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -108,27 +119,30 @@ Master Commands:
     list-role-models    [--harness <id>]
 
   Soul (Spirit Persona — interaction-only, zero ledger events, never injected into Worker prompts):
-    show-soul           [--ledger <path> | --project <slug>] [--json]
-    set-soul            --scope user|project [--ledger <path> | --project <slug>]
-                        [--from <file|->] [--mode extend|replace] [--clear] [--json]
-      Paths:     user=$SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md), project=<ledger>/soul.md
-      Modes:     extend (default, appended after user) | replace (overrides user);
-                 stored as first line "<!-- silvermoon-soul-mode: extend|replace -->"
-      Examples:  node bin/silvermoon.mjs set-soul --scope user --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --from - --mode replace
-                 node bin/silvermoon.mjs set-soul --scope user --clear
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --clear
+    show-soul           [--json]
+    set-soul            (--from <file|-> | --clear) [--json]
+      Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
+      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
+                 node bin/silvermoon.mjs set-soul --from -
+                 node bin/silvermoon.mjs set-soul --clear
 
   Templates:
     define-template     --from <dir> [--id <id>]
     list-templates
     show-template       --id <template>
 
+  Preferences (Spirit collaboration only — not tone, Wiki, or workflow configuration):
+    show-preferences    [--json]
+    set-preferences     (--from <file|-> | --clear) [--json]
+      $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
+      Use templates for formal workflow rules. Workers cannot use these commands.
+
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent]
+                        [--activate] [--reopen-parent] [--tags <t1,t2>]
+    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -152,8 +166,11 @@ Master Commands:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--workspace <path>] [--tag <tag>] [--json]
+    list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    runner-status       [--json]
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -204,74 +221,101 @@ function getStorage(flags, projectSlug = flags.project) {
   return resolveStorage({ ledgerOption: flags.ledger, projectSlug });
 }
 
-function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
-  const raw = flags[key];
-  if (raw === undefined) return undefined;
-  if (Array.isArray(raw)) {
-    throw new Error(`Flag --${key} cannot be specified more than once.`);
-  }
-  if (typeof raw === "boolean") {
-    throw new Error(`Flag --${key} requires a value.`);
-  }
-  const val = String(raw);
-  if (!allowEmpty && !val.trim()) {
-    throw new Error(`Flag --${key} requires a non-empty value.`);
-  }
-  return val;
-}
-
 function getStrictBoolFlag(flags, key) {
   const raw = flags[key];
   if (raw === undefined) return false;
   if (Array.isArray(raw)) {
     throw new Error(`Flag --${key} cannot be specified more than once.`);
   }
-  if (raw === true || raw === "true") return true;
+  if (raw === true) return true;
   throw new Error(
-    `Flag --${key} does not accept value "${raw}"; pass --${key} alone.`,
+    `Flag --${key} does not accept a value; pass --${key} alone.`,
   );
 }
 
-function resolveExplicitSoulLedger(flags) {
-  const ledger = getStrictOptionalString(flags, "ledger");
-  const project = getStrictOptionalString(flags, "project");
-  if (ledger !== undefined && project !== undefined) {
-    throw new Error(
-      "Specify either --ledger <path> or --project <slug>, not both.",
+async function runPreferencesCli(command, args) {
+  let flags;
+  const writing = command === "set-preferences";
+  try {
+    if (process.env.SILVERMOON_ROLE !== undefined) {
+      throw preferencesError(
+        command,
+        "WORKER_FORBIDDEN",
+        "Use a Spirit session, not a Worker.",
+      );
+    }
+    let plan;
+    try {
+      const { values, tokens } = parseStrictArgs({
+        args,
+        tokens: true,
+        options: {
+          json: { type: "boolean" },
+          ...(writing
+            ? {
+                from: { type: "string" },
+                clear: { type: "boolean" },
+              }
+            : {}),
+        },
+      });
+      flags = values;
+      const keys = new Set();
+      for (const token of tokens) {
+        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
+        keys.add(token.name);
+      }
+      plan = planTextInputs("master", command, flags);
+      if (writing && Boolean(flags.clear) === plan.length > 0)
+        throw new Error();
+    } catch {
+      throw preferencesError(
+        command,
+        "INVALID_OPTIONS",
+        writing
+          ? "Specify either --from <file|-> or --clear, optionally with --json."
+          : "Only --json is supported.",
+      );
+    }
+    if (!writing) {
+      const result = resolvePreferences();
+      printOutput(
+        flags,
+        { ok: true, ...result },
+        ({ present, active, effective }) =>
+          `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${
+            active ? `\n\n${effective}` : ""
+          }`,
+      );
+      return;
+    }
+    const update = preparePreferencesUpdate({ clear: flags.clear });
+    let text;
+    try {
+      text = (await readTextInputs(plan)).from;
+    } catch (error) {
+      const code =
+        error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
+      throw preferencesError(
+        command,
+        code,
+        "Supply readable UTF-8 from a regular file or stdin via --from.",
+      );
+    }
+    printOutput(flags, { ok: true, ...update(text) }, ({ cleared }) =>
+      cleared ? "Preferences cleared." : "Preferences saved.",
     );
+  } catch (error) {
+    handleCliError(flags, error);
   }
-  if (ledger !== undefined) return resolve(ledger);
-  if (project !== undefined) {
-    return join(getDefaultProjectsDir(), slugifyProjectName(project));
-  }
-  return null;
 }
 
 function formatSoulHuman(payload) {
-  const lines = [];
-  const layerStatus = (layer) => {
-    if (!layer.present) return "absent";
-    return layer.active ? "present (active)" : "present (empty)";
-  };
-  lines.push(
-    `User soul:    ${payload.user.path} [${layerStatus(payload.user)}]`,
-  );
-  if (payload.project) {
-    lines.push(
-      `Project soul: ${payload.project.path} [${layerStatus(payload.project)}]`,
-    );
-  } else {
-    lines.push("Project soul: (none)");
-  }
-  lines.push(`Mode:         ${payload.mode}`);
-  lines.push(
-    `Sources:      ${payload.sources.length > 0 ? payload.sources.join(", ") : "(none)"}`,
-  );
-  lines.push(`Status:       ${payload.active ? "已启用" : "未启用"}`);
-  if (payload.active) {
-    lines.push("");
-    lines.push(payload.effective);
-  }
+  const lines = [
+    `User soul: ${payload.path}`,
+    `Status:    ${payload.active ? "已启用" : "未启用"}`,
+  ];
+  if (payload.active) lines.push("", payload.effective);
   return lines.join("\n");
 }
 
@@ -280,6 +324,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
     closure: task.closure ?? null,
@@ -314,45 +359,27 @@ function formatTaskSummary(task) {
   };
 }
 
-function validateSetSoulOptions(flags, hasFromInput) {
-  const scope = getStrictOptionalString(flags, "scope");
-  if (scope !== "user" && scope !== "project") {
-    throw new Error("set-soul requires --scope user|project.");
+function validateSoulOptions(command, args, flags, textPlan) {
+  const isSet = command === "set-soul";
+  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
+  for (const key of Object.keys(flags)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${command}: unsupported option --${key}.`);
+    }
   }
-  const mode = getStrictOptionalString(flags, "mode");
+  if (args.length > 0) {
+    throw new Error(`${command}: unexpected argument "${args[0]}".`);
+  }
+  getStrictBoolFlag(flags, "json");
+  if (!isSet) return false;
+
   const clear = getStrictBoolFlag(flags, "clear");
-  const ledgerDir = resolveExplicitSoulLedger(flags);
-
-  if (scope === "user") {
-    if (mode !== undefined) {
-      throw new Error("set-soul --mode is only valid with --scope project.");
-    }
-    if (ledgerDir !== null) {
-      throw new Error(
-        "set-soul --ledger/--project cannot be used with --scope user.",
-      );
-    }
-  } else {
-    if (!ledgerDir) {
-      throw new Error(
-        "set-soul --scope project requires --ledger <path> or --project <slug>.",
-      );
-    }
-    assertValidSoulMode(mode);
-  }
-
-  if (clear && (hasFromInput || mode !== undefined)) {
+  if (clear === textPlan.some(({ key }) => key === "from")) {
     throw new Error(
-      "set-soul: --clear cannot be combined with --from or --mode.",
+      "set-soul: specify exactly one of --from <file|-> or --clear.",
     );
   }
-  if (!clear && !hasFromInput && mode === undefined) {
-    throw new Error(
-      "set-soul requires --from <file|->, --mode <extend|replace> (project only), or --clear.",
-    );
-  }
-
-  return { scope, mode, clear, ledgerDir };
+  return clear;
 }
 
 function validateCloseTaskOptions(flags, args) {
@@ -395,6 +422,10 @@ async function main() {
     await runWorkerCli(rawArgv.slice(1));
     return;
   }
+  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
+    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
+    return;
+  }
 
   const { command, args, flags } = parseArgs(rawArgv);
   if (command === "prune-worktrees" && flags.help) {
@@ -412,13 +443,9 @@ async function main() {
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs("master", command, flags);
-    const setSoulOptions =
-      command === "set-soul"
-        ? validateSetSoulOptions(
-            flags,
-            textPlan.some((item) => item.key === "from"),
-          )
-        : null;
+    const clearSoul =
+      (command === "show-soul" || command === "set-soul") &&
+      validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
@@ -516,20 +543,15 @@ async function main() {
       }
 
       case "show-soul": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
-        const res = resolveSoul({ ledgerDir });
+        const res = resolveSoul();
         printOutput(flags, { ok: true, ...res }, formatSoulHuman);
         break;
       }
 
       case "set-soul": {
-        const res = setSoul({
-          scope: setSoulOptions.scope,
-          ledgerDir: setSoulOptions.ledgerDir,
-          text: textInputs.from,
-          mode: setSoulOptions.mode,
-          clear: setSoulOptions.clear,
-        });
+        const res = setSoul(
+          clearSoul ? { clear: true } : { text: textInputs.from },
+        );
         printOutput(flags, { ok: true, ...res });
         break;
       }
@@ -683,6 +705,7 @@ async function main() {
           isWorker: false,
           title: getFlagString(flags, "title"),
           kind: getFlagString(flags, "kind", "task"),
+          tags: getTaskTagList(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
           blocksParent: !getFlagBool(flags, "no-blocks-parent", false),
@@ -910,23 +933,44 @@ async function main() {
       case "list-tasks": {
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState(ledgerDir);
-        const kind = getFlagString(flags, "kind");
-        const parent = getFlagString(flags, "parent");
-        const status = getFlagString(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-
-        const tasks = [...state.tasks.values()]
-          .sort((a, b) => compareTaskIds(a.id, b.id))
-          .filter((t) => {
-            if (kind && t.kind !== kind) return false;
-            if (parent && t.parentId !== String(parent)) return false;
-            if (status && t.status !== status) return false;
-            if (incomplete && isTerminalStatus(t.status)) return false;
-            return true;
-          })
-          .map((t) => formatTaskSummary(t));
-
+        const tasks = selectListedTasks(state.tasks.values(), flags).map(
+          formatTaskSummary,
+        );
         printOutput(flags, { ok: true, tasks });
+        break;
+      }
+
+      case "tag-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await tagTask({
+          ledgerDir,
+          taskId: getStrictOptionalString(flags, "task"),
+          add: getTaskTagList(flags, "add"),
+          remove: getTaskTagList(flags, "remove"),
+        });
+        printOutput(flags, res);
+        break;
+      }
+
+      case "list-tags": {
+        const state = loadLedgerState(getLedger(flags));
+        const tags = countTaskTags(state.tasks.values());
+        printOutput(
+          flags,
+          { ok: true, tags },
+          (result) =>
+            result.tags
+              .map(({ tag, count }) => `${tag}: ${count}`)
+              .join("\n") || "No task tags.",
+        );
+        break;
+      }
+
+      case "runner-status": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const runner = inspectRunner(ledgerDir, state.runner);
+        printOutput(flags, { ok: true, runner }, formatRunnerStatus);
         break;
       }
 
@@ -942,6 +986,7 @@ async function main() {
       }
 
       case "show-status": {
+        const focus = parseTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger(storage);
         const state = loadLedgerState(ledgerDir);
@@ -959,11 +1004,13 @@ async function main() {
             title: r.title,
           }));
         const tasks = [...state.tasks.values()]
+          .filter((task) => matchesTaskFocus(task, focus))
           .sort((a, b) => compareTaskIds(a.id, b.id))
           .map((t) => ({
             id: t.id,
             title: t.title,
             kind: t.kind,
+            tags: t.tags,
             status: t.status,
             parentId: t.parentId,
             blocksParent: t.blocksParent,
@@ -974,17 +1021,22 @@ async function main() {
           project: state.project,
           latestSeq: state.latestSeq,
           wiki: state.wiki,
-          runner: state.runner,
+          runner: inspectRunner(ledgerDir, state.runner),
           rolesCount: state.roles.size,
           roles,
           templatesCount: state.templates.size,
           tasks,
-          nextAction: next,
+          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace)),
         });
         break;
       }
 
       case "doctor": {
+        if (flags.ledger !== undefined && flags.project !== undefined) {
+          throw new Error(
+            "Specify either --ledger <path> or --project <slug>, not both.",
+          );
+        }
         const adapter = getFlagString(flags, "adapter");
         const report = runDoctor({ adapter, storage: getStorage(flags) });
         printOutput(flags, report, formatDoctorHuman);

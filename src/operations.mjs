@@ -40,6 +40,7 @@ import {
   detectJointDependencyCycle,
   extractAssetReferences,
   normalizeStageSpec,
+  normalizeTaskTags,
   normalizeTowerSpec,
   normalizeWorkspaceSpec,
   validateRoleId,
@@ -1037,6 +1038,7 @@ export async function createTask({
   title,
   kind = "task",
   description = "",
+  tags = [],
   parentId = null,
   blocksParent = true,
   dependsOn = [],
@@ -1053,6 +1055,7 @@ export async function createTask({
     throw new Error("create-task requires --title.");
   }
   const effectiveActivate = isWorker ? false : Boolean(activate);
+  const initialTags = normalizeTaskTags(tags);
 
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
@@ -1140,6 +1143,7 @@ export async function createTask({
             title: String(title).trim(),
             kind,
             description,
+            tags: initialTags,
             parentId: candidateTask.parentId,
             blocksParent: candidateTask.blocksParent,
             dependsOn: candidateTask.dependsOn,
@@ -1155,6 +1159,7 @@ export async function createTask({
       result: {
         id,
         title: String(title).trim(),
+        tags: initialTags,
         status: effectiveActivate ? "active" : "backlog",
         hasTower: Boolean(resolvedTower),
       },
@@ -1170,6 +1175,61 @@ export async function createTask({
   });
 
   return { ...result, seq: events[0].seq };
+}
+
+export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
+  const additions = normalizeTaskTags(add);
+  const removals = normalizeTaskTags(remove);
+  if (!additions.length && !removals.length) {
+    throw new Error("tag-task requires --add or --remove.");
+  }
+  const removeSet = new Set(removals);
+  if (additions.some((tag) => removeSet.has(tag))) {
+    throw new Error("Cannot add and remove the same task tag.");
+  }
+  const id = String(taskId ?? "").trim();
+  if (!id) throw new Error("tag-task requires --task <id>.");
+
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = current.tasks.get(id);
+    if (!task) throw new Error(`Unknown task "${id}".`);
+    const existing = new Set(task.tags);
+    const effectiveAdd = additions.filter((tag) => !existing.has(tag));
+    const effectiveRemove = removals.filter((tag) => existing.has(tag));
+    return {
+      events:
+        effectiveAdd.length || effectiveRemove.length
+          ? [
+              {
+                type: "task.tags.updated",
+                actor: "silvermoon",
+                payload: {
+                  taskId: id,
+                  add: effectiveAdd,
+                  remove: effectiveRemove,
+                },
+              },
+            ]
+          : [],
+    };
+  });
+  return {
+    ok: true,
+    taskId: id,
+    tags: state.tasks.get(id).tags,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
+}
+
+export function countTaskTags(tasks) {
+  const counts = new Map();
+  for (const task of tasks) {
+    for (const tag of task.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return [...counts.keys()]
+    .sort()
+    .map((tag) => ({ tag, count: counts.get(tag) }));
 }
 
 // ============================================================================

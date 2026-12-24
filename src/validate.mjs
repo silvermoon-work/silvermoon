@@ -9,6 +9,8 @@ export const RESERVED_ROLE_IDS = new Set(["user", "silvermoon"]);
 export const RESERVED_DELIVERABLE_NAMES = new Set(["context", ".", ".."]);
 export const WORKSPACE_MODES = new Set(["none", "dir", "git-worktree"]);
 
+export { normalizeTaskTag, normalizeTaskTags } from "./task-tags.mjs";
+
 export function validateRoleId(id) {
   const val = String(id || "").trim();
   if (!val) {

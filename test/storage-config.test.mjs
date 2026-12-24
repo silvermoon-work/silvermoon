@@ -75,15 +75,17 @@ test("TC-CFG-01..09: storage defaults, independent roots, explicit overrides and
   }
   write({ dataDir: "../data", worktreeDir: "../wt", archiveDir: "../arc" });
   const expectedConfig = readFileSync(config);
-  writeFileSync(join(home, "preferences.md"), "User-only preferences\n");
-  const result = invoke(
-    home,
-    ["set-soul", "--scope", "user", "--from", "-", "--json"],
-    { input: "User-only text\n" },
-  );
-  assert.equal(result.status, 0, result.stderr);
-  for (const file of ["soul.md", "preferences.md"]) {
-    assert.match(readFileSync(join(home, file), "utf8"), /User-only/);
+  for (const name of ["soul", "preferences"]) {
+    const input = `User-only ${name}\n`;
+    const result = invoke(home, [`set-${name}`, "--from", "-", "--json"], {
+      input,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const shown = invoke(home, [`show-${name}`, "--json"]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(JSON.parse(shown.stdout).effective.trimEnd(), input.trimEnd());
+    const file = `${name}.md`;
+    assert.equal(readFileSync(join(home, file), "utf8"), input);
     assert.equal(existsSync(join(root, "data", file)), false);
   }
   assert.deepEqual(readFileSync(config), expectedConfig);

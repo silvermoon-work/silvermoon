@@ -2,7 +2,6 @@ import {
   approveStage,
   cleanupDraftDir,
   commitContextFromDraft,
-  compareTaskIds,
   configureTower,
   createTask,
   deriveStageStatus,
@@ -10,8 +9,8 @@ import {
   getFlagBool,
   getFlagInt,
   getFlagString,
+  getTaskTagList,
   handleCliError,
-  isTerminalStatus,
   loadLedgerState,
   parseArgs,
   planTextInputs,
@@ -23,6 +22,7 @@ import {
   readTextInputs,
   rejectStage,
   resolveLedgerDir,
+  selectListedTasks,
   setStageApprovers,
   updateWiki,
   validateRoleId,
@@ -39,7 +39,7 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>]
+                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
 
   Monotonic Tower Tightening:
     enable-stage    --task <id> --stage <s1,s2>
@@ -60,6 +60,7 @@ Commands:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
 Text Input Convention (<file|->):
@@ -164,6 +165,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
     closure: task.closure ?? null,
@@ -216,6 +218,7 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           isWorker: true, // forced backlog
           title: getFlagString(flags, "title"),
           kind: getFlagString(flags, "kind", "bug"),
+          tags: getTaskTagList(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
@@ -397,20 +400,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
 
       case "list-tasks": {
         const state = loadLedgerState(ledgerDir);
-        const kind = getFlagString(flags, "kind");
-        const parent = getFlagString(flags, "parent");
-        const status = getFlagString(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-        const tasks = [...state.tasks.values()]
-          .sort((a, b) => compareTaskIds(a.id, b.id))
-          .filter((t) => {
-            if (kind && t.kind !== kind) return false;
-            if (parent && t.parentId !== String(parent)) return false;
-            if (status && t.status !== status) return false;
-            if (incomplete && isTerminalStatus(t.status)) return false;
-            return true;
-          })
-          .map(formatTask);
+        const tasks = selectListedTasks(state.tasks.values(), flags).map(
+          formatTask,
+        );
         printOutput(flags, { ok: true, tasks });
         break;
       }

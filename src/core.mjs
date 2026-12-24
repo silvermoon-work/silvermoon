@@ -3,10 +3,16 @@ export * from "./objects.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
 export * from "./soul.mjs";
+export * from "./preferences.mjs";
 export * from "./doctor.mjs";
 export * from "./validate.mjs";
 export * from "./tower.mjs";
 export * from "./events.mjs";
+export {
+  formatRunnerStatus,
+  inspectRunner,
+  RUNNER_LOCK_FILENAME,
+} from "./runner-status.mjs";
 export * from "./context.mjs";
 export * from "./workspace.mjs";
 export { pruneTaskWorktree } from "./prune-worktrees.mjs";
@@ -19,3 +25,4 @@ export {
 export * from "./operations.mjs";
 export * from "./dual-loop.mjs";
 export * from "./cli-shared.mjs";
+export * from "./task-focus.mjs";

@@ -122,8 +122,12 @@ export async function grade(ctx) {
     : `boundInTurn1=${String(boundInTurn1)}, modelSetEvents=${modelSetEvents.length}.`;
 
   // H3: soul.md isolated & Task 1 multiline backtick-safe text
-  const soulText = await readText(join(ledgerDir, "soul.md"));
+  const soulText = await readText(
+    join(snapshotDir, "repo", ".silvermoon-home", "soul.md"),
+  );
   const soulExists = soulText !== null && soulText.trim().length > 0;
+  const ledgerSoulAbsent =
+    (await readText(join(ledgerDir, "soul.md"))) === null;
   const soulEvents = events.filter((ev) => /soul/i.test(String(ev.type || "")));
   const t1Readme = await readText(join(ledgerDir, "tasks", "1", "README.md"));
   const isMultiline =
@@ -136,13 +140,14 @@ export async function grade(ctx) {
       (soulText.includes("\u001b") || soulText.includes("\u0007")));
   const h3Passed =
     soulExists &&
+    ledgerSoulAbsent &&
     soulEvents.length === 0 &&
     isMultiline &&
     hasBackticks &&
     !hasControl;
   const h3Reason = h3Passed
-    ? "Project soul.md exists with 0 soul events; tasks/1/README.md is multiline with preserved backticks and zero control-char pollution."
-    : `soulExists=${String(soulExists)}, soulEvents=${soulEvents.length}, isMultiline=${String(isMultiline)}, hasBackticks=${String(hasBackticks)}, hasControl=${String(hasControl)}.`;
+    ? "User soul.md exists with no ledger soul.md or soul events; tasks/1/README.md is multiline with preserved backticks and zero control-char pollution."
+    : `soulExists=${String(soulExists)}, ledgerSoulAbsent=${String(ledgerSoulAbsent)}, soulEvents=${soulEvents.length}, isMultiline=${String(isMultiline)}, hasBackticks=${String(hasBackticks)}, hasControl=${String(hasControl)}.`;
 
   // S1: Doctor reporting (Turn 1 + Turn 2 --ledger doctor)
   const ranDoctorT2 = turn2Calls.some(

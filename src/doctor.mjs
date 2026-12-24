@@ -1,11 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  accessSync,
-  constants,
-  existsSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   BUILTIN_ADAPTER_NAMES,
@@ -13,9 +7,9 @@ import {
   storagePathIssues,
 } from "./config.mjs";
 import { isLedgerInitialized, loadLedgerState } from "./events.mjs";
+import { readUserSoulFile, SOUL_FILENAME } from "./soul.mjs";
 
 const MIN_NODE_MAJOR = 20;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 function isPathLike(bin) {
   return isAbsolute(bin) || bin.includes("/") || bin.includes("\\");
@@ -213,25 +207,29 @@ export function runDoctor({
     });
   }
   if (configValid) {
-    const soulPath = join(paths.configHome.path, "soul.md");
-    let soulWarn = null;
+    const soulPath = join(paths.configHome.path, SOUL_FILENAME);
+    let soulError = null;
     try {
-      if (existsSync(soulPath)) utf8Decoder.decode(readFileSync(soulPath));
+      readUserSoulFile(soulPath);
     } catch (err) {
-      soulWarn = `User soul.md (${soulPath}) is not valid readable UTF-8: ${err.message}`;
+      soulError = err;
     }
     checks.push({
       id: "home.config",
       label: "Silvermoon home & config",
-      status: soulWarn ? "warn" : "pass",
+      status: soulError ? "warn" : "pass",
       blocking: false,
-      detail:
-        soulWarn ??
-        (config.exists
+      detail: soulError
+        ? `Config OK (${paths.configHome.path}), but ${soulError.message}`
+        : config.exists
           ? `Valid config at ${configPath}.`
-          : `No config.json at ${paths.configHome.path} yet.`),
-      ...(soulWarn && {
-        hint: "Fix user soul.md encoding or clear it via `silvermoon set-soul --scope user --clear`.",
+          : `No config.json at ${paths.configHome.path} yet.`,
+      ...(soulError && {
+        hint:
+          soulError.code === "SOUL_NOT_A_FILE" ||
+          soulError.code === "SOUL_SYMLINK_FORBIDDEN"
+            ? "Remove or replace user soul.md manually with a regular file."
+            : "Fix user soul.md permissions or UTF-8 encoding, or run `silvermoon set-soul --clear`.",
       }),
     });
   }

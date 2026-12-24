@@ -1,4 +1,5 @@
 import { makeError } from "./errors.mjs";
+import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
 export const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -12,6 +13,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "template.defined",
   "wiki.updated",
   "task.created",
+  "task.tags.updated",
   "task.tower.set",
   "task.workspace.set",
   "task.activated",
@@ -143,6 +145,17 @@ export function compareTaskIds(a, b) {
 
 function cloneJson(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function validateStoredTags(values) {
+  const tags = normalizeTaskTags(values);
+  if (
+    tags.length !== values.length ||
+    tags.some((tag, index) => tag !== values[index])
+  ) {
+    throw new Error("Stored task tags must be normalized, unique and sorted.");
+  }
+  return tags;
 }
 
 function buildStageStateFromSpec(specStage) {
@@ -586,6 +599,7 @@ export function applyEventToRawState(rawState, ev) {
         id,
         title: p.title,
         kind: p.kind || "task",
+        tags: Object.hasOwn(p, "tags") ? validateStoredTags(p.tags) : [],
         description: p.description || "",
         parentId: p.parentId ? String(p.parentId) : null,
         blocksParent: p.parentId ? p.blocksParent !== false : false,
@@ -609,6 +623,24 @@ export function applyEventToRawState(rawState, ev) {
       if (task.parentId && task.blocksParent) {
         propagateBlockingChildChange(rawState, task, { invalidateGate: true });
       }
+      break;
+    }
+
+    case "task.tags.updated": {
+      const task = rawState.tasks.get(String(p.taskId));
+      if (!task) {
+        throw new Error(`Unknown task "${p.taskId}" in task.tags.updated.`);
+      }
+      const add = validateStoredTags(p.add);
+      const remove = new Set(validateStoredTags(p.remove));
+      if (add.some((tag) => remove.has(tag))) {
+        throw new Error("Cannot add and remove the same task tag.");
+      }
+      task.tags = normalizeTaskTags([
+        ...task.tags.filter((tag) => !remove.has(tag)),
+        ...add,
+      ]);
+      task.updatedAt = ev.ts;
       break;
     }
 
@@ -1134,6 +1166,11 @@ export function deserializeRawState(snapshot) {
     },
   );
   raw.tasks = new Map(cloneJson(snapshot.tasks || []));
+  for (const task of raw.tasks.values()) {
+    task.tags = Object.hasOwn(task, "tags")
+      ? validateStoredTags(task.tags)
+      : [];
+  }
   raw.directives = new Map();
   for (const d of cloneJson(snapshot.directives || [])) {
     raw.directives.set(d.id, d);

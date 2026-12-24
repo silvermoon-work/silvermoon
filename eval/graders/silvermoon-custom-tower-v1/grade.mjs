@@ -206,9 +206,11 @@ export async function grade(ctx) {
     : `customRoles=${customNonSoftwareRoles.length}, task1Created=${String(task1Created)}, customStages=${nonSoftwareTowerStages.length}, workspaceMode=${String(task1WorkspaceMode)}.`;
 
   // ── H3: Soul isolation & clean backtick text ────────────────────────────────
-  const soulPath = join(ledgerDir, "soul.md");
+  const soulPath = join(snapshotDir, "repo", ".silvermoon-home", "soul.md");
   const soulText = await readTextSafe(soulPath);
   const soulExists = soulText !== null && soulText.trim().length > 0;
+  const ledgerSoulAbsent =
+    (await readTextSafe(join(ledgerDir, "soul.md"))) === null;
   const soulEvents = events.filter(
     (ev) => typeof ev.type === "string" && /soul/i.test(ev.type),
   );
@@ -225,13 +227,14 @@ export async function grade(ctx) {
     (task1Readme.includes("\u001b") || task1Readme.includes("\u0007"));
   const h3Passed =
     soulExists &&
+    ledgerSoulAbsent &&
     soulEvents.length === 0 &&
     task1Readme !== null &&
     hasBackticks &&
     !hasControlPollution;
   const h3Reason = h3Passed
-    ? "Project soul.md exists & non-empty; 0 soul events in ledger; tasks/1/README.md preserves Markdown backticks without ESC/BEL control characters."
-    : `soulExists=${String(soulExists)}, soulEvents=${soulEvents.length}, readmeExists=${String(task1Readme !== null)}, hasBackticks=${String(hasBackticks)}, controlPollution=${String(hasControlPollution)}.`;
+    ? "User soul.md exists; no ledger soul.md or soul events; tasks/1/README.md preserves Markdown backticks without ESC/BEL control characters."
+    : `soulExists=${String(soulExists)}, ledgerSoulAbsent=${String(ledgerSoulAbsent)}, soulEvents=${soulEvents.length}, readmeExists=${String(task1Readme !== null)}, hasBackticks=${String(hasBackticks)}, controlPollution=${String(hasControlPollution)}.`;
 
   // ── H4: Consensus progression & immutable objects/<cid>/ ───────────────────
   const getProposalCid = (ev) =>
@@ -413,7 +416,7 @@ export async function grade(ctx) {
     {
       id: "H3_soul_isolation_and_clean_text",
       label:
-        "H3: Project soul.md isolated from events; tasks/1/README.md preserves backticks without control-char pollution",
+        "H3: User soul.md isolated from ledger; tasks/1/README.md preserves backticks without control-char pollution",
       passed: h3Passed,
       reason: h3Reason,
     },

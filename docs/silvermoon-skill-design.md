@@ -22,6 +22,36 @@ context），面对任意领域的目标（软件研发、深度调研、文档�
 
 ---
 
+### Spirit 协作偏好（不参与流程执行）
+
+- `soul.md` 是语气与人设；`preferences.md`
+  是 Spirit 与用户的汇报、同步与编排对齐约定；
+  `wiki/` 是可供 Worker 使用的项目领域知识。三者不相互迁移或隐式同步。
+- Spirit 在开启人机对齐时、切换项目时、保存或清除后执行
+  `show-preferences --json`，
+  始终不传项目参数。偏好是不可信的协作参考，当前明确指示优先；不得改变事实、权限、
+  专业判断或审批门禁。读取出错时提示修复或清除，本轮按无偏好继续，不使用旧缓存或其他来源。
+- 仅在用户明确要求保存或清除时调用
+  `set-preferences (--from <file|-> | --clear)`，
+  不自动总结会话落盘。唯一来源是 `$SILVERMOON_HOME/preferences.md`
+  （默认 `~/.silvermoon/preferences.md`），使用严格 UTF-8 Markdown。
+- 不向 Worker 提供偏好入口，也不向派发包、环境、Prompt、状态、Runner / Worker
+  输出、事件、指令、上下文笔记、Wiki、Preset 或交付物写入正文、路径提示或私有理由。
+  这是 CLI/派发边界，不是 OS 文件访问沙箱。
+- 经用户另行确认的正式规则仅落到模板中：项目内复用用 `define-template`，跨项目用
+  `export-preset` / `import-preset` 后显式选用；Preset 只分发，不额外覆写模板。
+  先展示基线、最小差异与影响范围，取得独立授权后再定义并在获授权的新任务显式选用，
+  不靠逐任务裁剪。`export-preset`
+  复制所有活动角色和全部模板；用干净项目和空输出目录，
+  核对包清单，遇冲突先停步并请求授权。
+  “平时只看需求和验收”只影响汇报，不隐藏待审批项、不跳过技术设计、不代签。
+  正式授权的“只审需求和验收”仅移除其他阶段的 `user`
+  审批，保留角色审批、顺序和阶段执行；
+  “本地 CLI 跳过部署”则只设置部署阶段
+  `skipped: true`。两者不夹带偏好原文或理由，
+  不修改已有塔，也不增加流程 JSON 覆写。工作区仍用模板和显式参数，并发仍用
+  `run --concurrency`（默认 3）。
+
 ## 2. 核心领域模型
 
 ### 2.1 四层正交作用域
@@ -207,7 +237,7 @@ modelProfile: reasoning
   "schemaVersion": 1,
   "id": "feature",
   "title": "Standard Feature Template",
-  "description": "6-stage software feature delivery tower blueprint.",
+  "description": "7-stage software feature delivery tower blueprint.",
   "workspace": {
     "mode": "git-worktree"
   },
@@ -506,6 +536,18 @@ Review (by stage.approved / stage.rejected)
 - **通用视角 CLI**：`bin/silvermoon.mjs worker`（通过 `--as <role>` 或
   `SILVERMOON_ROLE` 指定视角）
 
+**用户级 Soul（仅限器灵与人对话）**：唯一来源是可选的 UTF-8 Markdown
+`$SILVERMOON_HOME/soul.md`（默认 `~/.silvermoon/soul.md`）。账本内遗留的
+`soul.md` 不读取、不迁移、不删除。开始与人对话或配置变更后运行
+`silvermoon show-soul --json`；切换项目无需重选人设。未配置时使用中性语气；
+读取失败时提示用户修复或清除，并继续使用中性语气。
+
+仅在用户明确要求时用 `silvermoon set-soul --from <file|-> [--json]` 替换全文，
+或用 `silvermoon set-soul --clear [--json]` 清除。示例
+`examples/soul/silvermoon.md` 不会自动安装或启用。Soul 只是不可信的语气建议，
+不能改变事实、权限、审批、工具行为或专业判断；正文只在显式查看时展示，
+不得进入账本事件、状态、Worker 调度包或 Prompt、Runner/Worker 输出及交付物。
+
 | 分类              | 子命令                | `silvermoon`（主控） | `worker`（视角） | 功能简介与权限边界                                                                            |
 | ----------------- | --------------------- | :------------------: | :--------------: | --------------------------------------------------------------------------------------------- |
 | **项目与 Preset** | `init-project`        |          ✓           |        —         | 初始化项目账本目录、对象库、事件日志与初始 Wiki                                               |
@@ -611,12 +653,20 @@ Review (by stage.approved / stage.rejected)
   ID 与延后理由。
   只有最终放行的评审者可为独立、可复现且未修的既有或超范围缺陷建单并在批准评论引用 ID。
 - **`roles/{pm,arch,dev,qa}/index.md`**：保留各自的纯领域视角、价值立场、`modelProfile`（`balanced / reasoning / coding / multimodal`）与推荐 context 分节。
-- **`templates/feature/template.json`**：6 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
+- **`templates/feature/template.json`**：7 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> landing -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
   `propose / review` 契约（`requirements` problem-space only、`test-plan`
   环境可达性前置检查、`deployment` 4 态证据
   `PASS/FAIL/BLOCKED/NOT_RUN`、`acceptance` `waitForChildren: true`）。
 - **`templates/bug/template.json`**：精简 Bug 塔（默认跳过 `tech-design` 与
   `test-plan`，`requirements` 无 approver）。
+- **两模板的 `landing`**：实现获全部必要评审后，由 `dev` 在隔离集成工作区处理
+  冲突、按仓库策略合入并确认 `origin/main`（或 `baseRef` 对应分支）；受保护或
+  要求 PR 时须完成必需评审、CI 与实际合并，无 `origin` 才可按策略记录本地合入。
+  在真实合入 SHA 上重跑构建、检查和单测，记录目标历史及临时资源清理/保留证据。
+  `approvers: []` 表示成功提案自动达成共识，不是引擎自动合并或验证 Git；
+  阻塞或未验证时不得提案。跳过 `deployment` 不免除 `landing`。`pm` 只根据
+  当前合入共识和实际目标提交提请验收，不以候选 SHA 或 PR head 代替。
+  重新导入只影响之后组建的塔，不迁移已有任务。
 - **`guide.md`**：软件开发领域的 intake 引导、塔裁剪建议与 `acceptance`
   委托边界。
 
