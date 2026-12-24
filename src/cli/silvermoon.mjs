@@ -8,6 +8,7 @@ import {
   activateTask,
   addDirective,
   approveStage,
+  archiveProject,
   assertStorage,
   closeTask,
   compareTaskIds,
@@ -59,6 +60,7 @@ import {
   resolvePreferences,
   resolveSoul,
   resolveStorage,
+  restoreProject,
   resumeRunner,
   retireRole,
   runDoctor,
@@ -105,6 +107,8 @@ Top-Level Namespaces:
 Master Commands:
   Project & Preset:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
+    archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
+    restore-project     --from <archive-path> [--slug <new-slug>] [--json]
     import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
@@ -408,6 +412,117 @@ function validateCloseTaskOptions(flags, args) {
   return { taskId, resolution };
 }
 
+async function runProjectArchiveCli(command, args) {
+  const archiving = command === "archive-project";
+  const json = args.includes("--json");
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(
+      archiving
+        ? "Usage: silvermoon archive-project --project <slug> [--out <path>] [--keep-source] [--json]\nStop the Runner and other project writers first. The verified .tar.gz defaults to <archiveDir>/<slug>-<YYYY-MM-DD>[-HHMMSS].tar.gz (UTC). Existing files are never overwritten. By default, clean eligible worktrees and the active ledger are removed; --keep-source only makes a backup."
+        : "Usage: silvermoon restore-project --from <archive-path> [--slug <new-slug>] [--json]\nVerify and replay the ledger into <dataDir>/projects/<slug>. The default slug comes from the archive. Existing targets are never overwritten; worktrees are not restored.",
+    );
+    return;
+  }
+  try {
+    let values;
+    try {
+      const options = archiving
+        ? {
+            project: { type: "string" },
+            out: { type: "string" },
+            "keep-source": { type: "boolean" },
+          }
+        : { from: { type: "string" }, slug: { type: "string" } };
+      const parsed = parseStrictArgs({
+        args,
+        options: { ...options, json: { type: "boolean" } },
+        strict: true,
+        tokens: true,
+      });
+      const seen = new Set();
+      for (const token of parsed.tokens) {
+        if (
+          token.kind !== "option" ||
+          seen.has(token.name) ||
+          token.inlineValue
+        )
+          throw new Error(
+            "Use each supported option at most once, without inline values.",
+          );
+        seen.add(token.name);
+      }
+      values = parsed.values;
+      if (!(archiving ? values.project : values.from))
+        throw new Error(
+          archiving
+            ? "Missing required --project <slug>."
+            : "Missing required --from <archive-path>.",
+        );
+    } catch (error) {
+      throw Object.assign(new Error(error.message), {
+        code: "INVALID_ARGUMENT",
+        phase: "arguments",
+      });
+    }
+    const result = archiving
+      ? await archiveProject({
+          project: values.project,
+          out: values.out,
+          keepSource: values["keep-source"],
+        })
+      : await restoreProject({ from: values.from, slug: values.slug });
+    if (json) console.log(JSON.stringify({ ok: true, command, ...result }));
+    else if (!archiving)
+      console.log(
+        `Restored ${result.slug} to ${result.ledgerDir} (sequence ${result.latestSeq}).`,
+      );
+    else
+      console.log(
+        `Verified archive: ${result.archivePath}. ${result.sourceRemoved ? "Active ledger removed." : "Source retained."}`,
+      );
+  } catch (error) {
+    const {
+      code,
+      phase,
+      message,
+      archivePath,
+      verified,
+      sourceRemoved,
+      cleanup,
+      residualPath,
+    } = error;
+    if (json)
+      console.log(
+        JSON.stringify({
+          ok: false,
+          command,
+          code,
+          phase,
+          message,
+          archivePath,
+          verified,
+          sourceRemoved,
+          cleanup,
+          residualPath,
+        }),
+      );
+    else {
+      console.error(`[${code}] ${message}`);
+      if (archivePath)
+        console.error(
+          `Verified archive: ${archivePath}. ${sourceRemoved ? "Active ledger removed." : "Active ledger retained."}`,
+        );
+      if (cleanup?.blocked.length)
+        console.error(
+          `Worktree cleanup: ${cleanup.blocked.map(({ taskId, code }) => `${taskId ?? "unknown"}: ${code}`).join(", ")}.`,
+        );
+      if (residualPath)
+        console.error(`Inspect residual data at ${residualPath}.`);
+    }
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const rawArgv = process.argv.slice(2);
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
@@ -420,6 +535,10 @@ async function main() {
   }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "archive-project" || rawArgv[0] === "restore-project") {
+    await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
   if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {

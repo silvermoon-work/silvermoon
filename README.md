@@ -33,7 +33,35 @@ under `dataDir`. An explicit `--ledger` takes precedence over
 Relative ledger overrides are resolved from the calling directory and do not
 change the other roots. `silvermoon doctor --json` reports the effective paths,
 their sources, and configuration problems without creating directories.
-`archiveDir` is reserved for future archive and restore commands.
+
+### Offline project archives
+
+```sh
+silvermoon archive-project --project demo --keep-source
+silvermoon archive-project --project demo --out ./demo.tar.gz --json
+silvermoon restore-project --from ./demo.tar.gz --slug demo-restored --json
+```
+
+Stop the Runner, external writers (including older Silvermoon versions), and
+checkout users first. An unknown or stale Runner status blocks archiving.
+Without `--out`, Silvermoon writes `<archiveDir>/<slug>-YYYY-MM-DD.tar.gz` (UTC,
+with a `-HHMMSS` fallback); it never overwrites a file. These commands use the
+configured `dataDir` and ignore `SILVERMOON_LEDGER`.
+
+The archive is verified before any cleanup. It preserves ledger history and
+artifacts, not the Git repository, worktrees, local preferences, or rebuildable
+snapshots. `--keep-source` leaves the ledger and even dirty worktrees alone.
+Otherwise, Silvermoon removes only verified clean, merged worktrees of terminal
+tasks, then removes the active ledger. A cleanup failure reports the verified
+archive and what was removed; inspect the reported blockers or residual path
+before retrying. Do not manually remove maintenance markers until you have
+verified that no process owns them and checked the archive and source state.
+
+Restore replays the history into a new project, using the archived slug unless
+`--slug` is supplied. Even an empty existing target is refused. Restore does not
+recreate worktrees or start the Runner. Check repository paths and task branches
+before resuming work. Use trusted local storage and treat archives as private:
+checksums detect corruption, not provenance.
 
 Git task checkouts live at `<worktreeDir>/<slug>/task-<id>`. Stop the project
 Runner and any external users of the checkout before cleanup:

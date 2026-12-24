@@ -9,6 +9,10 @@ export * from "./validate.mjs";
 export * from "./tower.mjs";
 export * from "./events.mjs";
 export {
+  guardProjectAccess,
+  withProjectWriter,
+} from "./project-maintenance.mjs";
+export {
   formatRunnerStatus,
   inspectRunner,
   RUNNER_LOCK_FILENAME,
@@ -16,6 +20,7 @@ export {
 export * from "./context.mjs";
 export * from "./workspace.mjs";
 export { pruneTaskWorktree } from "./prune-worktrees.mjs";
+export { archiveProject, restoreProject } from "./project-archive.mjs";
 export * from "./prompt.mjs";
 export {
   formatRoleSkillIssue,

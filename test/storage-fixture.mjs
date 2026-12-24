@@ -73,8 +73,9 @@ export function installFault(root, install, args = {}) {
     `
 import fs from "node:fs";
 import cp from "node:child_process";
+import net from "node:net";
 import { syncBuiltinESMExports } from "node:module";
-(${install.toString()})(fs, cp, ${JSON.stringify(args)});
+(${install.toString()})(fs, cp, ${JSON.stringify(args)}, net);
 syncBuiltinESMExports();
 `,
   );
@@ -83,7 +84,7 @@ syncBuiltinESMExports();
 
 export async function worktreeFixture(
   t,
-  { externalParent, baseRef, adapterSource } = {},
+  { externalParent, baseRef, adapterSource, managed = false } = {},
 ) {
   const root = tempRoot(t, "lifecycle");
   const home = join(root, "home");
@@ -91,8 +92,10 @@ export async function worktreeFixture(
   const worktreeDir = externalParent
     ? tempRoot(t, "smw", externalParent)
     : join(root, "trees");
-  const ledger = join(root, "ledger-not-slug");
   const slug = "sample";
+  const ledger = managed
+    ? join(root, "data", "projects", slug)
+    : join(root, "ledger-not-slug");
   const adapter = join(root, "adapter.mjs");
   mkdirSync(home);
   writeFileSync(

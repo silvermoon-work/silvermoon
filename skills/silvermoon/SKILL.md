@@ -110,8 +110,34 @@ dual-loop Runner (`silvermoon run`).
 remains the home for config, Soul, and preferences. Data defaults to that home;
 worktrees and archives default to `worktrees` and `archives` under the data
 root. `--ledger` and `SILVERMOON_LEDGER` override project ledger selection, not
-the other roots. `archiveDir` is configuration only; archive and restore are not
-implemented.
+the other roots.
+
+For offline backup or migration (Master only):
+
+```sh
+silvermoon archive-project --project demo --keep-source --json
+silvermoon archive-project --project demo --out ./demo.tar.gz
+silvermoon restore-project --from ./demo.tar.gz --slug demo-restored --json
+```
+
+Both commands use the configured `dataDir`, not `SILVERMOON_LEDGER`. Stop the
+Runner, other writers (including older versions), and checkout users first.
+Unknown, stale, and live Runner states block archive. Without `--out`, the
+archive is written to `<archiveDir>/<slug>-YYYY-MM-DD.tar.gz` (UTC, optionally
+with `-HHMMSS`); existing files are never overwritten. `--keep-source` verifies
+the backup without touching the active ledger or worktrees. Default archive
+verifies before attempting cleanup and only removes known, clean, merged
+worktrees of terminal tasks before retiring the ledger. A cleanup error can
+still leave a verified archive; check the reported path and cleanup status
+before retrying. Do not clear residual markers until their ownership and the
+archive/source state are verified.
+
+Restore replays the ledger under the archived slug (or `--slug`), refuses all
+existing targets and does not recreate worktrees or start the Runner. Verify
+workspace paths and task branches before resuming. Archive on trusted local
+storage; the package may contain private data, and checksums are not
+authentication. Git worktrees, repositories, snapshots, and user configuration
+are not backed up.
 
 Stop the Runner and any external checkout users before changing worktree roots
 or reclaiming space. Preview a single completed or closed task with

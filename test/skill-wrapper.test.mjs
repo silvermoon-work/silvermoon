@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { cliEnv } from "./cli-env.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -28,7 +29,7 @@ function runWrapper(args, { env = {}, input } = {}) {
     cwd: repoRoot,
     encoding: "utf8",
     shell: false,
-    env: { ...process.env, ...env },
+    env: cliEnv({ SILVERMOON_HOME: join(tmpDir, "home"), ...env }),
     ...(input !== undefined ? { input } : {}),
   });
 }

@@ -6,6 +6,7 @@ import {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
+  guardProjectAccess,
   clearWorktreeInUse,
   computeNextAction,
   formatDoctorHuman,
@@ -299,6 +300,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     }
 
     const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
+    const { check } = guardProjectAccess(ledgerDir);
 
     const summary = await withExclusiveLock(
       runnerLockPath,
@@ -484,6 +486,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
       },
       {
         timeoutMs: 2_000,
+        validate: check,
         leaseMs: 60_000,
         renewIntervalMs: 5_000,
         runnerInfo: { adapter: adapterInfo.id, concurrency },

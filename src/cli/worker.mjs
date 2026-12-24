@@ -1,6 +1,7 @@
 import {
   approveStage,
   cleanupDraftDir,
+  withProjectWriter,
   commitContextFromDraft,
   configureTower,
   createTask,
@@ -372,7 +373,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
         const fromDir = getFlagString(flags, "from");
         if (!fromDir)
           throw new Error("cleanup-draft requires --from <draftDir>.");
-        const res = cleanupDraftDir(fromDir);
+        const res = await withProjectWriter(ledgerDir, () =>
+          cleanupDraftDir(fromDir),
+        );
         printOutput(flags, { ok: true, ...res });
         break;
       }

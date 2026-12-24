@@ -243,7 +243,7 @@ export async function initContextInDraft({
   };
 }
 
-export async function prepareDraftDir({
+async function prepareDraftDirImpl({
   ledgerDir,
   task,
   role,
@@ -305,7 +305,7 @@ export async function prepareDraftDir({
   };
 }
 
-export async function commitContextFromDraft({
+async function commitContextFromDraftImpl({
   ledgerDir,
   taskId,
   role,
@@ -401,6 +401,9 @@ export async function commitContextFromDraft({
   return res;
 }
 
+export const prepareDraftDir = projectWriter(prepareDraftDirImpl);
+export const commitContextFromDraft = projectWriter(commitContextFromDraftImpl);
+
 export function cleanupDraftDir(draftDir) {
   const abs = resolve(draftDir);
   if (existsSync(abs)) {
@@ -408,3 +411,4 @@ export function cleanupDraftDir(draftDir) {
   }
   return { draftDir: abs, removed: true };
 }
+import { projectWriter } from "./project-maintenance.mjs";

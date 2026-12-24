@@ -459,6 +459,12 @@ function assertWorkspaceReadyForActivation(ws) {
 // ============================================================================
 
 export async function initProject({ ledgerDir, slug, goal }) {
+  return withProjectInitialization(ledgerDir, () =>
+    initializeProject({ ledgerDir, slug, goal }),
+  );
+}
+
+async function initializeProject({ ledgerDir, slug, goal }) {
   const absLedger = resolve(ledgerDir);
   if (isLedgerInitialized(absLedger)) {
     throw new Error(`Project ledger already initialized: ${absLedger}`);
@@ -517,7 +523,7 @@ function validatePresetRoleTrees(presetDir) {
   return directories;
 }
 
-export async function importPreset({
+async function importPresetImpl({
   ledgerDir,
   presetRef,
   skillRoot,
@@ -755,7 +761,7 @@ export async function importPreset({
   return { ...result, seq: events[0].seq };
 }
 
-export async function exportPreset({
+async function exportPresetImpl({
   ledgerDir,
   outputDir,
   id,
@@ -837,7 +843,7 @@ export async function exportPreset({
   };
 }
 
-export async function defineRole({
+async function defineRoleImpl({
   ledgerDir,
   fromDir,
   id,
@@ -980,7 +986,7 @@ export async function syncRoleModels({
   return { ...result, eventCount: events.length };
 }
 
-export async function defineTemplate({ ledgerDir, fromDir, id }) {
+async function defineTemplateImpl({ ledgerDir, fromDir, id }) {
   const absLedger = resolve(ledgerDir);
   const absFrom = resolve(fromDir);
   const meta = readTemplateFromDir(absFrom, { id });
@@ -1031,7 +1037,7 @@ export async function defineTemplate({ ledgerDir, fromDir, id }) {
 // 2. CreateTask
 // ============================================================================
 
-export async function createTask({
+async function createTaskImpl({
   ledgerDir,
   actor = "silvermoon",
   isWorker = false,
@@ -1908,7 +1914,7 @@ export async function updateStage({
 // 6. SubmitProposal
 // ============================================================================
 
-export async function proposeStage({
+async function proposeStageImpl({
   ledgerDir,
   role,
   taskId,
@@ -2320,7 +2326,7 @@ export async function rejectStage({
 // 8. CommitKnowledge: prepareWikiDraft & updateWiki (Isolated Draft CAS)
 // ============================================================================
 
-export async function prepareWikiDraft({ ledgerDir, draftDir = null }) {
+async function prepareWikiDraftImpl({ ledgerDir, draftDir = null }) {
   const absLedger = resolve(ledgerDir);
   const state = loadLedgerState(absLedger);
   const baseCid = state.wiki?.cid || null;
@@ -2346,7 +2352,7 @@ export async function prepareWikiDraft({ ledgerDir, draftDir = null }) {
   };
 }
 
-export async function updateWiki({
+async function updateWikiImpl({
   ledgerDir,
   actor = "silvermoon",
   fromDir,
@@ -2423,6 +2429,15 @@ export async function updateWiki({
 // Helper: list available builtin + imported presets
 // ============================================================================
 
+export const importPreset = projectWriter(importPresetImpl);
+export const exportPreset = projectWriter(exportPresetImpl);
+export const defineRole = projectWriter(defineRoleImpl);
+export const defineTemplate = projectWriter(defineTemplateImpl);
+export const createTask = projectWriter(createTaskImpl);
+export const proposeStage = projectWriter(proposeStageImpl);
+export const prepareWikiDraft = projectWriter(prepareWikiDraftImpl);
+export const updateWiki = projectWriter(updateWikiImpl);
+
 export function listAvailablePresets({ ledgerDir, skillRoot }) {
   const state =
     ledgerDir && isLedgerInitialized(ledgerDir)
@@ -2455,3 +2470,7 @@ export function listAvailablePresets({ ledgerDir, skillRoot }) {
   }
   return { builtin, imported };
 }
+import {
+  projectWriter,
+  withProjectInitialization,
+} from "./project-maintenance.mjs";

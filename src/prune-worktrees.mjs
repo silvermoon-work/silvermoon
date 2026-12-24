@@ -8,6 +8,7 @@ import {
   withExclusiveLock,
 } from "./events.mjs";
 import { isCanonicalTaskId, isTerminalStatus } from "./tower.mjs";
+import { guardProjectAccess } from "./project-maintenance.mjs";
 import {
   assertWorktreeIdle,
   getTaskWorktreePath,
@@ -244,6 +245,20 @@ export async function pruneTaskWorktree({
   dryRun = false,
   cwd = process.cwd(),
 }) {
+  return runPrune({ storage, taskId, dryRun, cwd });
+}
+
+export function pruneUnderArchiveLocks({
+  storage,
+  taskId,
+  dryRun,
+  cwd,
+  check,
+}) {
+  return runPrune({ storage, taskId, dryRun, cwd, check });
+}
+
+async function runPrune({ storage, taskId, dryRun, cwd, check }) {
   const result = {
     ok: false,
     taskId,
@@ -262,7 +277,18 @@ export async function pruneTaskWorktree({
       );
     const ledger = requireLedger(storage);
     assertLedgerInitialized(ledger);
-    const withLedger = (fn) => withExclusiveLock(getLedgerLockPath(ledger), fn);
+    const validate = check ?? guardProjectAccess(ledger).check;
+    const withLedger = (fn) =>
+      check
+        ? fn()
+        : withExclusiveLock(getLedgerLockPath(ledger), fn, { validate });
+    const withRunner = (fn) =>
+      check
+        ? fn()
+        : withExclusiveLock(join(ledger, ".runner.lock"), fn, {
+            timeoutMs: 200,
+            validate,
+          });
     const inspect = () => {
       const state = loadLedgerState(ledger);
       const task = state.tasks.get(String(taskId));
@@ -316,92 +342,86 @@ export async function pruneTaskWorktree({
         ...verifyMerged(ctx, task, meta, registration),
       };
     };
-    const outcome = await withExclusiveLock(
-      join(ledger, ".runner.lock"),
-      async () => {
-        const initial = await withLedger(inspect);
-        const preflight = await withRepositoryLock(initial.meta, () =>
-          evaluate(initial),
-        );
-        if (dryRun) {
-          if (preflight.recovery) result.removed = true;
-          if (initial.meta.phase === "removed") result.pruned = true;
-          return initial.meta.phase === "removed"
-            ? "alreadyRemoved"
-            : "eligible";
+    const outcome = await withRunner(async () => {
+      const initial = await withLedger(inspect);
+      const preflight = await withRepositoryLock(initial.meta, () =>
+        evaluate(initial),
+      );
+      if (dryRun) {
+        if (preflight.recovery) result.removed = true;
+        if (initial.meta.phase === "removed") result.pruned = true;
+        return initial.meta.phase === "removed" ? "alreadyRemoved" : "eligible";
+      }
+      return withLedger(async () => {
+        const final = inspect();
+        if (JSON.stringify(final.meta) !== JSON.stringify(initial.meta)) {
+          throw mismatch(
+            final.ctx.worktreePath,
+            "worktree metadata changed after preflight",
+          );
         }
-        return withLedger(async () => {
-          const final = inspect();
-          if (JSON.stringify(final.meta) !== JSON.stringify(initial.meta)) {
+        return withRepositoryLock(final.meta, () => {
+          // Reread under both locks; acquiring the repository lock can wait.
+          const current = inspect();
+          const { ctx, meta } = current;
+          if (JSON.stringify(meta) !== JSON.stringify(final.meta)) {
             throw mismatch(
-              final.ctx.worktreePath,
-              "worktree metadata changed after preflight",
+              ctx.worktreePath,
+              "worktree metadata changed while locking the repository",
             );
           }
-          return withRepositoryLock(final.meta, () => {
-            // Reread under both locks; acquiring the repository lock can wait.
-            const current = inspect();
-            const { ctx, meta } = current;
-            if (JSON.stringify(meta) !== JSON.stringify(final.meta)) {
-              throw mismatch(
-                ctx.worktreePath,
-                "worktree metadata changed while locking the repository",
-              );
-            }
-            const proof = evaluate(current);
-            if (JSON.stringify(proof) !== JSON.stringify(preflight)) {
-              throw mismatch(
-                ctx.worktreePath,
-                "Git evidence changed after preflight",
-              );
-            }
-            if (meta.phase === "removed") {
-              result.removed = true;
-              result.pruned = true;
-              return "alreadyRemoved";
-            }
-            if (!proof.recovery) {
-              Object.assign(meta, {
-                phase: "removing",
-                headOid: proof.headOid,
-                targetOid: proof.targetOid,
-              });
-              writeWorkspaceRecord(ctx.metaPath, meta);
-              const check = inspect();
-              const evidence = evaluate(check);
-              if (
-                JSON.stringify(check.meta) !== JSON.stringify(meta) ||
-                JSON.stringify(evidence) !== JSON.stringify(proof)
-              ) {
-                throw mismatch(
-                  ctx.worktreePath,
-                  "worktree changed immediately before removal",
-                );
-              }
-              git(
-                meta.repoPath,
-                ["worktree", "remove", "--", ctx.worktreePath],
-                { path: ctx.worktreePath },
-              );
-              assertRemoved(ctx, meta);
-            }
+          const proof = evaluate(current);
+          if (JSON.stringify(proof) !== JSON.stringify(preflight)) {
+            throw mismatch(
+              ctx.worktreePath,
+              "Git evidence changed after preflight",
+            );
+          }
+          if (meta.phase === "removed") {
             result.removed = true;
-            if (meta.phase !== "prunePending")
-              writeWorkspaceRecord(ctx.metaPath, {
-                ...meta,
-                phase: "prunePending",
-              });
-            assertPruneIsolated(meta.repoPath);
-            git(meta.repoPath, ["worktree", "prune", "--expire", "never"]);
-            assertRemoved(ctx, meta);
             result.pruned = true;
-            writeWorkspaceRecord(ctx.metaPath, { ...meta, phase: "removed" });
-            return "removed";
-          });
+            return "alreadyRemoved";
+          }
+          if (!proof.recovery) {
+            Object.assign(meta, {
+              phase: "removing",
+              headOid: proof.headOid,
+              targetOid: proof.targetOid,
+            });
+            writeWorkspaceRecord(ctx.metaPath, meta);
+            const check = inspect();
+            const evidence = evaluate(check);
+            if (
+              JSON.stringify(check.meta) !== JSON.stringify(meta) ||
+              JSON.stringify(evidence) !== JSON.stringify(proof)
+            ) {
+              throw mismatch(
+                ctx.worktreePath,
+                "worktree changed immediately before removal",
+              );
+            }
+            validate();
+            git(meta.repoPath, ["worktree", "remove", "--", ctx.worktreePath], {
+              path: ctx.worktreePath,
+            });
+            assertRemoved(ctx, meta);
+          }
+          result.removed = true;
+          if (meta.phase !== "prunePending")
+            writeWorkspaceRecord(ctx.metaPath, {
+              ...meta,
+              phase: "prunePending",
+            });
+          assertPruneIsolated(meta.repoPath);
+          validate();
+          git(meta.repoPath, ["worktree", "prune", "--expire", "never"]);
+          assertRemoved(ctx, meta);
+          result.pruned = true;
+          writeWorkspaceRecord(ctx.metaPath, { ...meta, phase: "removed" });
+          return "removed";
         });
-      },
-      { timeoutMs: 200 },
-    );
+      });
+    });
     return { ...result, ok: true, status: outcome };
   } catch (err) {
     const reason =

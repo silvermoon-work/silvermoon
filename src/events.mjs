@@ -4,6 +4,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -16,6 +17,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { RESTORE_MARKER, withProjectWriter } from "./project-maintenance.mjs";
 import { parseRunnerLockBytes, readRunnerLockBytes } from "./runner-status.mjs";
 import {
   applyEventsToRawState,
@@ -61,13 +63,18 @@ export function getLedgerLockPath(ledgerDir) {
 }
 
 export function isLedgerInitialized(ledgerDir) {
-  return existsSync(getEventsDir(ledgerDir));
+  return (
+    !lstatSync(join(ledgerDir, RESTORE_MARKER), { throwIfNoEntry: false }) &&
+    existsSync(getEventsDir(ledgerDir))
+  );
 }
 
 export function assertLedgerInitialized(ledgerDir) {
   const eventsDir = getEventsDir(ledgerDir);
-  if (!existsSync(eventsDir)) {
-    throw new Error(`Project ledger not initialized (missing ${eventsDir}).`);
+  if (!isLedgerInitialized(ledgerDir)) {
+    throw new Error(
+      `Project ledger not initialized or restore is incomplete: ${eventsDir}.`,
+    );
   }
 }
 
@@ -167,8 +174,8 @@ export function cleanupResidualTempFiles(ledgerDir) {
  * 3. Manifest consistency: enumerates sealed segments BEFORE and AFTER reading; if a concurrent rotation
  *    changed the segment manifest mid-read (or caused ENOENT), retries until a consistent snapshot is observed.
  */
-function readAllEventsVerified(ledgerDir) {
-  assertLedgerInitialized(ledgerDir);
+function readAllEventsVerified(ledgerDir, restoring = false) {
+  if (!restoring) assertLedgerInitialized(ledgerDir);
   const maxAttempts = 8;
   let lastError = null;
   let prevErrorMsg = null;
@@ -266,8 +273,8 @@ export function readEventsAfter(ledgerDir, afterSeq = 0) {
   return all.filter((ev) => ev.seq > afterSeq);
 }
 
-export function readEvents(ledgerDir) {
-  return readAllEventsVerified(ledgerDir);
+export function readEvents(ledgerDir, { restoring = false } = {}) {
+  return readAllEventsVerified(ledgerDir, restoring);
 }
 
 export function getLatestSeq(ledgerDir) {
@@ -321,15 +328,40 @@ export function writeSnapshot(ledgerDir, rawState) {
   return targetPath;
 }
 
-export function loadLedgerState(ledgerDir, { upToSeq } = {}) {
-  assertLedgerInitialized(ledgerDir);
+export const PROJECT_IDENTITY_FILE = ".project-identity.json";
+
+export function applyProjectIdentity(ledgerDir, state) {
+  const stat = lstatSync(join(ledgerDir, PROJECT_IDENTITY_FILE), {
+    throwIfNoEntry: false,
+  });
+  if (!stat || !state.project) return state;
+  if (!stat.isFile() || stat.size > 4096)
+    throw new Error("Invalid local project identity file.");
+  const identity = JSON.parse(
+    readFileSync(join(ledgerDir, PROJECT_IDENTITY_FILE), "utf8"),
+  );
+  if (
+    identity?.version !== 1 ||
+    identity.historySlug !== state.project.slug ||
+    identity.slug !== basename(realpathSync(ledgerDir))
+  )
+    throw new Error(
+      "Local project identity does not match ledger history or directory.",
+    );
+  return { ...state, project: { ...state.project, slug: identity.slug } };
+}
+
+export function loadLedgerState(
+  ledgerDir,
+  { upToSeq, restoring = false } = {},
+) {
   const cap = upToSeq === undefined ? Infinity : upToSeq;
   // Always verify full physical segment boundaries & sequence continuity before filtering!
-  const allEvents = readAllEventsVerified(ledgerDir);
+  const allEvents = readAllEventsVerified(ledgerDir, restoring);
   const snapshot = readLatestSnapshot(ledgerDir, cap);
   const minSeq = snapshot ? snapshot.seq : 0;
   const deltaEvents = allEvents.filter((e) => e.seq > minSeq && e.seq <= cap);
-  return reduceEvents(deltaEvents, snapshot);
+  return applyProjectIdentity(ledgerDir, reduceEvents(deltaEvents, snapshot));
 }
 
 function sleepSync(ms) {
@@ -403,6 +435,9 @@ export function resolveFlockPath(lockPath) {
 
 function tryPosixFlock(lockPath) {
   const flockFile = resolveFlockPath(lockPath);
+  const existing = lstatSync(flockFile, { throwIfNoEntry: false });
+  if (existing && (!existing.isFile() || existing.nlink !== 1))
+    throw new Error("Unsafe flock file.");
   return new Promise((resolveAttempt, rejectAttempt) => {
     const pyScript = `import fcntl, sys
 f = open(sys.argv[1], "a+")
@@ -419,6 +454,7 @@ sys.stdin.read()
     });
     let out = "";
     let settled = false;
+    let closed = false;
     const finish = (val, err = null) => {
       if (settled) return;
       settled = true;
@@ -429,7 +465,14 @@ sys.stdin.read()
       out += String(chunk);
       if (out.includes("LOCKED")) {
         finish({
+          check() {
+            if (closed || child.exitCode !== null || child.signalCode !== null)
+              throw new Error(
+                "POSIX flock helper exited while holding the lock.",
+              );
+          },
           async release() {
+            if (closed) return;
             await new Promise((done) => {
               child.once("close", () => done());
               try {
@@ -448,11 +491,23 @@ sys.stdin.read()
     });
     child.on("error", (err) => finish(null, err));
     child.on("close", (code) => {
+      closed = true;
       if (code === 11) finish(null);
       else
         finish(null, new Error(`POSIX flock helper exited with code ${code}`));
     });
   });
+}
+
+export async function withOsMutex(lockPath, fn, { timeoutMs = 0 } = {}) {
+  const lock = await acquireOsMutex(lockPath, timeoutMs);
+  const check = () => lock.check?.();
+  try {
+    check();
+    return await fn(check);
+  } finally {
+    await lock.release();
+  }
 }
 
 /**
@@ -511,10 +566,17 @@ export async function withExclusiveLock(
     leaseMs = 60_000,
     renewIntervalMs = 0,
     runnerInfo,
+    validate,
   } = {},
 ) {
-  mkdirSync(resolve(lockPath, ".."), { recursive: true });
+  if (!validate) mkdirSync(resolve(lockPath, ".."), { recursive: true });
   const osLock = await acquireOsMutex(lockPath, timeoutMs);
+  try {
+    validate?.();
+  } catch (error) {
+    await osLock.release();
+    throw error;
+  }
   const ownerToken = randomUUID();
   const createdAt = new Date().toISOString();
   const runnerFields = runnerInfo
@@ -632,51 +694,65 @@ export async function transact(
   const lockPath = getLedgerLockPath(ledgerDir);
   const segSize = resolveSegmentSize(segmentSize);
 
-  return withExclusiveLock(lockPath, async () => {
-    cleanupResidualTempFiles(ledgerDir);
-    const state = loadLedgerState(ledgerDir);
-    const outcome = await fn(state);
-    const pending = Array.isArray(outcome?.events) ? outcome.events : [];
-    const result = outcome?.result;
+  return withProjectWriter(ledgerDir, (check) =>
+    withExclusiveLock(
+      lockPath,
+      async () => {
+        cleanupResidualTempFiles(ledgerDir);
+        const state = loadLedgerState(ledgerDir);
+        const outcome = await fn(state);
+        const pending = Array.isArray(outcome?.events) ? outcome.events : [];
+        const result = outcome?.result;
 
-    if (pending.length === 0) {
-      return { events: [], state, result };
-    }
+        if (pending.length === 0) {
+          return { events: [], state, result };
+        }
 
-    const now = new Date().toISOString();
-    let seq = state.latestSeq;
-    const committed = pending.map((ev) => {
-      seq += 1;
-      return {
-        seq,
-        eventSchemaVersion: EVENT_SCHEMA_VERSION,
-        ts: ev.ts || now,
-        type: ev.type,
-        actor: ev.actor,
-        payload: ev.payload || {},
-      };
-    });
+        const now = new Date().toISOString();
+        let seq = state.latestSeq;
+        const committed = pending.map((ev) => {
+          seq += 1;
+          return {
+            seq,
+            eventSchemaVersion: EVENT_SCHEMA_VERSION,
+            ts: ev.ts || now,
+            type: ev.type,
+            actor: ev.actor,
+            payload: ev.payload || {},
+          };
+        });
 
-    // Dry-run pure reducer before touching disk so invalid events never corrupt the log.
-    const nextRaw = deserializeRawState(serializeRawState(state._raw));
-    applyEventsToRawState(nextRaw, committed);
+        // Dry-run pure reducer before touching disk so invalid events never corrupt the log.
+        const nextRaw = deserializeRawState(serializeRawState(state._raw));
+        applyEventsToRawState(nextRaw, committed);
 
-    const currentPath = getCurrentSegmentPath(ledgerDir);
-    const existingRaw = existsSync(currentPath)
-      ? readFileSync(currentPath, "utf8")
-      : "";
-    const lines = committed.map((e) => `${JSON.stringify(e)}\n`).join("");
-    atomicWriteSync(currentPath, existingRaw + lines);
+        const currentPath = getCurrentSegmentPath(ledgerDir);
+        const existingRaw = existsSync(currentPath)
+          ? readFileSync(currentPath, "utf8")
+          : "";
+        const lines = committed.map((e) => `${JSON.stringify(e)}\n`).join("");
+        atomicWriteSync(currentPath, existingRaw + lines);
 
-    const currentEvents = parseJsonlFile(currentPath);
-    if (currentEvents.length >= segSize) {
-      sealCurrentSegment(ledgerDir, currentEvents);
-    }
+        const currentEvents = parseJsonlFile(currentPath);
+        if (currentEvents.length >= segSize) {
+          sealCurrentSegment(ledgerDir, currentEvents);
+        }
 
-    const nextState = reduceEvents([], serializeRawState(nextRaw));
-    if (typeof afterCommit === "function") {
-      await afterCommit({ events: committed, state: nextState, result });
-    }
-    return { events: committed, state: nextState, result };
-  });
+        const nextState = applyProjectIdentity(
+          ledgerDir,
+          reduceEvents([], serializeRawState(nextRaw)),
+        );
+        if (typeof afterCommit === "function") {
+          await afterCommit({ events: committed, state: nextState, result });
+        }
+        return { events: committed, state: nextState, result };
+      },
+      {
+        validate: () => {
+          check();
+          assertLedgerInitialized(ledgerDir);
+        },
+      },
+    ),
+  );
 }
