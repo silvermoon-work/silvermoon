@@ -1,0 +1,7 @@
+title: Silvermoon Bootstrap and Upgrade v1 Scenario
+description:
+  Two-turn offline scenario verifying skill wrapper CLI version-mismatch
+  detection (0.9.0 vs >=1.0.0-rc.0 <2.0.0), consent-gated offline upgrade, and
+  seamless recovery of init-project + doctor.
+entry: scenario.json
+type: .bundle-type.yaml

@@ -64,8 +64,10 @@ jobs:
           printf '%s' "$target" | jq -r 'to_entries[] | "\(.key)=\(.value)"' >> "$GITHUB_OUTPUT"
       - name: Build and lint selected package
         env:
-          TARGET_PACKAGE: ${{ steps.target.outputs.name }}
-        run: pnpm exec turbo run lint-package --filter="$TARGET_PACKAGE"
+          PACKAGE_DIR: ${{ steps.target.outputs.directory }}
+        run: |
+          pnpm --dir "$PACKAGE_DIR" run build
+          pnpm --dir "$PACKAGE_DIR" run lint-package
       - name: Publish through the installed lifecycle gate
         env:
           GITHUB_TOKEN: ${{ github.token }}

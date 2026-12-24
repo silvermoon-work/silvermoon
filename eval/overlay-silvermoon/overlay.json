@@ -1,0 +1,15 @@
+{
+  "schema": "ipab-eval/overlay@1",
+  "name": "overlay-silvermoon",
+  "description": "Mounts the built Silvermoon Project Spirit skill runtime into /home/eval/.agents/skills/silvermoon.",
+  "copies": [
+    {
+      "from": "skill",
+      "to": "home/.agents/skills/silvermoon"
+    },
+    {
+      "from": "runtime",
+      "to": "workspace/.silvermoon-runtime"
+    }
+  ]
+}

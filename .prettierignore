@@ -7,6 +7,6 @@ pnpm-lock.yaml
 .test-tmp/
 .wrangler/
 skills/pmo/
-skills/silvermoon/lib/
-skills/silvermoon/bin/
-skills/silvermoon/eval/overlay-silvermoon/
+lib/
+bin/
+eval/overlay-silvermoon/

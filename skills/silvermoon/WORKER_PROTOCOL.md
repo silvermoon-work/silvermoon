@@ -2,8 +2,9 @@
 
 This protocol applies to **every Worker role** in any Silvermoon project,
 regardless of domain. Always invoke
-`bin/silvermoon.mjs worker --as <role> --ledger "<ledger>"` (or rely on
-`SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
+`silvermoon worker --as <role> --ledger "<ledger>"` (or
+`node <skill-dir>/bin/silvermoon.mjs worker --as <role> --ledger "<ledger>"`, or
+rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
 
 ## 1. Isolated Drafting (`draftDir`)
 

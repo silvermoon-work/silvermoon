@@ -1,0 +1,986 @@
+#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BUILTIN_ADAPTER_NAMES,
+  activateTask,
+  addDirective,
+  approveStage,
+  assertValidSoulMode,
+  compareTaskIds,
+  computeNextAction,
+  configureTower,
+  createTask,
+  deactivateTask,
+  defineRole,
+  defineTemplate,
+  deriveStageStatus,
+  exportPreset,
+  formatDoctorHuman,
+  getDefaultProjectsDir,
+  getFlagArray,
+  getFlagBool,
+  getFlagInt,
+  getFlagString,
+  getLatestSeq,
+  handleCliError,
+  importPreset,
+  initProject,
+  insertStage,
+  listAvailablePresets,
+  loadLedgerState,
+  parseArgs,
+  pauseRunner,
+  planTextInputs,
+  prepareWikiDraft,
+  printOutput,
+  readTextInputs,
+  readUserConfig,
+  recommendModel,
+  rejectStage,
+  resolveBoundModel,
+  resolveLedgerDir,
+  resolveObject,
+  resolveSoul,
+  resumeRunner,
+  retireRole,
+  runDoctor,
+  setRoleModel,
+  setSoul,
+  setStageApprovers,
+  setTower,
+  setWorkspace,
+  slugifyProjectName,
+  syncRoleModels,
+  updateStage,
+  updateWiki,
+  waitForLedgerEvent,
+} from "../lib/core.mjs";
+import { runRunnerCli } from "./runner.mjs";
+import { runWorkerCli } from "./worker.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const skillRoot = resolve(__dirname, "..");
+
+function getPackageVersion() {
+  const pkg = JSON.parse(readFileSync(join(skillRoot, "package.json"), "utf8"));
+  return pkg.version || "0.0.0";
+}
+
+function printHelp() {
+  console.log(`Silvermoon Master CLI (Project Spirit)
+
+Usage:
+  silvermoon <command> [--ledger <path> | --project <slug>] [options]
+  silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon worker --as <role> --ledger <path> <worker-command> [options]
+  silvermoon --version | -V
+  (or via: node bin/silvermoon.mjs ...)
+
+Top-Level Namespaces:
+  run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
+
+Master Commands:
+  Project & Preset:
+    init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    list-presets
+    export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
+
+  Roles & Models:
+    define-role         --from <dir> [--id <id>] [--title <text>] [--summary <text>] [--model-profile <p>]
+    retire-role         --id <role>
+    list-roles
+    show-role           --id <role>
+    set-role-model      --harness <id> --role <role> --model <model> [--reason <file|->]
+    sync-role-models    --harness <id>
+    list-role-models    [--harness <id>]
+
+  Soul (Spirit Persona — interaction-only, zero ledger events, never injected into Worker prompts):
+    show-soul           [--ledger <path> | --project <slug>] [--json]
+    set-soul            --scope user|project [--ledger <path> | --project <slug>]
+                        [--from <file|->] [--mode extend|replace] [--clear] [--json]
+      Paths:     user=$SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md), project=<ledger>/soul.md
+      Modes:     extend (default, appended after user) | replace (overrides user);
+                 stored as first line "<!-- silvermoon-soul-mode: extend|replace -->"
+      Examples:  node bin/silvermoon.mjs set-soul --scope user --from examples/soul/silvermoon.md
+                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --from - --mode replace
+                 node bin/silvermoon.mjs set-soul --scope user --clear
+                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --clear
+
+  Templates:
+    define-template     --from <dir> [--id <id>]
+    list-templates
+    show-template       --id <template>
+
+  Tasks & Workspace:
+    create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
+                        [--activate] [--reopen-parent]
+    set-tower           --task <id> (--template <id> | --tower <file-or-json>)
+    set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
+    activate-task       --task <id> [--template <id> | --tower <file-or-json>]
+                        [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
+    deactivate-task     --task <id> [--reason <file|->]
+
+  Tower Adjustments:
+    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
+    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+    update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
+
+  User Gate Consensus:
+    approve-stage       --task <id> --stage <stage> --proposal <seq> --confirmation <file|-> [--comment <file|->]
+    reject-stage        --task <id> --stage <stage> --proposal <seq> --reason <file|-> [--confirmation <file|->]
+
+  Knowledge & Queries:
+    prepare-wiki-draft  [--draft-dir <dir>]
+    update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
+    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    show-task           --task <id>
+    show-status         [--adapter <harness>]
+
+  Steering & Scheduling:
+    doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
+    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    pause-runner        [--reason <file|->]
+    resume-runner
+    next-action         --adapter <harness> [--max-rejections <n>]
+    wait-event          [--after-seq <n>] [--timeout-ms <n>]
+
+Text Input Convention (<file|->):
+  - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
+  - At most one option per command invocation may use "-" (stdin); multiple "-" inputs fail immediately.
+  - On Windows PowerShell, avoid double quotes for Markdown containing backticks; use a UTF-8 file or
+    set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing '@ must start at column 1):
+
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+Preserve \`backticks\`, $var, and multiline **Markdown**.
+'@ | node bin/silvermoon.mjs add-directive --project demo --scope task --task 1 --text -
+`);
+}
+
+function readJsonArg(raw) {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return JSON.parse(trimmed);
+  }
+  return JSON.parse(readFileSync(resolve(trimmed), "utf8"));
+}
+
+function parseWorkspaceFlags(flags, prefix = "workspace-") {
+  const mode = getFlagString(flags, `${prefix}mode`, null);
+  const wsPath = getFlagString(flags, `${prefix}path`, null);
+  const baseRef = getFlagString(flags, `${prefix}base-ref`, null);
+  if (!mode && !wsPath && !baseRef) return null;
+  const ws = { mode: mode || "none" };
+  if (wsPath) ws.path = wsPath;
+  if (baseRef) ws.baseRef = baseRef;
+  return ws;
+}
+
+function getLedger(flags) {
+  return resolveLedgerDir(
+    getFlagString(flags, "ledger"),
+    getFlagString(flags, "project"),
+  );
+}
+
+function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
+  const raw = flags[key];
+  if (raw === undefined) return undefined;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (typeof raw === "boolean") {
+    throw new Error(`Flag --${key} requires a value.`);
+  }
+  const val = String(raw);
+  if (!allowEmpty && !val.trim()) {
+    throw new Error(`Flag --${key} requires a non-empty value.`);
+  }
+  return val;
+}
+
+function getStrictBoolFlag(flags, key) {
+  const raw = flags[key];
+  if (raw === undefined) return false;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (raw === true || raw === "true") return true;
+  throw new Error(
+    `Flag --${key} does not accept value "${raw}"; pass --${key} alone.`,
+  );
+}
+
+function resolveExplicitSoulLedger(flags) {
+  const ledger = getStrictOptionalString(flags, "ledger");
+  const project = getStrictOptionalString(flags, "project");
+  if (ledger !== undefined && project !== undefined) {
+    throw new Error(
+      "Specify either --ledger <path> or --project <slug>, not both.",
+    );
+  }
+  if (ledger !== undefined) return resolve(ledger);
+  if (project !== undefined) {
+    return join(getDefaultProjectsDir(), slugifyProjectName(project));
+  }
+  return null;
+}
+
+function formatSoulHuman(payload) {
+  const lines = [];
+  const layerStatus = (layer) => {
+    if (!layer.present) return "absent";
+    return layer.active ? "present (active)" : "present (empty)";
+  };
+  lines.push(
+    `User soul:    ${payload.user.path} [${layerStatus(payload.user)}]`,
+  );
+  if (payload.project) {
+    lines.push(
+      `Project soul: ${payload.project.path} [${layerStatus(payload.project)}]`,
+    );
+  } else {
+    lines.push("Project soul: (none)");
+  }
+  lines.push(`Mode:         ${payload.mode}`);
+  lines.push(
+    `Sources:      ${payload.sources.length > 0 ? payload.sources.join(", ") : "(none)"}`,
+  );
+  lines.push(`Status:       ${payload.active ? "已启用" : "未启用"}`);
+  if (payload.active) {
+    lines.push("");
+    lines.push(payload.effective);
+  }
+  return lines.join("\n");
+}
+
+function formatTaskSummary(task) {
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    description: task.description || "",
+    status: task.status,
+    parentId: task.parentId,
+    blocksParent: task.blocksParent,
+    dependsOn: task.dependsOn,
+    relatedTo: task.relatedTo,
+    workspace: task.workspace,
+    workspaceRevision: task.workspaceRevision,
+    towerRevision: task.towerRevision,
+    dispatchEpoch: task.dispatchEpoch,
+    hasTower: Boolean(task.tower),
+    stages: task.tower
+      ? task.tower.stages.map((s, idx) => ({
+          stageId: s.stageId,
+          label: s.label,
+          deliverable: s.deliverable,
+          proposer: s.proposer,
+          approvers: s.approvers,
+          skipped: s.skipped,
+          waitForChildren: s.waitForChildren,
+          status: deriveStageStatus(task, idx),
+          contractRevision: s.contractRevision,
+          approvalPolicyRevision: s.approvalPolicyRevision,
+          currentProposalId: s.currentProposalId,
+          currentConsensusId: s.currentConsensusId,
+          consensusPolicyRevision: s.consensusPolicyRevision,
+          proposals: s.proposals,
+          reviews: s.reviews,
+        }))
+      : [],
+  };
+}
+
+function validateSetSoulOptions(flags, hasFromInput) {
+  const scope = getStrictOptionalString(flags, "scope");
+  if (scope !== "user" && scope !== "project") {
+    throw new Error("set-soul requires --scope user|project.");
+  }
+  const mode = getStrictOptionalString(flags, "mode");
+  const clear = getStrictBoolFlag(flags, "clear");
+  const ledgerDir = resolveExplicitSoulLedger(flags);
+
+  if (scope === "user") {
+    if (mode !== undefined) {
+      throw new Error("set-soul --mode is only valid with --scope project.");
+    }
+    if (ledgerDir !== null) {
+      throw new Error(
+        "set-soul --ledger/--project cannot be used with --scope user.",
+      );
+    }
+  } else {
+    if (!ledgerDir) {
+      throw new Error(
+        "set-soul --scope project requires --ledger <path> or --project <slug>.",
+      );
+    }
+    assertValidSoulMode(mode);
+  }
+
+  if (clear && (hasFromInput || mode !== undefined)) {
+    throw new Error(
+      "set-soul: --clear cannot be combined with --from or --mode.",
+    );
+  }
+  if (!clear && !hasFromInput && mode === undefined) {
+    throw new Error(
+      "set-soul requires --from <file|->, --mode <extend|replace> (project only), or --clear.",
+    );
+  }
+
+  return { scope, mode, clear, ledgerDir };
+}
+
+async function main() {
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
+    console.log(getPackageVersion());
+    process.exit(0);
+  }
+  if (rawArgv[0] === "run") {
+    await runRunnerCli(rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "worker") {
+    await runWorkerCli(rawArgv.slice(1));
+    return;
+  }
+
+  const { command, flags } = parseArgs(rawArgv);
+  if (!command || flags.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  try {
+    const textPlan = planTextInputs("master", command, flags);
+    const setSoulOptions =
+      command === "set-soul"
+        ? validateSetSoulOptions(
+            flags,
+            textPlan.some((item) => item.key === "from"),
+          )
+        : null;
+    const textInputs = await readTextInputs(textPlan);
+
+    switch (command) {
+      case "init-project": {
+        const slug =
+          getFlagString(flags, "slug") || getFlagString(flags, "project");
+        const goal = textInputs.goal ?? "";
+        if (!slug) throw new Error("init-project requires --slug <slug>.");
+        const ledgerDir = resolveLedgerDir(
+          getFlagString(flags, "ledger"),
+          slug,
+        );
+        const res = await initProject({ ledgerDir, slug, goal });
+        printOutput(flags, {
+          ok: true,
+          ledgerDir: res.ledgerDir,
+          slug: res.slug,
+          goal: res.goal,
+          wikiCid: res.wikiCid,
+          seq: res.seq,
+        });
+        break;
+      }
+
+      case "import-preset": {
+        const ledgerDir = getLedger(flags);
+        const presetRef = getFlagString(flags, "preset");
+        if (!presetRef)
+          throw new Error("import-preset requires --preset <id-or-path>.");
+        const onConflict = getFlagString(flags, "on-conflict", "fail");
+        const renames = getFlagArray(flags, "rename");
+        const res = await importPreset({
+          ledgerDir,
+          presetRef,
+          skillRoot,
+          onConflict,
+          renames,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-presets": {
+        let ledgerDir = null;
+        try {
+          ledgerDir = getLedger(flags);
+        } catch {
+          ledgerDir = null;
+        }
+        const res = listAvailablePresets({ ledgerDir, skillRoot });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "export-preset": {
+        const ledgerDir = getLedger(flags);
+        const outputDir = getFlagString(flags, "out");
+        if (!outputDir) throw new Error("export-preset requires --out <dir>.");
+        const res = await exportPreset({
+          ledgerDir,
+          outputDir,
+          id: getFlagString(flags, "id"),
+          title: getFlagString(flags, "title"),
+          description: textInputs.description ?? "",
+          defaultTemplate: getFlagString(flags, "default-template"),
+          defaultTaskKind: getFlagString(flags, "default-task-kind", "task"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "show-soul": {
+        const ledgerDir = resolveExplicitSoulLedger(flags);
+        const res = resolveSoul({ ledgerDir });
+        printOutput(flags, { ok: true, ...res }, formatSoulHuman);
+        break;
+      }
+
+      case "set-soul": {
+        const res = setSoul({
+          scope: setSoulOptions.scope,
+          ledgerDir: setSoulOptions.ledgerDir,
+          text: textInputs.from,
+          mode: setSoulOptions.mode,
+          clear: setSoulOptions.clear,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "define-role": {
+        const ledgerDir = getLedger(flags);
+        const fromDir = getFlagString(flags, "from");
+        if (!fromDir) throw new Error("define-role requires --from <dir>.");
+        const res = await defineRole({
+          ledgerDir,
+          fromDir,
+          id: getFlagString(flags, "id"),
+          title: getFlagString(flags, "title"),
+          summary: getFlagString(flags, "summary"),
+          modelProfile: getFlagString(flags, "model-profile"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "retire-role": {
+        const ledgerDir = getLedger(flags);
+        const id = getFlagString(flags, "id") || getFlagString(flags, "role");
+        if (!id) throw new Error("retire-role requires --id <role>.");
+        const res = await retireRole({ ledgerDir, id });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-roles": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const roles = [...state.roles.values()].sort((a, b) =>
+          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        );
+        printOutput(flags, { ok: true, roles });
+        break;
+      }
+
+      case "show-role": {
+        const ledgerDir = getLedger(flags);
+        const id = getFlagString(flags, "id") || getFlagString(flags, "role");
+        if (!id) throw new Error("show-role requires --id <role>.");
+        const state = loadLedgerState(ledgerDir);
+        const role = state.roles.get(id);
+        if (!role) throw new Error(`Unknown role "${id}".`);
+        const objDir = await resolveObject(ledgerDir, role.cid);
+        const content = readFileSync(join(objDir, "index.md"), "utf8");
+        printOutput(flags, { ok: true, role, objectDir: objDir, content });
+        break;
+      }
+
+      case "set-role-model": {
+        const ledgerDir = getLedger(flags);
+        const res = await setRoleModel({
+          ledgerDir,
+          harness:
+            getFlagString(flags, "harness") || getFlagString(flags, "adapter"),
+          role: getFlagString(flags, "role"),
+          model: getFlagString(flags, "model"),
+          reason: textInputs.reason ?? null,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "sync-role-models": {
+        const ledgerDir = getLedger(flags);
+        const harness =
+          getFlagString(flags, "harness") || getFlagString(flags, "adapter");
+        const res = await syncRoleModels({ ledgerDir, harness });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-role-models": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const localConfig = readUserConfig();
+        const filterHarness =
+          getFlagString(flags, "harness") || getFlagString(flags, "adapter");
+        const harnesses = filterHarness
+          ? [filterHarness]
+          : [
+              ...new Set([
+                ...BUILTIN_ADAPTER_NAMES,
+                ...Object.keys(state.roleModels || {}),
+                ...Object.keys(localConfig.adapters || {}),
+              ]),
+            ];
+        const matrix = {};
+        for (const h of harnesses) {
+          matrix[h] = {};
+          for (const role of state.roles.values()) {
+            matrix[h][role.id] = {
+              bound: resolveBoundModel(state, h, role.id),
+              recommended: recommendModel(h, role, localConfig),
+            };
+          }
+        }
+        printOutput(flags, { ok: true, matrix });
+        break;
+      }
+
+      case "define-template": {
+        const ledgerDir = getLedger(flags);
+        const fromDir = getFlagString(flags, "from");
+        if (!fromDir) throw new Error("define-template requires --from <dir>.");
+        const res = await defineTemplate({
+          ledgerDir,
+          fromDir,
+          id: getFlagString(flags, "id"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-templates": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const templates = [...state.templates.values()].map((t) => ({
+          id: t.id,
+          title: t.title,
+          description: t.description,
+          cid: t.cid,
+          workspace: t.workspace,
+          stages: (t.towerSpec?.stages || []).map((s) => s.id),
+        }));
+        printOutput(flags, { ok: true, templates });
+        break;
+      }
+
+      case "show-template": {
+        const ledgerDir = getLedger(flags);
+        const id =
+          getFlagString(flags, "id") || getFlagString(flags, "template");
+        if (!id) throw new Error("show-template requires --id <template>.");
+        const state = loadLedgerState(ledgerDir);
+        const tpl = state.templates.get(id);
+        if (!tpl) throw new Error(`Unknown template "${id}".`);
+        const objDir = await resolveObject(ledgerDir, tpl.cid);
+        printOutput(flags, { ok: true, template: tpl, objectDir: objDir });
+        break;
+      }
+
+      case "create-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await createTask({
+          ledgerDir,
+          actor: "silvermoon",
+          isWorker: false,
+          title: getFlagString(flags, "title"),
+          kind: getFlagString(flags, "kind", "task"),
+          description: textInputs.description ?? "",
+          parentId: getFlagString(flags, "parent"),
+          blocksParent: !getFlagBool(flags, "no-blocks-parent", false),
+          dependsOn: getFlagArray(flags, "depends-on"),
+          relatedTo: getFlagArray(flags, "related"),
+          templateId: getFlagString(flags, "template"),
+          towerJson: readJsonArg(getFlagString(flags, "tower")),
+          workspace: parseWorkspaceFlags(flags, "workspace-"),
+          activate: getFlagBool(flags, "activate", false),
+          reopenParent: getFlagBool(flags, "reopen-parent", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "set-tower": {
+        const ledgerDir = getLedger(flags);
+        const res = await setTower({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          templateId: getFlagString(flags, "template"),
+          towerJson: readJsonArg(getFlagString(flags, "tower")),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "set-workspace": {
+        const ledgerDir = getLedger(flags);
+        const ws = {
+          mode: getFlagString(flags, "mode", "none"),
+          ...(getFlagString(flags, "path")
+            ? { path: getFlagString(flags, "path") }
+            : {}),
+          ...(getFlagString(flags, "base-ref")
+            ? { baseRef: getFlagString(flags, "base-ref") }
+            : {}),
+        };
+        const res = await setWorkspace({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          workspace: ws,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "activate-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await activateTask({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          templateId: getFlagString(flags, "template"),
+          towerJson: readJsonArg(getFlagString(flags, "tower")),
+          workspace: parseWorkspaceFlags(flags, "workspace-"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "deactivate-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await deactivateTask({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          reason: textInputs.reason ?? null,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "configure-tower": {
+        const ledgerDir = getLedger(flags);
+        const res = await configureTower({
+          ledgerDir,
+          actor: "silvermoon",
+          taskId: getFlagString(flags, "task"),
+          skip: getFlagArray(flags, "skip"),
+          enable: getFlagArray(flags, "enable"),
+          reopen: getFlagBool(flags, "reopen", false),
+          monotonicOnly: false,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "set-stage-approvers": {
+        const ledgerDir = getLedger(flags);
+        const clearProvided = flags.clear !== undefined;
+        const hasClear = clearProvided ? getFlagBool(flags, "clear") : false;
+        if (clearProvided && !hasClear) {
+          throw new Error(
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead.",
+          );
+        }
+        const hasApprovers = flags.approvers !== undefined;
+        if (hasClear && hasApprovers) {
+          throw new Error(
+            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both.",
+          );
+        }
+        if (!hasClear && !hasApprovers) {
+          throw new Error(
+            "set-stage-approvers requires either --approvers <r1,r2> or --clear.",
+          );
+        }
+        const approvers = hasClear ? [] : getFlagArray(flags, "approvers");
+        if (!hasClear && approvers.length === 0) {
+          throw new Error(
+            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers).",
+          );
+        }
+        const res = await setStageApprovers({
+          ledgerDir,
+          actor: "silvermoon",
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          approvers,
+          addOnly: false,
+          reopen: getFlagBool(flags, "reopen", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "insert-stage": {
+        const ledgerDir = getLedger(flags);
+        const specRaw = getFlagString(flags, "stage-spec");
+        if (!specRaw)
+          throw new Error("insert-stage requires --stage-spec <file-or-json>.");
+        const res = await insertStage({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          stageSpec: readJsonArg(specRaw),
+          beforeStageId: getFlagString(flags, "before"),
+          afterStageId: getFlagString(flags, "after"),
+          index: getFlagInt(flags, "index", null),
+          reopen: getFlagBool(flags, "reopen", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "update-stage": {
+        const ledgerDir = getLedger(flags);
+        const patchRaw = getFlagString(flags, "patch");
+        if (!patchRaw)
+          throw new Error("update-stage requires --patch <file-or-json>.");
+        const res = await updateStage({
+          ledgerDir,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          patch: readJsonArg(patchRaw),
+          reopen: getFlagBool(flags, "reopen", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "approve-stage": {
+        const ledgerDir = getLedger(flags);
+        const res = await approveStage({
+          ledgerDir,
+          actor: "silvermoon",
+          approver: "user",
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          proposalId: getFlagInt(flags, "proposal", null),
+          comment: textInputs.comment ?? null,
+          confirmation: textInputs.confirmation,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "reject-stage": {
+        const ledgerDir = getLedger(flags);
+        const res = await rejectStage({
+          ledgerDir,
+          actor: "silvermoon",
+          approver: "user",
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          proposalId: getFlagInt(flags, "proposal", null),
+          reason: textInputs.reason,
+          confirmation: textInputs.confirmation ?? null,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "prepare-wiki-draft": {
+        const ledgerDir = getLedger(flags);
+        const res = await prepareWikiDraft({
+          ledgerDir,
+          draftDir: getFlagString(flags, "draft-dir"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "update-wiki": {
+        const ledgerDir = getLedger(flags);
+        const res = await updateWiki({
+          ledgerDir,
+          actor: "silvermoon",
+          fromDir: getFlagString(flags, "from"),
+          expectedCid: getFlagString(flags, "expected-cid"),
+          summary: getFlagString(flags, "summary"),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "list-tasks": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const kind = getFlagString(flags, "kind");
+        const parent = getFlagString(flags, "parent");
+        const status = getFlagString(flags, "status");
+        const incomplete = Boolean(flags.incomplete);
+
+        const tasks = [...state.tasks.values()]
+          .sort((a, b) => compareTaskIds(a.id, b.id))
+          .filter((t) => {
+            if (kind && t.kind !== kind) return false;
+            if (parent && t.parentId !== String(parent)) return false;
+            if (status && t.status !== status) return false;
+            if (incomplete && t.status === "completed") return false;
+            return true;
+          })
+          .map((t) => formatTaskSummary(t));
+
+        printOutput(flags, { ok: true, tasks });
+        break;
+      }
+
+      case "show-task": {
+        const ledgerDir = getLedger(flags);
+        const taskId = getFlagString(flags, "task");
+        if (!taskId) throw new Error("show-task requires --task <id>.");
+        const state = loadLedgerState(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        printOutput(flags, { ok: true, task: formatTaskSummary(task) });
+        break;
+      }
+
+      case "show-status": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState(ledgerDir);
+        const adapter = getFlagString(flags, "adapter");
+        const next = await computeNextAction(state, {
+          ledgerDir,
+          adapter,
+          skillRoot,
+        });
+        const roles = [...state.roles.values()]
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+          }));
+        const tasks = [...state.tasks.values()]
+          .sort((a, b) => compareTaskIds(a.id, b.id))
+          .map((t) => ({
+            id: t.id,
+            title: t.title,
+            kind: t.kind,
+            status: t.status,
+            parentId: t.parentId,
+            blocksParent: t.blocksParent,
+            hasTower: Boolean(t.tower),
+          }));
+        printOutput(flags, {
+          ok: true,
+          project: state.project,
+          latestSeq: state.latestSeq,
+          wiki: state.wiki,
+          runner: state.runner,
+          rolesCount: state.roles.size,
+          roles,
+          templatesCount: state.templates.size,
+          tasks,
+          nextAction: next,
+        });
+        break;
+      }
+
+      case "doctor": {
+        const ledgerDir = resolveExplicitSoulLedger(flags);
+        const adapter = getFlagString(flags, "adapter");
+        const report = runDoctor({ adapter, ledgerDir });
+        printOutput(flags, report, formatDoctorHuman);
+        if (!report.ok) {
+          process.exit(report.exitCode);
+        }
+        break;
+      }
+
+      case "add-directive": {
+        const ledgerDir = getLedger(flags);
+        const res = await addDirective({
+          ledgerDir,
+          scope: getFlagString(flags, "scope", "task"),
+          taskId: getFlagString(flags, "task"),
+          role: getFlagString(flags, "role"),
+          text: textInputs.text,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "pause-runner": {
+        const ledgerDir = getLedger(flags);
+        const res = await pauseRunner({
+          ledgerDir,
+          reason: textInputs.reason ?? null,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "resume-runner": {
+        const ledgerDir = getLedger(flags);
+        const res = await resumeRunner({ ledgerDir });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "next-action": {
+        const ledgerDir = getLedger(flags);
+        const adapter =
+          getFlagString(flags, "adapter") ||
+          process.env.SILVERMOON_ADAPTER ||
+          null;
+        const maxRejections = getFlagInt(flags, "max-rejections", 3);
+        const state = loadLedgerState(ledgerDir);
+        const next = await computeNextAction(state, {
+          ledgerDir,
+          adapter,
+          skillRoot,
+          maxRejections,
+        });
+        printOutput(flags, { ok: true, ...next });
+        break;
+      }
+
+      case "wait-event": {
+        const ledgerDir = getLedger(flags);
+        const afterSeq = getFlagInt(
+          flags,
+          "after-seq",
+          getLatestSeq(ledgerDir),
+        );
+        const timeoutMs = getFlagInt(flags, "timeout-ms", 0);
+        const res = await waitForLedgerEvent(ledgerDir, afterSeq, {
+          timeoutMs,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      default:
+        throw new Error(
+          `Unknown silvermoon command: "${command}". Run with --help.`,
+        );
+    }
+  } catch (err) {
+    handleCliError(flags, err);
+  }
+}
+
+main();

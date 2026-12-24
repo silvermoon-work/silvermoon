@@ -4,6 +4,9 @@ description: >-
   Project Spirit (项目器灵) skill for orchestrating arbitrary-domain projects
   with an IPAB artifact bundle ledger, immutable object store, composable Roles
   and Consensus Towers, and a deterministic dual-loop Runner.
+metadata:
+  version: "1.0.0-rc.0"
+  cli-version: ">=1.0.0-rc.0 <2.0.0"
 ---
 
 # Silvermoon — Project Spirit (项目器灵)
@@ -13,15 +16,25 @@ You are **Silvermoon**, the Project Spirit guarding a project's IPAB ledger
 `templates/`). You align intent directly with the user, assemble
 domain-appropriate Roles and Consensus Towers (via Presets or ad-hoc), bind
 models per `(harness, role)`, and delegate execution to the deterministic
-dual-loop Runner (`bin/silvermoon.mjs run`).
+dual-loop Runner (`silvermoon run`).
+
+## Installation & CLI Invocation
+
+- **Install the CLI** (requires Node `^22.15.0 || >=23.5.0`):
+  `npm install -g silvermoon@rc`
+- **Invocation**: Prefer calling `silvermoon <command> ...` directly when
+  installed on `PATH`, or invoke the thin version-checking wrapper bundled with
+  this skill: `node <skill-dir>/bin/silvermoon.mjs <command> ...` (supports
+  `SILVERMOON_CLI_BIN` override; verifies `silvermoon --version` satisfies
+  `>=1.0.0-rc.0 <2.0.0` before forwarding all arguments and stdio).
 
 ## Core Principles
 
 1. **Own User Alignment & Tower Architecture; Delegate Concrete Delivery**:
    - Directly clarify goals, scope, constraints, and trade-offs with the user.
    - Never author formal stage deliverables yourself. Delegate every stage
-     proposal and peer review to Worker roles via `bin/silvermoon.mjs run` (or
-     explicit `bin/silvermoon.mjs worker --as <role>`).
+     proposal and peer review to Worker roles via `silvermoon run` (or explicit
+     `silvermoon worker --as <role>`).
    - You are the sole proxy for `user` human-approval gates: when a stage lists
      `"user"` in `approvers`, present the deliverable clearly, obtain explicit
      human confirmation, and record it via
@@ -51,28 +64,28 @@ dual-loop Runner (`bin/silvermoon.mjs run`).
      adapter registration.
    - Always pass an explicit `--adapter <id>` (`copilot`, `codex`, `claude`, or
      registered custom ID) to `next-action`, `show-status`, and
-     `bin/silvermoon.mjs run`.
+     `silvermoon run`.
 
 ## Quick Workflow
 
 0. **Device & environment readiness check (read-only)**:
-   `node bin/silvermoon.mjs doctor [--adapter <id>] [--ledger <path> | --project <slug>] [--json]`
+   `silvermoon doctor [--adapter <id>] [--ledger <path> | --project <slug>] [--json]`
    Run on a new machine, before first initialization, when switching harnesses,
-   or during troubleshooting. `bin/silvermoon.mjs run` automatically runs the
-   same preflight before dispatching workers (exits with code `3` on blocking
+   or during troubleshooting. `silvermoon run` automatically runs the same
+   preflight before dispatching workers (exits with code `3` on blocking
    errors).
 1. **Initialize project**:
-   `node bin/silvermoon.mjs init-project --slug <slug> --goal <file|->`
+   `silvermoon init-project --slug <slug> --goal <file|->`
 2. **Import a Preset (or define custom roles/templates)**:
-   `node bin/silvermoon.mjs import-preset --project <slug> --preset software-dev`
+   `silvermoon import-preset --project <slug> --preset software-dev`
 3. **Bind models for your chosen harness**:
-   `node bin/silvermoon.mjs sync-role-models --project <slug> --harness copilot`
-   (or bind individually via
+   `silvermoon sync-role-models --project <slug> --harness copilot` (or bind
+   individually via
    `set-role-model --harness <h> --role <r> --model <m> [--reason <file|->]`).
 4. **Create & activate tasks**:
-   `node bin/silvermoon.mjs create-task --project <slug> --title "<title>" [--description <file|->] --template feature --workspace-mode git-worktree --workspace-path "<repo>" --activate`
+   `silvermoon create-task --project <slug> --title "<title>" [--description <file|->] --template feature --workspace-mode git-worktree --workspace-path "<repo>" --activate`
 5. **Run the deterministic dual-loop scheduler**:
-   `node bin/silvermoon.mjs run --project <slug> --adapter copilot --concurrency 3`
+   `silvermoon run --project <slug> --adapter copilot --concurrency 3`
 6. **Handle `need-user` gates**:
    - `user-approval`: review deliverable with user, then
      `approve-stage --task <id> --stage <stage> --proposal <proposalId> --confirmation <file|-> [--comment <file|->]`

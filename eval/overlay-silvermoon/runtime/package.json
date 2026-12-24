@@ -1,0 +1,71 @@
+{
+  "name": "silvermoon",
+  "version": "1.0.0-rc.0",
+  "private": false,
+  "description": "Silvermoon Project Spirit skill with IPAB bundle ledger, immutable object store, generic Consensus Tower engine, and unified zero-dependency CLI.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silvermoon-work/silvermoon.git"
+  },
+  "homepage": "https://github.com/silvermoon-work/silvermoon#readme",
+  "bugs": {
+    "url": "https://github.com/silvermoon-work/silvermoon/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": "^22.15.0 || >=23.5.0"
+  },
+  "packageManager": "pnpm@11.28.12",
+  "bin": {
+    "silvermoon": "./bin/silvermoon.mjs"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "adapters/",
+    "presets/",
+    "examples/",
+    "skills/silvermoon/"
+  ],
+  "scripts": {
+    "prepublishOnly": "publish-gate check --workflow ci.yaml --workflow release-validation.yaml",
+    "build": "node src/build.mjs",
+    "check": "run-s check-prepare check-static lint test-ci",
+    "check-ci": "run-s check-prepare check-static lint test-ci",
+    "check-prepare": "run-p format-check build",
+    "check-release": "run-s check-prepare check-static lint test-coverage",
+    "check-static": "run-p lint-package typecheck",
+    "clean": "rimraf --glob \"{dist,coverage,.test-tmp}\"",
+    "format": "prettier --write .",
+    "format-check": "prettier --check . --cache --cache-strategy content",
+    "lint": "eslint . --max-warnings=0",
+    "lint-package": "publint --strict",
+    "test": "node --test test/*.test.mjs",
+    "test-ci": "node --test test/*.test.mjs",
+    "test-coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "typecheck": "tsc --noEmit --project tsconfig.json && node --check bin/silvermoon.mjs && node --check skills/silvermoon/bin/silvermoon.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@silvermoon-work/devtool.publish-gate": "0.2.0",
+    "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "ipfs-unixfs-importer": "15.1.1",
+    "npm-run-all2": "8.0.4",
+    "prettier": "3.10.1",
+    "publint": "0.3.25",
+    "rimraf": "6.1.4",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.2"
+  }
+}

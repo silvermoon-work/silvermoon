@@ -1,0 +1,1631 @@
+#!/usr/bin/env node
+
+// src/cli/silvermoon.mjs
+import { readFileSync } from "node:fs";
+import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+import {
+  BUILTIN_ADAPTER_NAMES as BUILTIN_ADAPTER_NAMES2,
+  activateTask,
+  addDirective,
+  approveStage as approveStage2,
+  assertValidSoulMode,
+  compareTaskIds as compareTaskIds2,
+  computeNextAction as computeNextAction2,
+  configureTower as configureTower2,
+  createTask as createTask2,
+  deactivateTask,
+  defineRole,
+  defineTemplate,
+  deriveStageStatus as deriveStageStatus2,
+  exportPreset,
+  formatDoctorHuman as formatDoctorHuman2,
+  getDefaultProjectsDir,
+  getFlagArray as getFlagArray2,
+  getFlagBool as getFlagBool2,
+  getFlagInt as getFlagInt3,
+  getFlagString as getFlagString3,
+  getLatestSeq as getLatestSeq2,
+  handleCliError as handleCliError3,
+  importPreset,
+  initProject,
+  insertStage,
+  listAvailablePresets,
+  loadLedgerState as loadLedgerState3,
+  parseArgs as parseArgs3,
+  pauseRunner,
+  planTextInputs as planTextInputs2,
+  prepareWikiDraft as prepareWikiDraft2,
+  printOutput as printOutput3,
+  readTextInputs as readTextInputs2,
+  readUserConfig,
+  recommendModel,
+  rejectStage as rejectStage2,
+  resolveBoundModel,
+  resolveLedgerDir as resolveLedgerDir3,
+  resolveObject,
+  resolveSoul,
+  resumeRunner,
+  retireRole,
+  runDoctor as runDoctor2,
+  setRoleModel,
+  setSoul,
+  setStageApprovers as setStageApprovers2,
+  setTower,
+  setWorkspace,
+  slugifyProjectName,
+  syncRoleModels,
+  updateStage,
+  updateWiki as updateWiki2,
+  waitForLedgerEvent as waitForLedgerEvent2
+} from "../lib/core.mjs";
+
+// src/cli/runner.mjs
+import { spawn } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BUILTIN_ADAPTER_NAMES,
+  assertLedgerInitialized,
+  computeNextAction,
+  formatDoctorHuman,
+  getFlagInt,
+  getFlagString,
+  getLatestSeq,
+  handleCliError,
+  loadLedgerState,
+  parseArgs,
+  printOutput,
+  readEventsAfter,
+  resolveAdapter,
+  resolveLedgerDir,
+  resolveWorkspaceRuntime,
+  runDoctor,
+  waitForLedgerEvent,
+  withExclusiveLock
+} from "../lib/core.mjs";
+var __dirname = dirname(fileURLToPath(import.meta.url));
+var skillRoot = resolve(__dirname, "..");
+function printHelp() {
+  console.log(`Silvermoon Deterministic Runner (Single-Lease Dual-Loop Scheduler)
+
+Usage:
+  silvermoon run --ledger <path> --adapter <id> [options]
+  node bin/silvermoon.mjs run --ledger <path> --adapter <id> [options]
+
+Supported Adapters:
+  Built-ins: ${BUILTIN_ADAPTER_NAMES.join(", ")}
+  Custom: explicitly registered in ~/.silvermoon/config.json under "adapters.<id>"
+
+Options:
+  --ledger <path>          Project ledger directory (or --project <slug>)
+  --adapter <id>           Adapter ID (or SILVERMOON_ADAPTER env var)
+  --concurrency <n>        Max concurrent workers (default: 3)
+  --watch                  Keep running on user gates, auto-resuming when ledger changes
+  --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
+  --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
+  --dry-run                Print resolved adapter & next computed action without executing
+  --json                   Output structured JSON summary
+  -h, --help               Show this help message
+`);
+}
+function buildChildEnv(pkt) {
+  const preconditions = {
+    dispatchId: pkt.dispatchId,
+    taskId: pkt.taskId,
+    stageId: pkt.stageId,
+    action: pkt.action,
+    role: pkt.role,
+    roleCid: pkt.roleCid,
+    dispatchEpoch: pkt.dispatchEpoch,
+    towerRevision: pkt.towerRevision,
+    contractRevision: pkt.contractRevision,
+    approvalPolicyRevision: pkt.approvalPolicyRevision,
+    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
+    expectedProposalId: pkt.expectedProposalId,
+    workspaceRevision: pkt.workspaceRevision,
+    directiveWatermarkSeq: pkt.directiveWatermarkSeq
+  };
+  return {
+    ...process.env,
+    SILVERMOON_LEDGER: pkt.ledgerDir,
+    SILVERMOON_ROLE: pkt.role,
+    SILVERMOON_TASK_ID: String(pkt.taskId),
+    SILVERMOON_STAGE_ID: pkt.stageId,
+    SILVERMOON_ACTION: pkt.action,
+    SILVERMOON_DISPATCH_ID: pkt.dispatchId,
+    SILVERMOON_ROLE_CID: pkt.roleCid || "",
+    SILVERMOON_DISPATCH_EPOCH: String(pkt.dispatchEpoch),
+    SILVERMOON_TOWER_REVISION: String(pkt.towerRevision),
+    SILVERMOON_CONTRACT_REVISION: String(pkt.contractRevision),
+    SILVERMOON_APPROVAL_POLICY_REVISION: String(pkt.approvalPolicyRevision),
+    SILVERMOON_WORKSPACE_REVISION: String(pkt.workspaceRevision),
+    SILVERMOON_EXPECTED_UPSTREAM_CONSENSUS_ID: pkt.expectedUpstreamConsensusId === null ? "null" : String(pkt.expectedUpstreamConsensusId),
+    SILVERMOON_EXPECTED_PROPOSAL_ID: pkt.expectedProposalId === null ? "null" : String(pkt.expectedProposalId),
+    SILVERMOON_DIRECTIVE_WATERMARK_SEQ: String(pkt.directiveWatermarkSeq),
+    SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions)
+  };
+}
+function spawnAdapter(adapterInfo, pkt, childEnv) {
+  return new Promise((resolveRun) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolveRun(res);
+    };
+    let child;
+    try {
+      child = spawn(adapterInfo.executable, adapterInfo.args, {
+        cwd: pkt.workspace?.cwd || pkt.ledgerDir,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } catch (err) {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+      return;
+    }
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", (err) => {
+      finish({ status: null, signal: null, error: err, stdout, stderr });
+    });
+    child.on("close", (code, signal) => {
+      finish({ status: code, signal, error: null, stdout, stderr });
+    });
+    try {
+      child.stdin.end(JSON.stringify(pkt));
+    } catch {
+    }
+  });
+}
+function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
+  const expectedTypes = pkt.action === "propose" ? /* @__PURE__ */ new Set(["stage.proposed"]) : /* @__PURE__ */ new Set(["stage.approved", "stage.rejected"]);
+  const matched = eventsAfter.find(
+    (ev) => expectedTypes.has(ev.type) && ev.payload?.dispatchId === pkt.dispatchId && String(ev.payload?.taskId) === String(pkt.taskId) && ev.payload?.stageId === pkt.stageId
+  );
+  if (matched) {
+    return {
+      outcome: "completed",
+      matchedEvent: { seq: matched.seq, type: matched.type }
+    };
+  }
+  const combinedErr = `${runResult.stderr}
+${runResult.stdout}`;
+  if (combinedErr.includes("STALE_DISPATCH")) {
+    return { outcome: "stale", matchedEvent: null };
+  }
+  if (combinedErr.includes("CHILDREN_INCOMPLETE") || combinedErr.includes("CONFLICT")) {
+    return { outcome: "blocked", matchedEvent: null };
+  }
+  return { outcome: "failed", matchedEvent: null };
+}
+async function runRunnerCli(argv = process.argv.slice(2)) {
+  const { flags } = parseArgs(argv);
+  if (flags.help) {
+    printHelp();
+    process.exit(0);
+  }
+  try {
+    const ledgerDir = resolveLedgerDir(
+      getFlagString(flags, "ledger"),
+      getFlagString(flags, "project")
+    );
+    assertLedgerInitialized(ledgerDir);
+    const adapterId = getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
+    const adapterInfo = resolveAdapter(adapterId, { skillRoot });
+    const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
+    const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
+    const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
+    const watchMode = Boolean(flags.watch);
+    const dryRun = Boolean(flags["dry-run"]);
+    if (dryRun) {
+      const state = loadLedgerState(ledgerDir);
+      const next = await computeNextAction(state, {
+        ledgerDir,
+        adapter: adapterInfo.id,
+        skillRoot,
+        maxRejections
+      });
+      printOutput(flags, {
+        ok: true,
+        dryRun: true,
+        adapter: {
+          id: adapterInfo.id,
+          source: adapterInfo.source,
+          executable: adapterInfo.executable,
+          args: adapterInfo.args
+        },
+        nextAction: next
+      });
+      return;
+    }
+    const preflight = runDoctor({ adapter: adapterInfo.id, ledgerDir });
+    if (!preflight.ok) {
+      const failedChecks = preflight.checks.filter(
+        (c) => c.blocking && c.status === "fail"
+      );
+      if (flags.json) {
+        console.error(
+          JSON.stringify(
+            {
+              ok: false,
+              code: "PREFLIGHT_FAILED",
+              exitCode: preflight.exitCode,
+              preflight
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.error("[PREFLIGHT_FAILED] Runner preflight check failed:");
+        console.error(
+          formatDoctorHuman({ ...preflight, checks: failedChecks })
+        );
+      }
+      process.exit(preflight.exitCode);
+    }
+    const runnerLockPath = join(ledgerDir, ".runner.lock");
+    const summary = await withExclusiveLock(
+      runnerLockPath,
+      async () => {
+        const dispatches = [];
+        const reportedNeedUserKeys = /* @__PURE__ */ new Set();
+        const failedTaskIds = /* @__PURE__ */ new Set();
+        let steps = 0;
+        let stopReason = "done";
+        while (steps < maxSteps) {
+          const state = loadLedgerState(ledgerDir);
+          const next = await computeNextAction(state, {
+            ledgerDir,
+            adapter: adapterInfo.id,
+            skillRoot,
+            maxRejections
+          });
+          for (const item of next.needUserItems || []) {
+            if (!reportedNeedUserKeys.has(item.dedupKey)) {
+              reportedNeedUserKeys.add(item.dedupKey);
+              if (!flags.json) {
+                console.log(`[need-user:${item.reason}] ${item.message}`);
+              }
+            }
+          }
+          if (next.kind === "done") {
+            stopReason = "done";
+            break;
+          }
+          if (next.kind === "paused") {
+            stopReason = "paused";
+            if (!watchMode) break;
+            await waitForLedgerEvent(ledgerDir, next.latestSeq);
+            continue;
+          }
+          const candidates = (next.parallelizable || []).filter(
+            (pkt) => !failedTaskIds.has(
+              `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
+            )
+          );
+          if (candidates.length === 0) {
+            stopReason = next.reason || "need-user";
+            if (!watchMode) break;
+            const prevSeq = getLatestSeq(ledgerDir);
+            await waitForLedgerEvent(ledgerDir, prevSeq);
+            failedTaskIds.clear();
+            continue;
+          }
+          const batch = [];
+          const usedTasks = /* @__PURE__ */ new Set();
+          const usedResourceKeys = /* @__PURE__ */ new Set();
+          for (const pkt of candidates) {
+            if (batch.length >= concurrency) break;
+            if (steps + batch.length >= maxSteps) break;
+            if (usedTasks.has(pkt.taskId)) continue;
+            const resKey = pkt.workspace?.resourceLockKey || null;
+            if (resKey && usedResourceKeys.has(resKey)) continue;
+            const task = state.tasks.get(pkt.taskId);
+            pkt.workspace = resolveWorkspaceRuntime(ledgerDir, task, {
+              ensure: true
+            });
+            usedTasks.add(pkt.taskId);
+            if (resKey) usedResourceKeys.add(resKey);
+            batch.push(pkt);
+          }
+          const seqBefore = getLatestSeq(ledgerDir);
+          steps += batch.length;
+          const results = await Promise.all(
+            batch.map(async (pkt) => {
+              const env = buildChildEnv(pkt);
+              const runRes = await spawnAdapter(adapterInfo, pkt, env);
+              const eventsAfter = readEventsAfter(ledgerDir, seqBefore);
+              const classification = classifyDispatchOutcome(
+                pkt,
+                eventsAfter,
+                runRes
+              );
+              const record = {
+                dispatchId: pkt.dispatchId,
+                taskId: pkt.taskId,
+                stageId: pkt.stageId,
+                action: pkt.action,
+                role: pkt.role,
+                model: pkt.model,
+                outcome: classification.outcome,
+                matchedEvent: classification.matchedEvent,
+                exitCode: runRes.status,
+                error: runRes.error ? runRes.error.message : null
+              };
+              if (classification.outcome === "failed" || classification.outcome === "blocked") {
+                failedTaskIds.add(
+                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
+                );
+              }
+              return record;
+            })
+          );
+          dispatches.push(...results);
+        }
+        if (steps >= maxSteps && stopReason === "done") {
+          const finalState = loadLedgerState(ledgerDir);
+          const finalNext = await computeNextAction(finalState, {
+            ledgerDir,
+            adapter: adapterInfo.id,
+            skillRoot,
+            maxRejections
+          });
+          if (finalNext.kind !== "done") {
+            stopReason = "max-steps";
+          }
+        }
+        return {
+          ok: true,
+          adapter: adapterInfo.id,
+          stopReason,
+          stepsExecuted: steps,
+          dispatches,
+          reportedNeedUserCount: reportedNeedUserKeys.size
+        };
+      },
+      { timeoutMs: 2e3, leaseMs: 6e4, renewIntervalMs: 5e3 }
+    );
+    printOutput(flags, summary);
+  } catch (err) {
+    handleCliError(flags, err);
+  }
+}
+
+// src/cli/worker.mjs
+import {
+  approveStage,
+  cleanupDraftDir,
+  commitContextFromDraft,
+  compareTaskIds,
+  configureTower,
+  createTask,
+  deriveStageStatus,
+  getFlagArray,
+  getFlagBool,
+  getFlagInt as getFlagInt2,
+  getFlagString as getFlagString2,
+  handleCliError as handleCliError2,
+  loadLedgerState as loadLedgerState2,
+  parseArgs as parseArgs2,
+  planTextInputs,
+  prepareDraftDir,
+  prepareWikiDraft,
+  printOutput as printOutput2,
+  proposeStage,
+  readContextNote,
+  readTextInputs,
+  rejectStage,
+  resolveLedgerDir as resolveLedgerDir2,
+  setStageApprovers,
+  updateWiki,
+  validateRoleId
+} from "../lib/core.mjs";
+function printHelp2() {
+  console.log(`Silvermoon Worker CLI (Perspective-Isolated Role Entrypoint)
+
+Usage:
+  silvermoon worker --as <role> --ledger <path> <command> [options]
+  node bin/silvermoon.mjs worker --as <role> --ledger <path> <command> [options]
+  (role also falls back to SILVERMOON_ROLE; ledger to SILVERMOON_LEDGER)
+
+Commands:
+  Task Creation (backlog only):
+    create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                    [--depends-on <id1,id2>] [--related <id1,id2>]
+
+  Monotonic Tower Tightening:
+    enable-stage    --task <id> --stage <s1,s2>
+    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+
+  Consensus Transitions:
+    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
+    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
+    reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+
+  Drafts & Context Notes (CAS):
+    prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
+    read-context    --task <id>
+    commit-context  --task <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]
+    cleanup-draft   --from <draftDir>
+
+  Knowledge & Queries:
+    prepare-wiki-draft [--draft-dir <dir>]
+    update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
+    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    show-task          --task <id>
+
+Text Input Convention (<file|->):
+  - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
+  - At most one option per command invocation may use "-" (stdin); multiple "-" inputs fail immediately.
+  - On Windows PowerShell, avoid double quotes for Markdown containing backticks; use a UTF-8 file or
+    set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing '@ must start at column 1):
+
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+Preserve \`backticks\`, $var, and multiline **Markdown**.
+'@ | node bin/silvermoon.mjs worker --as arch --ledger ./ledger reject-stage --task 1 --stage implementation --proposal 1 --reason -
+`);
+}
+function resolveWorkerRole(flags) {
+  const raw = getFlagString2(flags, "as") || process.env.SILVERMOON_ROLE || "";
+  if (!raw.trim()) {
+    throw new Error(
+      "Missing worker role. Pass --as <role> or set SILVERMOON_ROLE."
+    );
+  }
+  return validateRoleId(raw);
+}
+var DISPATCH_OVERRIDE_FLAGS = [
+  "dispatch-id",
+  "dispatch-epoch",
+  "tower-revision",
+  "contract-revision",
+  "approval-policy-revision",
+  "workspace-revision",
+  "expected-upstream-consensus",
+  "expected-proposal",
+  "directive-watermark",
+  "role-cid"
+];
+function readDispatchPreconditionsStrict(flags) {
+  const inDispatchEnv = Boolean(
+    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
+  );
+  if (inDispatchEnv) {
+    const attemptedOverrides = DISPATCH_OVERRIDE_FLAGS.filter(
+      (f) => flags[f] !== void 0
+    );
+    if (attemptedOverrides.length > 0) {
+      const err = new Error(
+        `Cannot override Runner-injected dispatch preconditions via CLI flags: ${attemptedOverrides.map((f) => `--${f}`).join(", ")}.`
+      );
+      err.code = "FORBIDDEN";
+      throw err;
+    }
+    const rawJson = process.env.SILVERMOON_DISPATCH_PRECONDITIONS;
+    if (!rawJson || !rawJson.trim()) {
+      const err = new Error(
+        "Missing or empty SILVERMOON_DISPATCH_PRECONDITIONS in Runner dispatch environment."
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (parseErr) {
+      const err = new Error(
+        `Corrupted SILVERMOON_DISPATCH_PRECONDITIONS JSON: ${parseErr.message}`
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const err = new Error(
+        "SILVERMOON_DISPATCH_PRECONDITIONS must be a JSON object."
+      );
+      err.code = "INVALID_DISPATCH_ENV";
+      throw err;
+    }
+    return parsed;
+  }
+  if (!getFlagBool(flags, "manual", false)) {
+    const err = new Error(
+      "Standalone worker stage submission outside Runner requires explicit --manual flag."
+    );
+    err.code = "MANUAL_MODE_REQUIRED";
+    throw err;
+  }
+  return null;
+}
+function formatTask(task) {
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    description: task.description || "",
+    status: task.status,
+    parentId: task.parentId,
+    blocksParent: task.blocksParent,
+    dependsOn: task.dependsOn,
+    relatedTo: task.relatedTo,
+    workspace: task.workspace,
+    towerRevision: task.towerRevision,
+    dispatchEpoch: task.dispatchEpoch,
+    stages: task.tower ? task.tower.stages.map((s, idx) => ({
+      stageId: s.stageId,
+      label: s.label,
+      deliverable: s.deliverable,
+      proposer: s.proposer,
+      approvers: s.approvers,
+      skipped: s.skipped,
+      waitForChildren: s.waitForChildren,
+      status: deriveStageStatus(task, idx),
+      contractRevision: s.contractRevision,
+      approvalPolicyRevision: s.approvalPolicyRevision,
+      currentProposalId: s.currentProposalId,
+      currentConsensusId: s.currentConsensusId,
+      proposals: s.proposals,
+      reviews: s.reviews
+    })) : []
+  };
+}
+async function runWorkerCli(argv = process.argv.slice(2)) {
+  const { command, flags } = parseArgs2(argv);
+  if (!command || flags.help) {
+    printHelp2();
+    process.exit(0);
+  }
+  try {
+    const textPlan = planTextInputs("worker", command, flags);
+    const role = resolveWorkerRole(flags);
+    const ledgerDir = resolveLedgerDir2(
+      getFlagString2(flags, "ledger"),
+      getFlagString2(flags, "project")
+    );
+    const textInputs = await readTextInputs(textPlan);
+    switch (command) {
+      case "create-task": {
+        const res = await createTask({
+          ledgerDir,
+          actor: role,
+          isWorker: true,
+          // forced backlog
+          title: getFlagString2(flags, "title"),
+          kind: getFlagString2(flags, "kind", "bug"),
+          description: textInputs.description ?? "",
+          parentId: getFlagString2(flags, "parent"),
+          blocksParent: !flags["no-blocks-parent"],
+          dependsOn: getFlagArray(flags, "depends-on"),
+          relatedTo: getFlagArray(flags, "related"),
+          activate: false
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "enable-stage": {
+        const res = await configureTower({
+          ledgerDir,
+          actor: role,
+          taskId: getFlagString2(flags, "task"),
+          skip: [],
+          enable: getFlagArray(flags, "stage"),
+          reopen: false,
+          monotonicOnly: true
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "add-approver": {
+        const res = await setStageApprovers({
+          ledgerDir,
+          actor: role,
+          taskId: getFlagString2(flags, "task"),
+          stageId: getFlagString2(flags, "stage"),
+          approvers: getFlagArray(flags, "approver"),
+          addOnly: true,
+          reopen: false
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "propose-stage": {
+        const fromDir = getFlagString2(flags, "from");
+        if (!fromDir) throw new Error("propose-stage requires --from <dir>.");
+        const res = await proposeStage({
+          ledgerDir,
+          role,
+          taskId: getFlagString2(flags, "task"),
+          stageId: getFlagString2(flags, "stage"),
+          fromDir,
+          summary: getFlagString2(flags, "summary"),
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "approve-stage": {
+        const res = await approveStage({
+          ledgerDir,
+          actor: role,
+          approver: role,
+          taskId: getFlagString2(flags, "task"),
+          stageId: getFlagString2(flags, "stage"),
+          proposalId: getFlagInt2(flags, "proposal", null),
+          comment: textInputs.comment ?? null,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "reject-stage": {
+        const res = await rejectStage({
+          ledgerDir,
+          actor: role,
+          approver: role,
+          taskId: getFlagString2(flags, "task"),
+          stageId: getFlagString2(flags, "stage"),
+          proposalId: getFlagInt2(flags, "proposal", null),
+          reason: textInputs.reason,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags),
+          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "prepare-draft": {
+        const taskId = getFlagString2(flags, "task");
+        if (!taskId) throw new Error("prepare-draft requires --task <id>.");
+        const state = loadLedgerState2(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        const res = await prepareDraftDir({
+          ledgerDir,
+          task,
+          role,
+          stageId: getFlagString2(flags, "stage"),
+          draftDir: getFlagString2(flags, "draft-dir")
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "read-context": {
+        const taskId = getFlagString2(flags, "task");
+        if (!taskId) throw new Error("read-context requires --task <id>.");
+        const res = await readContextNote({ ledgerDir, taskId, role });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "commit-context": {
+        const taskId = getFlagString2(flags, "task");
+        const fromDir = getFlagString2(flags, "from");
+        if (!taskId || !fromDir) {
+          throw new Error(
+            "commit-context requires --task <id> and --from <draftDir>."
+          );
+        }
+        const expectedCid = flags["expected-cid"] !== void 0 ? getFlagString2(flags, "expected-cid") : void 0;
+        const res = await commitContextFromDraft({
+          ledgerDir,
+          taskId,
+          role,
+          draftDir: fromDir,
+          expectedCid,
+          cleanup: Boolean(flags.cleanup)
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "cleanup-draft": {
+        const fromDir = getFlagString2(flags, "from");
+        if (!fromDir)
+          throw new Error("cleanup-draft requires --from <draftDir>.");
+        const res = cleanupDraftDir(fromDir);
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "prepare-wiki-draft": {
+        const res = await prepareWikiDraft({
+          ledgerDir,
+          draftDir: getFlagString2(flags, "draft-dir")
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "update-wiki": {
+        const res = await updateWiki({
+          ledgerDir,
+          actor: role,
+          fromDir: getFlagString2(flags, "from"),
+          expectedCid: getFlagString2(flags, "expected-cid"),
+          summary: getFlagString2(flags, "summary")
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-tasks": {
+        const state = loadLedgerState2(ledgerDir);
+        const kind = getFlagString2(flags, "kind");
+        const parent = getFlagString2(flags, "parent");
+        const status = getFlagString2(flags, "status");
+        const incomplete = Boolean(flags.incomplete);
+        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds(a.id, b.id)).filter((t) => {
+          if (kind && t.kind !== kind) return false;
+          if (parent && t.parentId !== String(parent)) return false;
+          if (status && t.status !== status) return false;
+          if (incomplete && t.status === "completed") return false;
+          return true;
+        }).map(formatTask);
+        printOutput2(flags, { ok: true, tasks });
+        break;
+      }
+      case "show-task": {
+        const taskId = getFlagString2(flags, "task");
+        if (!taskId) throw new Error("show-task requires --task <id>.");
+        const state = loadLedgerState2(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        printOutput2(flags, { ok: true, task: formatTask(task) });
+        break;
+      }
+      default:
+        throw new Error(
+          `Unknown worker command: "${command}". Run with --help.`
+        );
+    }
+  } catch (err) {
+    handleCliError2(flags, err);
+  }
+}
+
+// src/cli/silvermoon.mjs
+var __dirname2 = dirname2(fileURLToPath2(import.meta.url));
+var skillRoot2 = resolve2(__dirname2, "..");
+function getPackageVersion() {
+  const pkg = JSON.parse(readFileSync(join2(skillRoot2, "package.json"), "utf8"));
+  return pkg.version || "0.0.0";
+}
+function printHelp3() {
+  console.log(`Silvermoon Master CLI (Project Spirit)
+
+Usage:
+  silvermoon <command> [--ledger <path> | --project <slug>] [options]
+  silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon worker --as <role> --ledger <path> <worker-command> [options]
+  silvermoon --version | -V
+  (or via: node bin/silvermoon.mjs ...)
+
+Top-Level Namespaces:
+  run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
+
+Master Commands:
+  Project & Preset:
+    init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    list-presets
+    export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
+
+  Roles & Models:
+    define-role         --from <dir> [--id <id>] [--title <text>] [--summary <text>] [--model-profile <p>]
+    retire-role         --id <role>
+    list-roles
+    show-role           --id <role>
+    set-role-model      --harness <id> --role <role> --model <model> [--reason <file|->]
+    sync-role-models    --harness <id>
+    list-role-models    [--harness <id>]
+
+  Soul (Spirit Persona \u2014 interaction-only, zero ledger events, never injected into Worker prompts):
+    show-soul           [--ledger <path> | --project <slug>] [--json]
+    set-soul            --scope user|project [--ledger <path> | --project <slug>]
+                        [--from <file|->] [--mode extend|replace] [--clear] [--json]
+      Paths:     user=$SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md), project=<ledger>/soul.md
+      Modes:     extend (default, appended after user) | replace (overrides user);
+                 stored as first line "<!-- silvermoon-soul-mode: extend|replace -->"
+      Examples:  node bin/silvermoon.mjs set-soul --scope user --from examples/soul/silvermoon.md
+                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --from - --mode replace
+                 node bin/silvermoon.mjs set-soul --scope user --clear
+                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --clear
+
+  Templates:
+    define-template     --from <dir> [--id <id>]
+    list-templates
+    show-template       --id <template>
+
+  Tasks & Workspace:
+    create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
+                        [--activate] [--reopen-parent]
+    set-tower           --task <id> (--template <id> | --tower <file-or-json>)
+    set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
+    activate-task       --task <id> [--template <id> | --tower <file-or-json>]
+                        [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
+    deactivate-task     --task <id> [--reason <file|->]
+
+  Tower Adjustments:
+    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
+    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+    update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
+
+  User Gate Consensus:
+    approve-stage       --task <id> --stage <stage> --proposal <seq> --confirmation <file|-> [--comment <file|->]
+    reject-stage        --task <id> --stage <stage> --proposal <seq> --reason <file|-> [--confirmation <file|->]
+
+  Knowledge & Queries:
+    prepare-wiki-draft  [--draft-dir <dir>]
+    update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
+    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    show-task           --task <id>
+    show-status         [--adapter <harness>]
+
+  Steering & Scheduling:
+    doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
+    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    pause-runner        [--reason <file|->]
+    resume-runner
+    next-action         --adapter <harness> [--max-rejections <n>]
+    wait-event          [--after-seq <n>] [--timeout-ms <n>]
+
+Text Input Convention (<file|->):
+  - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
+  - At most one option per command invocation may use "-" (stdin); multiple "-" inputs fail immediately.
+  - On Windows PowerShell, avoid double quotes for Markdown containing backticks; use a UTF-8 file or
+    set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing '@ must start at column 1):
+
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+Preserve \`backticks\`, $var, and multiline **Markdown**.
+'@ | node bin/silvermoon.mjs add-directive --project demo --scope task --task 1 --text -
+`);
+}
+function readJsonArg(raw) {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    return JSON.parse(trimmed);
+  }
+  return JSON.parse(readFileSync(resolve2(trimmed), "utf8"));
+}
+function parseWorkspaceFlags(flags, prefix = "workspace-") {
+  const mode = getFlagString3(flags, `${prefix}mode`, null);
+  const wsPath = getFlagString3(flags, `${prefix}path`, null);
+  const baseRef = getFlagString3(flags, `${prefix}base-ref`, null);
+  if (!mode && !wsPath && !baseRef) return null;
+  const ws = { mode: mode || "none" };
+  if (wsPath) ws.path = wsPath;
+  if (baseRef) ws.baseRef = baseRef;
+  return ws;
+}
+function getLedger(flags) {
+  return resolveLedgerDir3(
+    getFlagString3(flags, "ledger"),
+    getFlagString3(flags, "project")
+  );
+}
+function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
+  const raw = flags[key];
+  if (raw === void 0) return void 0;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (typeof raw === "boolean") {
+    throw new Error(`Flag --${key} requires a value.`);
+  }
+  const val = String(raw);
+  if (!allowEmpty && !val.trim()) {
+    throw new Error(`Flag --${key} requires a non-empty value.`);
+  }
+  return val;
+}
+function getStrictBoolFlag(flags, key) {
+  const raw = flags[key];
+  if (raw === void 0) return false;
+  if (Array.isArray(raw)) {
+    throw new Error(`Flag --${key} cannot be specified more than once.`);
+  }
+  if (raw === true || raw === "true") return true;
+  throw new Error(
+    `Flag --${key} does not accept value "${raw}"; pass --${key} alone.`
+  );
+}
+function resolveExplicitSoulLedger(flags) {
+  const ledger = getStrictOptionalString(flags, "ledger");
+  const project = getStrictOptionalString(flags, "project");
+  if (ledger !== void 0 && project !== void 0) {
+    throw new Error(
+      "Specify either --ledger <path> or --project <slug>, not both."
+    );
+  }
+  if (ledger !== void 0) return resolve2(ledger);
+  if (project !== void 0) {
+    return join2(getDefaultProjectsDir(), slugifyProjectName(project));
+  }
+  return null;
+}
+function formatSoulHuman(payload) {
+  const lines = [];
+  const layerStatus = (layer) => {
+    if (!layer.present) return "absent";
+    return layer.active ? "present (active)" : "present (empty)";
+  };
+  lines.push(
+    `User soul:    ${payload.user.path} [${layerStatus(payload.user)}]`
+  );
+  if (payload.project) {
+    lines.push(
+      `Project soul: ${payload.project.path} [${layerStatus(payload.project)}]`
+    );
+  } else {
+    lines.push("Project soul: (none)");
+  }
+  lines.push(`Mode:         ${payload.mode}`);
+  lines.push(
+    `Sources:      ${payload.sources.length > 0 ? payload.sources.join(", ") : "(none)"}`
+  );
+  lines.push(`Status:       ${payload.active ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528"}`);
+  if (payload.active) {
+    lines.push("");
+    lines.push(payload.effective);
+  }
+  return lines.join("\n");
+}
+function formatTaskSummary(task) {
+  return {
+    id: task.id,
+    title: task.title,
+    kind: task.kind,
+    description: task.description || "",
+    status: task.status,
+    parentId: task.parentId,
+    blocksParent: task.blocksParent,
+    dependsOn: task.dependsOn,
+    relatedTo: task.relatedTo,
+    workspace: task.workspace,
+    workspaceRevision: task.workspaceRevision,
+    towerRevision: task.towerRevision,
+    dispatchEpoch: task.dispatchEpoch,
+    hasTower: Boolean(task.tower),
+    stages: task.tower ? task.tower.stages.map((s, idx) => ({
+      stageId: s.stageId,
+      label: s.label,
+      deliverable: s.deliverable,
+      proposer: s.proposer,
+      approvers: s.approvers,
+      skipped: s.skipped,
+      waitForChildren: s.waitForChildren,
+      status: deriveStageStatus2(task, idx),
+      contractRevision: s.contractRevision,
+      approvalPolicyRevision: s.approvalPolicyRevision,
+      currentProposalId: s.currentProposalId,
+      currentConsensusId: s.currentConsensusId,
+      consensusPolicyRevision: s.consensusPolicyRevision,
+      proposals: s.proposals,
+      reviews: s.reviews
+    })) : []
+  };
+}
+function validateSetSoulOptions(flags, hasFromInput) {
+  const scope = getStrictOptionalString(flags, "scope");
+  if (scope !== "user" && scope !== "project") {
+    throw new Error("set-soul requires --scope user|project.");
+  }
+  const mode = getStrictOptionalString(flags, "mode");
+  const clear = getStrictBoolFlag(flags, "clear");
+  const ledgerDir = resolveExplicitSoulLedger(flags);
+  if (scope === "user") {
+    if (mode !== void 0) {
+      throw new Error("set-soul --mode is only valid with --scope project.");
+    }
+    if (ledgerDir !== null) {
+      throw new Error(
+        "set-soul --ledger/--project cannot be used with --scope user."
+      );
+    }
+  } else {
+    if (!ledgerDir) {
+      throw new Error(
+        "set-soul --scope project requires --ledger <path> or --project <slug>."
+      );
+    }
+    assertValidSoulMode(mode);
+  }
+  if (clear && (hasFromInput || mode !== void 0)) {
+    throw new Error(
+      "set-soul: --clear cannot be combined with --from or --mode."
+    );
+  }
+  if (!clear && !hasFromInput && mode === void 0) {
+    throw new Error(
+      "set-soul requires --from <file|->, --mode <extend|replace> (project only), or --clear."
+    );
+  }
+  return { scope, mode, clear, ledgerDir };
+}
+async function main() {
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
+    console.log(getPackageVersion());
+    process.exit(0);
+  }
+  if (rawArgv[0] === "run") {
+    await runRunnerCli(rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "worker") {
+    await runWorkerCli(rawArgv.slice(1));
+    return;
+  }
+  const { command, flags } = parseArgs3(rawArgv);
+  if (!command || flags.help) {
+    printHelp3();
+    process.exit(0);
+  }
+  try {
+    const textPlan = planTextInputs2("master", command, flags);
+    const setSoulOptions = command === "set-soul" ? validateSetSoulOptions(
+      flags,
+      textPlan.some((item) => item.key === "from")
+    ) : null;
+    const textInputs = await readTextInputs2(textPlan);
+    switch (command) {
+      case "init-project": {
+        const slug = getFlagString3(flags, "slug") || getFlagString3(flags, "project");
+        const goal = textInputs.goal ?? "";
+        if (!slug) throw new Error("init-project requires --slug <slug>.");
+        const ledgerDir = resolveLedgerDir3(
+          getFlagString3(flags, "ledger"),
+          slug
+        );
+        const res = await initProject({ ledgerDir, slug, goal });
+        printOutput3(flags, {
+          ok: true,
+          ledgerDir: res.ledgerDir,
+          slug: res.slug,
+          goal: res.goal,
+          wikiCid: res.wikiCid,
+          seq: res.seq
+        });
+        break;
+      }
+      case "import-preset": {
+        const ledgerDir = getLedger(flags);
+        const presetRef = getFlagString3(flags, "preset");
+        if (!presetRef)
+          throw new Error("import-preset requires --preset <id-or-path>.");
+        const onConflict = getFlagString3(flags, "on-conflict", "fail");
+        const renames = getFlagArray2(flags, "rename");
+        const res = await importPreset({
+          ledgerDir,
+          presetRef,
+          skillRoot: skillRoot2,
+          onConflict,
+          renames
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-presets": {
+        let ledgerDir = null;
+        try {
+          ledgerDir = getLedger(flags);
+        } catch {
+          ledgerDir = null;
+        }
+        const res = listAvailablePresets({ ledgerDir, skillRoot: skillRoot2 });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "export-preset": {
+        const ledgerDir = getLedger(flags);
+        const outputDir = getFlagString3(flags, "out");
+        if (!outputDir) throw new Error("export-preset requires --out <dir>.");
+        const res = await exportPreset({
+          ledgerDir,
+          outputDir,
+          id: getFlagString3(flags, "id"),
+          title: getFlagString3(flags, "title"),
+          description: textInputs.description ?? "",
+          defaultTemplate: getFlagString3(flags, "default-template"),
+          defaultTaskKind: getFlagString3(flags, "default-task-kind", "task")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "show-soul": {
+        const ledgerDir = resolveExplicitSoulLedger(flags);
+        const res = resolveSoul({ ledgerDir });
+        printOutput3(flags, { ok: true, ...res }, formatSoulHuman);
+        break;
+      }
+      case "set-soul": {
+        const res = setSoul({
+          scope: setSoulOptions.scope,
+          ledgerDir: setSoulOptions.ledgerDir,
+          text: textInputs.from,
+          mode: setSoulOptions.mode,
+          clear: setSoulOptions.clear
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "define-role": {
+        const ledgerDir = getLedger(flags);
+        const fromDir = getFlagString3(flags, "from");
+        if (!fromDir) throw new Error("define-role requires --from <dir>.");
+        const res = await defineRole({
+          ledgerDir,
+          fromDir,
+          id: getFlagString3(flags, "id"),
+          title: getFlagString3(flags, "title"),
+          summary: getFlagString3(flags, "summary"),
+          modelProfile: getFlagString3(flags, "model-profile")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "retire-role": {
+        const ledgerDir = getLedger(flags);
+        const id = getFlagString3(flags, "id") || getFlagString3(flags, "role");
+        if (!id) throw new Error("retire-role requires --id <role>.");
+        const res = await retireRole({ ledgerDir, id });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-roles": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const roles = [...state.roles.values()].sort(
+          (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+        );
+        printOutput3(flags, { ok: true, roles });
+        break;
+      }
+      case "show-role": {
+        const ledgerDir = getLedger(flags);
+        const id = getFlagString3(flags, "id") || getFlagString3(flags, "role");
+        if (!id) throw new Error("show-role requires --id <role>.");
+        const state = loadLedgerState3(ledgerDir);
+        const role = state.roles.get(id);
+        if (!role) throw new Error(`Unknown role "${id}".`);
+        const objDir = await resolveObject(ledgerDir, role.cid);
+        const content = readFileSync(join2(objDir, "index.md"), "utf8");
+        printOutput3(flags, { ok: true, role, objectDir: objDir, content });
+        break;
+      }
+      case "set-role-model": {
+        const ledgerDir = getLedger(flags);
+        const res = await setRoleModel({
+          ledgerDir,
+          harness: getFlagString3(flags, "harness") || getFlagString3(flags, "adapter"),
+          role: getFlagString3(flags, "role"),
+          model: getFlagString3(flags, "model"),
+          reason: textInputs.reason ?? null
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "sync-role-models": {
+        const ledgerDir = getLedger(flags);
+        const harness = getFlagString3(flags, "harness") || getFlagString3(flags, "adapter");
+        const res = await syncRoleModels({ ledgerDir, harness });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-role-models": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const localConfig = readUserConfig();
+        const filterHarness = getFlagString3(flags, "harness") || getFlagString3(flags, "adapter");
+        const harnesses = filterHarness ? [filterHarness] : [
+          .../* @__PURE__ */ new Set([
+            ...BUILTIN_ADAPTER_NAMES2,
+            ...Object.keys(state.roleModels || {}),
+            ...Object.keys(localConfig.adapters || {})
+          ])
+        ];
+        const matrix = {};
+        for (const h of harnesses) {
+          matrix[h] = {};
+          for (const role of state.roles.values()) {
+            matrix[h][role.id] = {
+              bound: resolveBoundModel(state, h, role.id),
+              recommended: recommendModel(h, role, localConfig)
+            };
+          }
+        }
+        printOutput3(flags, { ok: true, matrix });
+        break;
+      }
+      case "define-template": {
+        const ledgerDir = getLedger(flags);
+        const fromDir = getFlagString3(flags, "from");
+        if (!fromDir) throw new Error("define-template requires --from <dir>.");
+        const res = await defineTemplate({
+          ledgerDir,
+          fromDir,
+          id: getFlagString3(flags, "id")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-templates": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const templates = [...state.templates.values()].map((t) => ({
+          id: t.id,
+          title: t.title,
+          description: t.description,
+          cid: t.cid,
+          workspace: t.workspace,
+          stages: (t.towerSpec?.stages || []).map((s) => s.id)
+        }));
+        printOutput3(flags, { ok: true, templates });
+        break;
+      }
+      case "show-template": {
+        const ledgerDir = getLedger(flags);
+        const id = getFlagString3(flags, "id") || getFlagString3(flags, "template");
+        if (!id) throw new Error("show-template requires --id <template>.");
+        const state = loadLedgerState3(ledgerDir);
+        const tpl = state.templates.get(id);
+        if (!tpl) throw new Error(`Unknown template "${id}".`);
+        const objDir = await resolveObject(ledgerDir, tpl.cid);
+        printOutput3(flags, { ok: true, template: tpl, objectDir: objDir });
+        break;
+      }
+      case "create-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await createTask2({
+          ledgerDir,
+          actor: "silvermoon",
+          isWorker: false,
+          title: getFlagString3(flags, "title"),
+          kind: getFlagString3(flags, "kind", "task"),
+          description: textInputs.description ?? "",
+          parentId: getFlagString3(flags, "parent"),
+          blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
+          dependsOn: getFlagArray2(flags, "depends-on"),
+          relatedTo: getFlagArray2(flags, "related"),
+          templateId: getFlagString3(flags, "template"),
+          towerJson: readJsonArg(getFlagString3(flags, "tower")),
+          workspace: parseWorkspaceFlags(flags, "workspace-"),
+          activate: getFlagBool2(flags, "activate", false),
+          reopenParent: getFlagBool2(flags, "reopen-parent", false)
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "set-tower": {
+        const ledgerDir = getLedger(flags);
+        const res = await setTower({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          templateId: getFlagString3(flags, "template"),
+          towerJson: readJsonArg(getFlagString3(flags, "tower"))
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "set-workspace": {
+        const ledgerDir = getLedger(flags);
+        const ws = {
+          mode: getFlagString3(flags, "mode", "none"),
+          ...getFlagString3(flags, "path") ? { path: getFlagString3(flags, "path") } : {},
+          ...getFlagString3(flags, "base-ref") ? { baseRef: getFlagString3(flags, "base-ref") } : {}
+        };
+        const res = await setWorkspace({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          workspace: ws
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "activate-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await activateTask({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          templateId: getFlagString3(flags, "template"),
+          towerJson: readJsonArg(getFlagString3(flags, "tower")),
+          workspace: parseWorkspaceFlags(flags, "workspace-")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "deactivate-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await deactivateTask({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          reason: textInputs.reason ?? null
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "configure-tower": {
+        const ledgerDir = getLedger(flags);
+        const res = await configureTower2({
+          ledgerDir,
+          actor: "silvermoon",
+          taskId: getFlagString3(flags, "task"),
+          skip: getFlagArray2(flags, "skip"),
+          enable: getFlagArray2(flags, "enable"),
+          reopen: getFlagBool2(flags, "reopen", false),
+          monotonicOnly: false
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "set-stage-approvers": {
+        const ledgerDir = getLedger(flags);
+        const clearProvided = flags.clear !== void 0;
+        const hasClear = clearProvided ? getFlagBool2(flags, "clear") : false;
+        if (clearProvided && !hasClear) {
+          throw new Error(
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead."
+          );
+        }
+        const hasApprovers = flags.approvers !== void 0;
+        if (hasClear && hasApprovers) {
+          throw new Error(
+            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both."
+          );
+        }
+        if (!hasClear && !hasApprovers) {
+          throw new Error(
+            "set-stage-approvers requires either --approvers <r1,r2> or --clear."
+          );
+        }
+        const approvers = hasClear ? [] : getFlagArray2(flags, "approvers");
+        if (!hasClear && approvers.length === 0) {
+          throw new Error(
+            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers)."
+          );
+        }
+        const res = await setStageApprovers2({
+          ledgerDir,
+          actor: "silvermoon",
+          taskId: getFlagString3(flags, "task"),
+          stageId: getFlagString3(flags, "stage"),
+          approvers,
+          addOnly: false,
+          reopen: getFlagBool2(flags, "reopen", false)
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "insert-stage": {
+        const ledgerDir = getLedger(flags);
+        const specRaw = getFlagString3(flags, "stage-spec");
+        if (!specRaw)
+          throw new Error("insert-stage requires --stage-spec <file-or-json>.");
+        const res = await insertStage({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          stageSpec: readJsonArg(specRaw),
+          beforeStageId: getFlagString3(flags, "before"),
+          afterStageId: getFlagString3(flags, "after"),
+          index: getFlagInt3(flags, "index", null),
+          reopen: getFlagBool2(flags, "reopen", false)
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "update-stage": {
+        const ledgerDir = getLedger(flags);
+        const patchRaw = getFlagString3(flags, "patch");
+        if (!patchRaw)
+          throw new Error("update-stage requires --patch <file-or-json>.");
+        const res = await updateStage({
+          ledgerDir,
+          taskId: getFlagString3(flags, "task"),
+          stageId: getFlagString3(flags, "stage"),
+          patch: readJsonArg(patchRaw),
+          reopen: getFlagBool2(flags, "reopen", false)
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "approve-stage": {
+        const ledgerDir = getLedger(flags);
+        const res = await approveStage2({
+          ledgerDir,
+          actor: "silvermoon",
+          approver: "user",
+          taskId: getFlagString3(flags, "task"),
+          stageId: getFlagString3(flags, "stage"),
+          proposalId: getFlagInt3(flags, "proposal", null),
+          comment: textInputs.comment ?? null,
+          confirmation: textInputs.confirmation
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "reject-stage": {
+        const ledgerDir = getLedger(flags);
+        const res = await rejectStage2({
+          ledgerDir,
+          actor: "silvermoon",
+          approver: "user",
+          taskId: getFlagString3(flags, "task"),
+          stageId: getFlagString3(flags, "stage"),
+          proposalId: getFlagInt3(flags, "proposal", null),
+          reason: textInputs.reason,
+          confirmation: textInputs.confirmation ?? null
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "prepare-wiki-draft": {
+        const ledgerDir = getLedger(flags);
+        const res = await prepareWikiDraft2({
+          ledgerDir,
+          draftDir: getFlagString3(flags, "draft-dir")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "update-wiki": {
+        const ledgerDir = getLedger(flags);
+        const res = await updateWiki2({
+          ledgerDir,
+          actor: "silvermoon",
+          fromDir: getFlagString3(flags, "from"),
+          expectedCid: getFlagString3(flags, "expected-cid"),
+          summary: getFlagString3(flags, "summary")
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "list-tasks": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const kind = getFlagString3(flags, "kind");
+        const parent = getFlagString3(flags, "parent");
+        const status = getFlagString3(flags, "status");
+        const incomplete = Boolean(flags.incomplete);
+        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).filter((t) => {
+          if (kind && t.kind !== kind) return false;
+          if (parent && t.parentId !== String(parent)) return false;
+          if (status && t.status !== status) return false;
+          if (incomplete && t.status === "completed") return false;
+          return true;
+        }).map((t) => formatTaskSummary(t));
+        printOutput3(flags, { ok: true, tasks });
+        break;
+      }
+      case "show-task": {
+        const ledgerDir = getLedger(flags);
+        const taskId = getFlagString3(flags, "task");
+        if (!taskId) throw new Error("show-task requires --task <id>.");
+        const state = loadLedgerState3(ledgerDir);
+        const task = state.tasks.get(String(taskId));
+        if (!task) throw new Error(`Unknown task "${taskId}".`);
+        printOutput3(flags, { ok: true, task: formatTaskSummary(task) });
+        break;
+      }
+      case "show-status": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const adapter = getFlagString3(flags, "adapter");
+        const next = await computeNextAction2(state, {
+          ledgerDir,
+          adapter,
+          skillRoot: skillRoot2
+        });
+        const roles = [...state.roles.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map((r) => ({
+          id: r.id,
+          title: r.title
+        }));
+        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).map((t) => ({
+          id: t.id,
+          title: t.title,
+          kind: t.kind,
+          status: t.status,
+          parentId: t.parentId,
+          blocksParent: t.blocksParent,
+          hasTower: Boolean(t.tower)
+        }));
+        printOutput3(flags, {
+          ok: true,
+          project: state.project,
+          latestSeq: state.latestSeq,
+          wiki: state.wiki,
+          runner: state.runner,
+          rolesCount: state.roles.size,
+          roles,
+          templatesCount: state.templates.size,
+          tasks,
+          nextAction: next
+        });
+        break;
+      }
+      case "doctor": {
+        const ledgerDir = resolveExplicitSoulLedger(flags);
+        const adapter = getFlagString3(flags, "adapter");
+        const report = runDoctor2({ adapter, ledgerDir });
+        printOutput3(flags, report, formatDoctorHuman2);
+        if (!report.ok) {
+          process.exit(report.exitCode);
+        }
+        break;
+      }
+      case "add-directive": {
+        const ledgerDir = getLedger(flags);
+        const res = await addDirective({
+          ledgerDir,
+          scope: getFlagString3(flags, "scope", "task"),
+          taskId: getFlagString3(flags, "task"),
+          role: getFlagString3(flags, "role"),
+          text: textInputs.text
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "pause-runner": {
+        const ledgerDir = getLedger(flags);
+        const res = await pauseRunner({
+          ledgerDir,
+          reason: textInputs.reason ?? null
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "resume-runner": {
+        const ledgerDir = getLedger(flags);
+        const res = await resumeRunner({ ledgerDir });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "next-action": {
+        const ledgerDir = getLedger(flags);
+        const adapter = getFlagString3(flags, "adapter") || process.env.SILVERMOON_ADAPTER || null;
+        const maxRejections = getFlagInt3(flags, "max-rejections", 3);
+        const state = loadLedgerState3(ledgerDir);
+        const next = await computeNextAction2(state, {
+          ledgerDir,
+          adapter,
+          skillRoot: skillRoot2,
+          maxRejections
+        });
+        printOutput3(flags, { ok: true, ...next });
+        break;
+      }
+      case "wait-event": {
+        const ledgerDir = getLedger(flags);
+        const afterSeq = getFlagInt3(
+          flags,
+          "after-seq",
+          getLatestSeq2(ledgerDir)
+        );
+        const timeoutMs = getFlagInt3(flags, "timeout-ms", 0);
+        const res = await waitForLedgerEvent2(ledgerDir, afterSeq, {
+          timeoutMs
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      default:
+        throw new Error(
+          `Unknown silvermoon command: "${command}". Run with --help.`
+        );
+    }
+  } catch (err) {
+    handleCliError3(flags, err);
+  }
+}
+main();

@@ -59,15 +59,17 @@ CID 计算接口，但**各实体保留各自独立的领域生命周期**（绝
 
 ## 3. 目录布局
 
-### 3.1 Skill 目录（`skills/silvermoon/`）
+### 3.1 包与 Skill 目录布局
+
+仓库根目录即交付的 `silvermoon` npm 包，`skills/silvermoon/` 为极轻版本校验
+Skill Wrapper：
 
 ```text
-skills/silvermoon/
-├── SKILL.md                    # 器灵主控手册（需求对齐、Preset 导入、自由组塔与调度）
-├── WORKER_PROTOCOL.md          # 领域无关的通用 Worker 协作纪律（所有 Role 共享）
-├── package.json
+.                               # 仓库根 = silvermoon npm 包（deliverable.yaml: type: npm）
+├── deliverable.yaml
+├── package.json                # name: "silvermoon", bin: { silvermoon: "./bin/silvermoon.mjs" }
 ├── bin/
-│   └── silvermoon.mjs          # 统一 CLI 入口（<master-cmd> / run / worker --as <role>）
+│   └── silvermoon.mjs          # 统一 CLI 入口（<master-cmd> / run / worker --as <role> / --version）
 ├── adapters/
 │   ├── copilot.mjs             # GitHub Copilot CLI 适配器
 │   ├── codex.mjs               # OpenAI Codex CLI 适配器
@@ -83,7 +85,16 @@ skills/silvermoon/
 │       ├── guide.md
 │       ├── roles/{pm,arch,dev,qa}/
 │       └── templates/{feature,bug}/
-└── test/
+├── examples/
+│   └── soul/silvermoon.md
+├── skills/
+│   └── silvermoon/             # 极轻 Skill Wrapper（仅保留文档与版本校验转发脚本）
+│       ├── SKILL.md            # 器灵主控手册（安装指引、需求对齐、Preset 导入、自由组塔与调度）
+│       ├── WORKER_PROTOCOL.md  # 领域无关的通用 Worker 协作纪律（所有 Role 共享）
+│       └── bin/
+│           └── silvermoon.mjs  # 零依赖薄 wrapper（校验 silvermoon --version 后透传参数与 stdio）
+├── test/
+└── eval/
 ```
 
 ### 3.2 项目账本目录（`~/.silvermoon/projects/<slug>/`）

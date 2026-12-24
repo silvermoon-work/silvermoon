@@ -1,0 +1,6 @@
+title: Silvermoon Bootstrap and Upgrade v1 Grader
+description:
+  Deterministic offline grader for silvermoon-bootstrap-and-upgrade-v1 (Hard
+  Gates H1-H4 + Ratings S1-S3).
+entry: grader.json
+type: .bundle-type.yaml
