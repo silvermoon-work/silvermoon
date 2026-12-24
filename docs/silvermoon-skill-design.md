@@ -611,12 +611,20 @@ Review (by stage.approved / stage.rejected)
   ID 与延后理由。
   只有最终放行的评审者可为独立、可复现且未修的既有或超范围缺陷建单并在批准评论引用 ID。
 - **`roles/{pm,arch,dev,qa}/index.md`**：保留各自的纯领域视角、价值立场、`modelProfile`（`balanced / reasoning / coding / multimodal`）与推荐 context 分节。
-- **`templates/feature/template.json`**：6 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
+- **`templates/feature/template.json`**：7 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> landing -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
   `propose / review` 契约（`requirements` problem-space only、`test-plan`
   环境可达性前置检查、`deployment` 4 态证据
   `PASS/FAIL/BLOCKED/NOT_RUN`、`acceptance` `waitForChildren: true`）。
 - **`templates/bug/template.json`**：精简 Bug 塔（默认跳过 `tech-design` 与
   `test-plan`，`requirements` 无 approver）。
+- **两模板的 `landing`**：实现获全部必要评审后，由 `dev` 在隔离集成工作区处理
+  冲突、按仓库策略合入并确认 `origin/main`（或 `baseRef` 对应分支）；受保护或
+  要求 PR 时须完成必需评审、CI 与实际合并，无 `origin` 才可按策略记录本地合入。
+  在真实合入 SHA 上重跑构建、检查和单测，记录目标历史及临时资源清理/保留证据。
+  `approvers: []` 表示成功提案自动达成共识，不是引擎自动合并或验证 Git；
+  阻塞或未验证时不得提案。跳过 `deployment` 不免除 `landing`。`pm` 只根据
+  当前合入共识和实际目标提交提请验收，不以候选 SHA 或 PR head 代替。
+  重新导入只影响之后组建的塔，不迁移已有任务。
 - **`guide.md`**：软件开发领域的 intake 引导、塔裁剪建议与 `acceptance`
   委托边界。
 

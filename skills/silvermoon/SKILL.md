@@ -161,6 +161,18 @@ suggestions with the implementer on rework. Only the reviewer releasing the
 stage can file independent reproducible existing/out-of-scope defects and cite
 the IDs in the approval. See [Worker Protocol](WORKER_PROTOCOL.md).
 
+## Software Development Landing
+
+For `software-dev` feature and bug towers, keep `landing` after all required
+`implementation` approvals and before `acceptance`, even if `deployment` is
+skipped. `dev` lands to `origin/main` or the branch configured by `baseRef`,
+following required PR, CI, and merge policy. Only a repository with no `origin`
+may report a verified local-only landing. `dev` reruns applicable build, checks,
+and unit tests on the actual landed SHA and proposes only on success (automatic
+consensus, not an automatic Git operation). `pm` requests user acceptance of
+that SHA and its evidence, not an unmerged worktree commit. Re-import the
+updated preset for new towers; existing tasks are not migrated.
+
 ## Publishing Role-Specific Skills
 
 Optionally add `skills/<skill-name>/SKILL.md` under the role source passed to
