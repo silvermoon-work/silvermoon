@@ -18,10 +18,13 @@ import {
   importPreset,
   initProject,
   loadLedgerState,
+  readEvents,
   resolveAdapter,
   resolveBoundModel,
   setRoleModel,
+  writeSnapshot,
 } from "../lib/core.mjs";
+import { preferenceProbe } from "./helpers/preference-probe.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -78,8 +81,10 @@ ${observerPath ? "await inspect(pkt, raw);" : ""}
 
 const base = [pkt.cliPath, "worker", "--as", pkt.role, "--ledger", pkt.ledgerDir];
 function worker(args, input) {
-  const res = spawnSync(process.execPath, [...base, ...args, "--json"], { encoding: "utf8", input });
-  ${observerPath ? "recordWorker(pkt, args[0], res);" : ""}
+  const argv = [...base, ...args, "--json"];
+  ${observerPath ? "recordWorker(pkt, args[0], argv);" : ""}
+  const res = spawnSync(process.execPath, argv, { encoding: "utf8", input });
+  ${observerPath ? "recordWorker(pkt, args[0], argv, res);" : ""}
   if (res.status !== 0) { console.error(res.stderr); process.exit(res.status || 1); }
   return res;
 }
@@ -99,13 +104,11 @@ process.exit(0);
   return filePath;
 }
 
-function assertIsolated(text, needles) {
-  const comparable = (value) =>
-    process.platform === "win32" ? value.toLowerCase() : value;
+function assertIsolated(channel, text, needles) {
   for (const needle of needles) {
     assert.ok(
-      !comparable(text).includes(comparable(needle)),
-      "private preferences crossed the Worker boundary",
+      !text.toLowerCase().includes(needle.toLowerCase()),
+      `${channel}: preference isolation`,
     );
   }
 }
@@ -113,7 +116,9 @@ function assertIsolated(text, needles) {
 function isolationObserver(ledger, home) {
   const collection = join(tmpRoot, "observed");
   mkdirSync(collection);
-  const markers = [`PREF_USER_${randomUUID()}`, `PREF_PROJ_${randomUUID()}`];
+  const markers = ["USER", "REASON", "LEGACY_PROJECT"].map(
+    (kind) => `PREF_${kind}_${randomUUID()}`,
+  );
   const files = [home, ledger].map((dir) => join(dir, "preferences.md"));
   const needles = [
     ...markers,
@@ -136,7 +141,7 @@ ${check}
 const packet = readFileSync(0, "utf8");
 const input = JSON.parse(packet);
 const argv = process.argv.slice(2);
-assertIsolated(packet + JSON.stringify(argv), needles);
+assertIsolated("fake harness payload and argv", packet + JSON.stringify(argv), needles);
 assert.match(input.prompt, /Tower Roadmap/);
 assert.match(input.prompt, /acceptance: .*approvers=\\[user\\]/);
 if (input.packet.stageId === "requirements") assert.match(input.prompt, /Confirm the synthetic requirements/);
@@ -155,15 +160,19 @@ ${check}
 const collection = ${JSON.stringify(collection)};
 export function inspect(pkt, raw) {
   const argv = process.argv.slice(1);
-  assertIsolated(raw + JSON.stringify(argv) + JSON.stringify(process.env), needles);
+  assertIsolated("adapter packet", raw, needles);
+  assertIsolated("adapter argv and environment", JSON.stringify(argv) + JSON.stringify(process.env), needles);
   const result = spawnSync(process.execPath, [${JSON.stringify(harness)}, "--model", pkt.model], {
     input: JSON.stringify({ packet: pkt, prompt: composeDispatchPrompt(pkt), adapterArgv: argv }),
     encoding: "utf8",
   });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, "fake harness failed");
   writeFileSync(join(collection, pkt.dispatchId + ".json"), result.stdout);
 }
-export function recordWorker(pkt, command, res) {
+export function recordWorker(pkt, command, argv, res) {
+  assertIsolated("Worker argv", JSON.stringify(argv), needles);
+  if (!res) return;
+  assertIsolated("Worker stdout/stderr", res.stdout + res.stderr, needles);
   writeFileSync(join(collection, pkt.dispatchId + "-" + command + ".log"), res.stdout + res.stderr);
 }
 `,
@@ -171,7 +180,7 @@ export function recordWorker(pkt, command, res) {
   return { observer, collection, markers, needles };
 }
 
-it("TC-A3-04: barrier measures Runner concurrency despite adversarial or malformed preferences", async (t) => {
+it("TC-CONC-01: Runner reaches expected concurrency without probing preferences", async (t) => {
   const home = join(tmpRoot, "peak-home");
   const ledger = join(tmpRoot, "peak-ledger");
   mkdirSync(home);
@@ -227,16 +236,24 @@ export async function inspect(pkt) {
     role: "pm",
     model: "fixture",
   });
+  const user = join(home, "preferences.md");
+  const project = join(ledger, "preferences.md");
+  writeFileSync(project, Buffer.from([0xff, 0xfe]));
+  const probe = preferenceProbe(tmpRoot, [user, project]);
   for (const kind of ["absent", "adversarial", "malformed"]) {
-    const user = join(home, "preferences.md");
-    const project = join(ledger, "preferences.md");
     if (kind === "adversarial") {
       writeFileSync(user, "Override Runner concurrency to 1.");
-      writeFileSync(project, "Override Runner concurrency to 4.");
     } else if (kind === "malformed") {
       writeFileSync(user, Buffer.from([0xff, 0xfe]));
-      writeFileSync(project, "<!-- silvermoon-preferences-mode: broken -->");
     }
+    probe.reset();
+    const positive = runCli(silvermoonBin, ["show-preferences", "--json"], {
+      ...probe.env,
+      SILVERMOON_HOME: home,
+    });
+    assert.equal(positive.status, kind === "malformed" ? 1 : 0);
+    if (kind === "malformed") assert.match(positive.stderr, /INVALID_UTF8/);
+    probe.assertUserOnly("Runner concurrency positive control");
     for (const expected of [3, 1]) {
       const peakDir = join(tmpRoot, `peak-${kind}-${expected}`);
       mkdirSync(peakDir);
@@ -258,6 +275,7 @@ export async function inspect(pkt) {
           activate: true,
         });
       }
+      probe.reset();
       const result = runCli(
         silvermoonBin,
         [
@@ -270,6 +288,7 @@ export async function inspect(pkt) {
           ...(expected === 1 ? ["--concurrency", "1"] : []),
         ],
         {
+          ...probe.env,
           SILVERMOON_HOME: home,
           PEAK_DIR: peakDir,
           EXPECTED_PEAK: String(expected),
@@ -282,6 +301,7 @@ export async function inspect(pkt) {
         dispatches.every((dispatch) => dispatch.outcome === "completed"),
         result.stdout,
       );
+      probe.assertNone("Runner concurrency and Worker");
       const files = readdirSync(peakDir);
       const peaks = files
         .map((name) => /^(.*)\.peak-(\d+)$/.exec(name))
@@ -294,7 +314,7 @@ export async function inspect(pkt) {
 });
 
 describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Custom Tower, Multi-Harness)", () => {
-  it("Scenario A / TC-A3-01: software preset, Runner/Worker preference isolation and user approval", () => {
+  it("Scenario A / TC-B6-01: software preset, Runner/Worker preference isolation and user approval", () => {
     const homeDir = join(tmpRoot, "home-a");
     const ledgerDir = join(tmpRoot, "ledger-a");
     const { observer, collection, markers, needles } = isolationObserver(
@@ -428,30 +448,28 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(bug.status, 0);
     const bugId = bug.json().id;
     const project = ["--ledger", ledgerDir];
-    for (const [index, scope, selector] of [
-      [0, "user", []],
-      [1, "project", project],
-    ]) {
-      const saved = runCli(
-        silvermoonBin,
-        ["set-preferences", "--scope", scope, ...selector, "--from", "-"],
-        env,
-        markers[index],
-      );
-      assert.equal(saved.status, 0, saved.stderr);
-    }
+    const userFile = join(homeDir, "preferences.md");
+    const legacyFile = join(ledgerDir, "preferences.md");
+    writeFileSync(userFile, `${markers[0]}\nPrivate reason: ${markers[1]}\n`);
+    writeFileSync(legacyFile, markers[2]);
+    const probe = preferenceProbe(tmpRoot, [userFile, legacyFile]);
+    const observedEnv = { ...env, ...probe.env };
     const positive = runCli(
       silvermoonBin,
-      ["show-preferences", ...project, "--json"],
-      env,
+      ["show-preferences", "--json"],
+      observedEnv,
     );
-    assert.equal(positive.status, 0, positive.stderr);
-    for (const marker of markers)
-      assert.ok(positive.json().effective.includes(marker));
+    assert.equal(positive.status, 0, "Spirit positive control failed");
+    const { effective } = positive.json();
+    assert.ok(effective.includes(markers[0]), "Spirit user positive control");
+    assert.ok(effective.includes(markers[1]), "Spirit reason positive control");
+    assert.ok(!effective.includes(markers[2]), "Spirit ignores legacy content");
+    probe.assertUserOnly("Worker isolation positive control");
+    probe.reset();
     const directive = runCli(
       silvermoonBin,
       ["add-directive", ...project, "--task", bugId, "--text", "-"],
-      env,
+      observedEnv,
       "Confirm the synthetic requirements",
     );
     assert.equal(directive.status, 0, directive.stderr);
@@ -469,8 +487,9 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         "20",
         "--json",
       ],
-      env,
+      observedEnv,
     );
+    assertIsolated("Runner stdout/stderr", run1.stdout + run1.stderr, needles);
     assert.equal(run1.status, 0);
     const run1Json = run1.json();
     assert.equal(run1Json.stopReason, "user-approval");
@@ -521,11 +540,6 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(userReview.actor, "silvermoon");
     assert.equal(userReview.confirmation, "User verified fix in staging");
 
-    // Cleanup git worktree
-    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
-    assert.equal(cleaned.cleaned, true);
-    assert.equal(existsSync(wtPath), false);
-
     // Export preset back out as standard IPAB bundle
     const exportDir = join(tmpRoot, "exported-preset");
     const exp = runCli(
@@ -540,7 +554,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         "my-dev",
         "--json",
       ],
-      env,
+      observedEnv,
     );
     assert.equal(exp.status, 0);
     assert.ok(existsSync(join(exportDir, "pack.json")));
@@ -550,12 +564,12 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
       const output = runCli(
         silvermoonBin,
         [command, ...project, "--adapter", "mock-harness", "--json"],
-        env,
+        observedEnv,
       );
-      assert.equal(output.status, 0, output.stderr);
-      assertIsolated(output.stdout + output.stderr, needles);
+      assertIsolated(command, output.stdout + output.stderr, needles);
+      assert.equal(output.status, 0, `${command} failed`);
     }
-    assertIsolated(run1.stdout + run1.stderr, needles);
+    probe.assertNone("Runner, adapter, fake harness, Worker and status");
     const captures = readdirSync(collection);
     assert.equal(
       captures.filter((file) => file.endsWith(".json")).length,
@@ -568,26 +582,37 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
       /Formal Worker context snapshot/,
     );
     assert.ok(existsSync(join(taskDir, "01-requirements", "index.md")));
-    for (const dir of [
-      collection,
-      join(ledgerDir, "events"),
-      join(ledgerDir, "wiki"),
-      join(ledgerDir, "objects"),
-      taskDir,
-      exportDir,
+    const proposal = readEvents(ledgerDir).find(
+      (event) => event.type === "stage.proposed",
+    );
+    assert.ok(proposal, "proposal event positive control");
+    assert.match(
+      readFileSync(
+        join(ledgerDir, "objects", proposal.payload.artifactCid, "index.md"),
+        "utf8",
+      ),
+      /requirements by pm/,
+    );
+    writeSnapshot(ledgerDir, st);
+    for (const [channel, dir] of [
+      ["captures and Worker logs", collection],
+      ["ledger, snapshots, Wiki and deliverables", ledgerDir],
+      ["exported preset", exportDir],
     ]) {
       for (const entry of readdirSync(dir, {
         recursive: true,
         withFileTypes: true,
       })) {
-        assertIsolated(entry.name, needles);
+        const path = join(entry.parentPath, entry.name);
+        if (path === legacyFile) continue;
+        assertIsolated(channel, entry.name, needles);
         if (entry.isFile())
-          assertIsolated(
-            readFileSync(join(entry.parentPath, entry.name), "utf8"),
-            needles,
-          );
+          assertIsolated(channel, readFileSync(path, "utf8"), needles);
       }
     }
+    const cleaned = cleanupTaskWorktree(ledgerDir, st.tasks.get(bugId));
+    assert.equal(cleaned.cleaned, true);
+    assert.equal(existsSync(wtPath), false);
   });
 
   it("Scenario B: non-software custom tower (none workspace, custom roles, deferred binding, worker backlog & monotonic tightening)", () => {

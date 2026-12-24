@@ -120,12 +120,9 @@ Master Commands:
     show-template       --id <template>
 
   Preferences (Spirit collaboration only — not tone, Wiki, or workflow configuration):
-    show-preferences    [--ledger <path> | --project <slug>] [--json]
-    set-preferences     --scope user|project [--ledger <path> | --project <slug>]
-                        (--from <file|-> [--mode extend|replace] | --clear) [--json]
-      User: $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
-      Project: <ledger>/preferences.md; requires an explicit initialized project.
-      Project extend appends to user text; replace hides it even with an empty body.
+    show-preferences    [--json]
+    set-preferences     (--from <file|-> | --clear) [--json]
+      $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
       Use templates for formal workflow rules. Workers cannot use these commands.
 
   Tasks & Workspace:
@@ -254,25 +251,20 @@ async function runPreferencesCli(command, args) {
     if (process.env.SILVERMOON_ROLE !== undefined) {
       throw preferencesError(
         command,
-        "arguments",
         "WORKER_FORBIDDEN",
         "Use a Spirit session, not a Worker.",
       );
     }
-    let plan, ledgerDir;
+    let plan;
     try {
       const { values, tokens } = parseStrictArgs({
         args,
         tokens: true,
         options: {
-          ledger: { type: "string" },
-          project: { type: "string" },
           json: { type: "boolean" },
           ...(writing
             ? {
-                scope: { type: "string" },
                 from: { type: "string" },
-                mode: { type: "string" },
                 clear: { type: "boolean" },
               }
             : {}),
@@ -284,42 +276,31 @@ async function runPreferencesCli(command, args) {
         if (token.kind !== "option" || keys.has(token.name)) throw new Error();
         keys.add(token.name);
       }
-      if (flags.project !== undefined && /[\\/:\0]/.test(flags.project))
-        throw new Error();
-      ledgerDir = resolveExplicitSoulLedger(flags);
       plan = planTextInputs("master", command, flags);
       if (writing && Boolean(flags.clear) === plan.length > 0)
         throw new Error();
     } catch {
       throw preferencesError(
         command,
-        "arguments",
         "INVALID_OPTIONS",
-        "Check --help; use one project selector and provide --from <file|-> or --clear for writes.",
+        writing
+          ? "Specify either --from <file|-> or --clear, optionally with --json."
+          : "Only --json is supported.",
       );
     }
     if (!writing) {
-      const result = resolvePreferences({ ledgerDir });
+      const result = resolvePreferences();
       printOutput(
         flags,
         { ok: true, ...result },
-        ({ user, project, mode, sources, effective }) =>
-          [
-            `User: ${user.present ? "present" : "absent"}`,
-            `Project: ${project ? (project.present ? "present" : "absent") : "(not selected)"}`,
-            `Mode: ${mode}`,
-            `Sources: ${sources.join(", ") || "(none)"}`,
-            ...(effective ? ["", effective] : []),
-          ].join("\n"),
+        ({ present, active, effective }) =>
+          `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${
+            active ? `\n\n${effective}` : ""
+          }`,
       );
       return;
     }
-    const update = preparePreferencesUpdate({
-      scope: flags.scope,
-      ledgerDir,
-      mode: flags.mode,
-      clear: flags.clear,
-    });
+    const update = preparePreferencesUpdate({ clear: flags.clear });
     let text;
     try {
       text = (await readTextInputs(plan)).from;
@@ -328,12 +309,13 @@ async function runPreferencesCli(command, args) {
         error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
       throw preferencesError(
         command,
-        flags.scope,
         code,
         "Supply readable UTF-8 from a regular file or stdin via --from.",
       );
     }
-    printOutput(flags, { ok: true, ...update(text) });
+    printOutput(flags, { ok: true, ...update(text) }, ({ cleared }) =>
+      cleared ? "Preferences cleared." : "Preferences saved.",
+    );
   } catch (error) {
     handleCliError(flags, error);
   }
