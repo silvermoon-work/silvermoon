@@ -5,7 +5,7 @@ description: >-
   with an IPAB artifact bundle ledger, immutable object store, composable Roles
   and Consensus Towers, and a deterministic dual-loop Runner.
 metadata:
-  version: "1.0.0-rc.1"
+  version: "1.0.0-rc.0"
   cli-version: ">=1.0.0-rc.0 <2.0.0"
 ---
 
