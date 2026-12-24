@@ -77,16 +77,27 @@ describe("skills/silvermoon/bin/silvermoon.mjs wrapper", () => {
   });
 
   it("forwards arguments, stdin (<file|->), and exit codes to a compatible real CLI", () => {
-    // 1. Forward doctor --adapter copilot --json
-    const docRes = runWrapper(["doctor", "--adapter", "copilot", "--json"], {
-      env: { SILVERMOON_CLI_BIN: realCliBin },
+    // 1. Forward doctor --adapter <custom-node> --json (self-contained, independent of host CLIs)
+    const homeDir = join(tmpDir, "home-custom-adapter");
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(
+      join(homeDir, "config.json"),
+      JSON.stringify({
+        adapters: {
+          "local-node": { executable: process.execPath, args: [] },
+        },
+      }),
+      "utf8",
+    );
+    const docRes = runWrapper(["doctor", "--adapter", "local-node", "--json"], {
+      env: { SILVERMOON_CLI_BIN: realCliBin, SILVERMOON_HOME: homeDir },
     });
     assert.equal(docRes.status, 0, `doctor stderr: ${docRes.stderr}`);
     const parsed = JSON.parse(docRes.stdout);
     assert.equal(parsed.ok, true);
     assert.ok(
       Array.isArray(parsed.checks) &&
-        parsed.checks.some((c) => c.id === "adapter.copilot"),
+        parsed.checks.some((c) => c.id === "adapter.local-node"),
     );
 
     // 2. Forward stdin via <file|-> (init-project --goal -)
