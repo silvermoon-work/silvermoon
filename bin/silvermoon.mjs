@@ -10,9 +10,10 @@ import {
   addDirective,
   approveStage as approveStage2,
   assertValidSoulMode,
-  compareTaskIds as compareTaskIds2,
+  compareTaskIds,
   computeNextAction as computeNextAction2,
   configureTower as configureTower2,
+  countTaskTags,
   createTask as createTask2,
   deactivateTask,
   defineRole,
@@ -20,19 +21,25 @@ import {
   deriveStageStatus as deriveStageStatus2,
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
+  formatRunnerStatus,
   getDefaultProjectsDir,
   getFlagArray as getFlagArray2,
   getFlagBool as getFlagBool2,
   getFlagInt as getFlagInt3,
   getFlagString as getFlagString3,
   getLatestSeq as getLatestSeq2,
+  getStrictOptionalString,
+  getTaskTagList as getTaskTagList2,
   handleCliError as handleCliError3,
   importPreset,
   initProject,
   insertStage,
+  inspectRunner,
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
+  matchesTaskFocus,
   parseArgs as parseArgs3,
+  parseTaskFocus,
   pauseRunner,
   planTextInputs as planTextInputs2,
   prepareWikiDraft as prepareWikiDraft2,
@@ -48,6 +55,7 @@ import {
   resumeRunner,
   retireRole,
   runDoctor as runDoctor2,
+  selectListedTasks as selectListedTasks2,
   setRoleModel,
   setSoul,
   setStageApprovers as setStageApprovers2,
@@ -55,6 +63,7 @@ import {
   setWorkspace,
   slugifyProjectName,
   syncRoleModels,
+  tagTask,
   updateStage,
   updateWiki as updateWiki2,
   waitForLedgerEvent as waitForLedgerEvent2
@@ -67,6 +76,7 @@ import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
+  RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   computeNextAction,
   formatDoctorHuman,
@@ -281,7 +291,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
       }
       process.exit(preflight.exitCode);
     }
-    const runnerLockPath = join(ledgerDir, ".runner.lock");
+    const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
@@ -401,7 +411,12 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           reportedNeedUserCount: reportedNeedUserKeys.size
         };
       },
-      { timeoutMs: 2e3, leaseMs: 6e4, renewIntervalMs: 5e3 }
+      {
+        timeoutMs: 2e3,
+        leaseMs: 6e4,
+        renewIntervalMs: 5e3,
+        runnerInfo: { adapter: adapterInfo.id, concurrency }
+      }
     );
     printOutput(flags, summary);
   } catch (err) {
@@ -409,12 +424,69 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
   }
 }
 
+// src/cli/status-view.mjs
+function getProjectBlocker(next) {
+  const items = next.needUserItems.filter((item) => item.taskId === null).map(
+    ({ backlogIds, ...item }) => backlogIds ? { ...item, backlogCount: backlogIds.length } : item
+  );
+  if (next.kind !== "paused" && next.reason !== "no-tasks" && !items.length) {
+    return null;
+  }
+  return {
+    kind: next.kind,
+    reason: next.reason,
+    message: next.message ?? next.reason,
+    items
+  };
+}
+function statusTaskView(next, tasks, focused) {
+  const taskCounts = {
+    total: tasks.length,
+    backlog: 0,
+    active: 0,
+    completed: 0
+  };
+  for (const task of tasks) taskCounts[task.status] += 1;
+  const projectBlocker = getProjectBlocker(next);
+  if (!focused) return { taskCounts, projectBlocker, nextAction: next };
+  const ids = new Set(tasks.map((task) => task.id));
+  const scoped = {
+    latestSeq: next.latestSeq,
+    parallelizable: next.parallelizable.filter((item) => ids.has(item.taskId)),
+    needUserItems: next.needUserItems.filter((item) => ids.has(item.taskId))
+  };
+  let action;
+  if (!tasks.length) {
+    action = { kind: "empty" };
+  } else if (taskCounts.completed === tasks.length) {
+    action = { kind: "done", completedCount: taskCounts.completed };
+  } else if (projectBlocker) {
+    action = {
+      kind: projectBlocker.kind,
+      reason: projectBlocker.reason,
+      message: projectBlocker.message,
+      ...next.backlogIds ? { backlogIds: next.backlogIds.filter((id) => ids.has(id)) } : {}
+    };
+  } else if (scoped.parallelizable.length) {
+    action = { kind: "dispatch" };
+  } else if (scoped.needUserItems.length) {
+    const { reason, message } = scoped.needUserItems[0];
+    action = { kind: "need-user", reason, message };
+  } else {
+    action = {
+      kind: "waiting",
+      reason: "waiting",
+      message: "No dispatchable actions in this task view."
+    };
+  }
+  return { taskCounts, projectBlocker, nextAction: { ...action, ...scoped } };
+}
+
 // src/cli/worker.mjs
 import {
   approveStage,
   cleanupDraftDir,
   commitContextFromDraft,
-  compareTaskIds,
   configureTower,
   createTask,
   deriveStageStatus,
@@ -422,6 +494,7 @@ import {
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString2,
+  getTaskTagList,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
   parseArgs as parseArgs2,
@@ -434,6 +507,7 @@ import {
   readTextInputs,
   rejectStage,
   resolveLedgerDir as resolveLedgerDir2,
+  selectListedTasks,
   setStageApprovers,
   updateWiki,
   validateRoleId
@@ -449,7 +523,7 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>]
+                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
 
   Monotonic Tower Tightening:
     enable-stage    --task <id> --stage <s1,s2>
@@ -470,6 +544,7 @@ Commands:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+                       [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
 Text Input Convention (<file|->):
@@ -561,6 +636,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
     parentId: task.parentId,
@@ -611,6 +687,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           // forced backlog
           title: getFlagString2(flags, "title"),
           kind: getFlagString2(flags, "kind", "bug"),
+          tags: getTaskTagList(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString2(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
@@ -765,17 +842,9 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
       }
       case "list-tasks": {
         const state = loadLedgerState2(ledgerDir);
-        const kind = getFlagString2(flags, "kind");
-        const parent = getFlagString2(flags, "parent");
-        const status = getFlagString2(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds(a.id, b.id)).filter((t) => {
-          if (kind && t.kind !== kind) return false;
-          if (parent && t.parentId !== String(parent)) return false;
-          if (status && t.status !== status) return false;
-          if (incomplete && t.status === "completed") return false;
-          return true;
-        }).map(formatTask);
+        const tasks = selectListedTasks(state.tasks.values(), flags).map(
+          formatTask
+        );
         printOutput2(flags, { ok: true, tasks });
         break;
       }
@@ -856,7 +925,8 @@ Master Commands:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent]
+                        [--activate] [--reopen-parent] [--tags <t1,t2>]
+    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -877,8 +947,11 @@ Master Commands:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+                        [--workspace <path>] [--tag <tag>] [--json]
+    list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    runner-status       [--json]
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -923,21 +996,6 @@ function getLedger(flags) {
     getFlagString3(flags, "ledger"),
     getFlagString3(flags, "project")
   );
-}
-function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
-  const raw = flags[key];
-  if (raw === void 0) return void 0;
-  if (Array.isArray(raw)) {
-    throw new Error(`Flag --${key} cannot be specified more than once.`);
-  }
-  if (typeof raw === "boolean") {
-    throw new Error(`Flag --${key} requires a value.`);
-  }
-  const val = String(raw);
-  if (!allowEmpty && !val.trim()) {
-    throw new Error(`Flag --${key} requires a non-empty value.`);
-  }
-  return val;
 }
 function getStrictBoolFlag(flags, key) {
   const raw = flags[key];
@@ -996,6 +1054,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
     parentId: task.parentId,
@@ -1303,6 +1362,7 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
+          tags: getTaskTagList2(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
           blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
@@ -1503,18 +1563,38 @@ async function main() {
       case "list-tasks": {
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState3(ledgerDir);
-        const kind = getFlagString3(flags, "kind");
-        const parent = getFlagString3(flags, "parent");
-        const status = getFlagString3(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).filter((t) => {
-          if (kind && t.kind !== kind) return false;
-          if (parent && t.parentId !== String(parent)) return false;
-          if (status && t.status !== status) return false;
-          if (incomplete && t.status === "completed") return false;
-          return true;
-        }).map((t) => formatTaskSummary(t));
+        const tasks = selectListedTasks2(state.tasks.values(), flags).map(
+          formatTaskSummary
+        );
         printOutput3(flags, { ok: true, tasks });
+        break;
+      }
+      case "tag-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await tagTask({
+          ledgerDir,
+          taskId: getStrictOptionalString(flags, "task"),
+          add: getTaskTagList2(flags, "add"),
+          remove: getTaskTagList2(flags, "remove")
+        });
+        printOutput3(flags, res);
+        break;
+      }
+      case "list-tags": {
+        const state = loadLedgerState3(getLedger(flags));
+        const tags = countTaskTags(state.tasks.values());
+        printOutput3(
+          flags,
+          { ok: true, tags },
+          (result) => result.tags.map(({ tag, count }) => `${tag}: ${count}`).join("\n") || "No task tags."
+        );
+        break;
+      }
+      case "runner-status": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const runner = inspectRunner(ledgerDir, state.runner);
+        printOutput3(flags, { ok: true, runner }, formatRunnerStatus);
         break;
       }
       case "show-task": {
@@ -1528,6 +1608,7 @@ async function main() {
         break;
       }
       case "show-status": {
+        const focus = parseTaskFocus(flags);
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState3(ledgerDir);
         const adapter = getFlagString3(flags, "adapter");
@@ -1540,10 +1621,11 @@ async function main() {
           id: r.id,
           title: r.title
         }));
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).map((t) => ({
+        const tasks = [...state.tasks.values()].filter((task) => matchesTaskFocus(task, focus)).sort((a, b) => compareTaskIds(a.id, b.id)).map((t) => ({
           id: t.id,
           title: t.title,
           kind: t.kind,
+          tags: t.tags,
           status: t.status,
           parentId: t.parentId,
           blocksParent: t.blocksParent,
@@ -1554,12 +1636,12 @@ async function main() {
           project: state.project,
           latestSeq: state.latestSeq,
           wiki: state.wiki,
-          runner: state.runner,
+          runner: inspectRunner(ledgerDir, state.runner),
           rolesCount: state.roles.size,
           roles,
           templatesCount: state.templates.size,
           tasks,
-          nextAction: next
+          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace))
         });
         break;
       }

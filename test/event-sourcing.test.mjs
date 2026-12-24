@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   addDirective,
   configureTower,
+  countTaskTags,
   createTask,
   defineRole,
   defineTemplate,
@@ -13,6 +14,8 @@ import {
   initProject,
   insertStage,
   loadLedgerState,
+  listSnapshots,
+  matchesTaskFocus,
   normalizeTowerSpec,
   proposeStage,
   readEvents,
@@ -22,6 +25,7 @@ import {
   serializeRawState,
   setRoleModel,
   setStageApprovers,
+  tagTask,
   validateRoleId,
   validateTowerSpec,
 } from "../lib/core.mjs";
@@ -72,7 +76,64 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
         templateId: "bug",
         workspace: { mode: "none" },
         activate: true,
+        tags: [" API ", "api", "old"],
       });
+      const beforeTag = loadLedgerState(ledgerDir);
+      const tagged = await tagTask({
+        ledgerDir,
+        taskId: t1.id,
+        add: ["Beta", "alpha"],
+        remove: ["old", "missing"],
+      });
+      const afterTag = loadLedgerState(ledgerDir);
+      const tagEvent = readEvents(ledgerDir).at(-1);
+      assert.deepEqual(tagEvent.payload, {
+        taskId: t1.id,
+        add: ["alpha", "beta"],
+        remove: ["old"],
+      });
+      assert.equal(tagEvent.type, "task.tags.updated");
+      assert.equal(tagEvent.actor, "silvermoon");
+      assert.deepEqual(tagged, {
+        ok: true,
+        taskId: t1.id,
+        tags: ["alpha", "api", "beta"],
+        changed: true,
+        seq: beforeTag.latestSeq + 1,
+      });
+      assert.deepEqual(afterTag.tasks.get(t1.id), {
+        ...beforeTag.tasks.get(t1.id),
+        tags: tagged.tags,
+        updatedAt: tagEvent.ts,
+      });
+      assert.deepEqual(
+        afterTag.directiveWatermarks,
+        beforeTag.directiveWatermarks,
+      );
+      assert.deepEqual(
+        loadLedgerState(ledgerDir, { upToSeq: t1.seq }).tasks.get(t1.id).tags,
+        ["api", "old"],
+      );
+      assert.deepEqual(
+        await tagTask({
+          ledgerDir,
+          taskId: t1.id,
+          add: ["API"],
+          remove: ["missing"],
+        }),
+        {
+          ok: true,
+          taskId: t1.id,
+          tags: tagged.tags,
+          changed: false,
+          seq: null,
+        },
+      );
+      assert.deepEqual(
+        loadLedgerState(ledgerDir).tasks.get(t1.id),
+        afterTag.tasks.get(t1.id),
+      );
+      assert.equal(loadLedgerState(ledgerDir).latestSeq, afterTag.latestSeq);
       await addDirective({
         ledgerDir,
         scope: "project",
@@ -142,8 +203,44 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
       }
 
       // Verify loadLedgerState matches full replay even with segmented snapshots on disk
-      const loadedRaw = serializeRawState(loadLedgerState(ledgerDir)._raw);
-      assert.deepEqual(loadedRaw, fullRaw);
+      assert.ok(listSnapshots(ledgerDir).length > 1);
+      const loaded = loadLedgerState(ledgerDir);
+      const replayed = reduceEvents(allEvents);
+      assert.deepEqual(serializeRawState(loaded._raw), fullRaw);
+      const query = (state) => ({
+        tags: countTaskTags(state.tasks.values()),
+        ids: [...state.tasks.values()]
+          .filter((task) =>
+            matchesTaskFocus(task, { workspace: null, tag: "api" }),
+          )
+          .map((task) => task.id),
+      });
+      assert.deepEqual(query(loaded), query(replayed));
+      assert.deepEqual(query(loaded).ids, [t1.id]);
+
+      const created = allEvents.find((event) => event.seq === t1.seq);
+      assert.deepEqual(created.payload.tags, ["api", "old"]);
+      const oldCreated = structuredClone(created);
+      delete oldCreated.payload.tags;
+      const oldEvents = [...allEvents.slice(0, t1.seq - 1), oldCreated];
+      const legacy = reduceEvents(oldEvents);
+      assert.deepEqual(legacy.tasks.get(t1.id).tags, []);
+      const legacySnapshot = serializeRawState(legacy._raw);
+      delete legacySnapshot.tasks[0][1].tags;
+      assert.deepEqual(
+        reduceEvents([], legacySnapshot).tasks.get(t1.id).tags,
+        [],
+      );
+      assert.deepEqual(
+        reduceEvents([tagEvent], legacySnapshot).tasks.get(t1.id).tags,
+        ["alpha", "beta"],
+      );
+      for (const invalid of [null, ["a b"], ["X"], ["a", "a"], ["z", "a"]]) {
+        oldCreated.payload.tags = invalid;
+        legacySnapshot.tasks[0][1].tags = invalid;
+        assert.throws(() => reduceEvents(oldEvents), /task tag/i);
+        assert.throws(() => reduceEvents([], legacySnapshot), /task tag/i);
+      }
     } finally {
       if (prevSeg === undefined)
         delete process.env.SILVERMOON_EVENT_SEGMENT_SIZE;
