@@ -424,9 +424,34 @@ function parseRenameMap(renames = []) {
     }
     const oldId = entry.slice(0, idx).trim();
     const newId = entry.slice(idx + 1).trim();
+    if (!oldId || !newId) {
+      throw new Error(
+        `Invalid --rename "${entry}". Expected format: oldId=newId.`,
+      );
+    }
+    if (map.has(oldId) && map.get(oldId) !== newId) {
+      throw new Error(`Conflicting --rename targets for "${oldId}".`);
+    }
     map.set(oldId, newId);
   }
   return map;
+}
+
+function resolvePresetTargets(sourceIds, renameMap, entity) {
+  const sourcesByTarget = new Map();
+  return sourceIds.map((sourceId) => {
+    const renamed = renameMap.get(sourceId) || sourceId;
+    const targetId = entity === "role" ? validateRoleId(renamed) : renamed;
+    if (sourcesByTarget.has(targetId)) {
+      const previous = sourcesByTarget.get(targetId);
+      throw makeError(
+        "PRESET_CONFLICT",
+        `Conflicting --rename targets: preset ${entity} IDs "${previous}" and "${sourceId}" both target "${targetId}". Give each ${entity} a distinct target ID.`,
+      );
+    }
+    sourcesByTarget.set(targetId, sourceId);
+    return { sourceId, targetId };
+  });
 }
 
 function remapTowerRoles(rawSpec, roleRenameMap) {
@@ -566,27 +591,42 @@ async function importPresetImpl({
   }
 
   const renameMap = parseRenameMap(renames);
+  const presetIds = new Set([...(pack.roles || []), ...(pack.templates || [])]);
+  for (const id of renameMap.keys()) {
+    if (!presetIds.has(id)) {
+      throw new Error(
+        `Unknown --rename source "${id}". Use an ID from the preset.`,
+      );
+    }
+  }
+  const roleTargets = resolvePresetTargets(pack.roles || [], renameMap, "role");
+  const templateTargets = resolvePresetTargets(
+    pack.templates || [],
+    renameMap,
+    "template",
+  );
   const roleDirectories = validatePresetRoleTrees(presetDir);
-  for (const rId of pack.roles || []) {
-    if (!roleDirectories.has(rId)) {
-      throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
+  for (const { sourceId } of roleTargets) {
+    if (!roleDirectories.has(sourceId)) {
+      throw new Error(
+        `Missing preset role directory: ${JSON.stringify(sourceId)}.`,
+      );
     }
   }
   const presetObj = await storeObject(absLedger, presetDir);
 
   // Store every role and template bundle into immutable objects/<cid>/ first
   const stagedRoles = [];
-  for (const rId of pack.roles || []) {
-    const rDir = join(presetDir, "roles", rId);
+  for (const { sourceId, targetId } of roleTargets) {
+    const rDir = join(presetDir, "roles", sourceId);
     ensureValidBundle(rDir, {
-      fallbackTitle: `Role: ${rId}`,
+      fallbackTitle: `Role: ${sourceId}`,
       fallbackEntry: "index.md",
     });
     const obj = await storeObject(absLedger, rDir);
-    const targetId = validateRoleId(renameMap.get(rId) || rId);
     const meta = readRoleFromDir(rDir, { id: targetId });
     stagedRoles.push({
-      sourceId: rId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -595,18 +635,17 @@ async function importPresetImpl({
   }
 
   const stagedTemplates = [];
-  for (const tId of pack.templates || []) {
-    const tDir = join(presetDir, "templates", tId);
+  for (const { sourceId, targetId } of templateTargets) {
+    const tDir = join(presetDir, "templates", sourceId);
     ensureValidBundle(tDir, {
-      fallbackTitle: `Template: ${tId}`,
+      fallbackTitle: `Template: ${sourceId}`,
       fallbackEntry: "template.json",
       contentType: "application/json",
     });
     const obj = await storeObject(absLedger, tDir);
-    const targetId = renameMap.get(tId) || tId;
     const meta = readTemplateFromDir(tDir, { id: targetId });
     stagedTemplates.push({
-      sourceId: tId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -709,7 +748,10 @@ async function importPresetImpl({
         }
       }
       const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
-      const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+      const towerSpec = normalizeTowerSpec(remapped, {
+        templateCid: st.cid,
+        roleRenameMap: renameMap,
+      });
       await validateTowerSpec(towerSpec, {
         roles: mergedRoles,
         ledgerDir: absLedger,
@@ -1109,12 +1151,12 @@ async function createTaskImpl({
 
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
-        throw new Error(`Unknown dependency task "${dep}".`);
+        throw new Error(`Unknown dependency task "${dep}" (--depends-on).`);
       }
     }
     for (const rel of relatedTo) {
       if (!state.tasks.has(String(rel))) {
-        throw new Error(`Unknown related task "${rel}".`);
+        throw new Error(`Unknown related task "${rel}" (--related).`);
       }
     }
 
@@ -1648,14 +1690,28 @@ export async function configureTower({
     }
 
     const stageIds = new Set(task.tower.stages.map((s) => s.stageId));
-    for (const sId of [...skip, ...enable]) {
-      if (!stageIds.has(sId)) {
-        throw new Error(`Unknown stage "${sId}" on task ${task.id}.`);
+    for (const [option, stages] of [
+      ["--skip", skip],
+      [monotonicOnly ? "--stage" : "--enable", enable],
+    ]) {
+      for (const sId of stages) {
+        if (!stageIds.has(sId)) {
+          throw new Error(
+            `${option}: Unknown stage "${sId}" on task ${task.id}.`,
+          );
+        }
       }
     }
 
     const skipSet = new Set(skip);
     const enableSet = new Set(enable);
+    const overlap = [...skipSet].filter((id) => enableSet.has(id));
+    if (overlap.length > 0) {
+      throw makeError(
+        "INVALID_ARGUMENT",
+        `--skip and --enable cannot both include the same stage: ${overlap.map((id) => JSON.stringify(id)).join(", ")}. Choose one option per stage.`,
+      );
+    }
     const simulated = taskStagesToSpec(task).map((s) => ({
       ...s,
       skipped: skipSet.has(s.id)
@@ -1724,10 +1780,16 @@ export async function setStageApprovers({
 
     const simulated = taskStagesToSpec(task);
     simulated[idx].approvers = nextApprovers;
-    await validateTowerSpec(
-      { stages: simulated },
-      { roles: st.roles, ledgerDir: absLedger },
-    );
+    try {
+      await validateTowerSpec(
+        { stages: simulated },
+        { roles: st.roles, ledgerDir: absLedger },
+      );
+    } catch (error) {
+      const option = addOnly ? "--approver" : "--approvers";
+      error.message = `${option}: ${error.message}`;
+      throw error;
+    }
 
     // If reducing approvers would auto-reach consensus on a waitForChildren stage, enforce gate!
     if (stage.currentProposalId !== null) {

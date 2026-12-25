@@ -1,5 +1,5 @@
-import { watch } from "node:fs";
 import { projectTaskGates } from "./dual-loop.mjs";
+import { createEventWakeup, EVENT_POLL_MS } from "./event-wakeup.mjs";
 import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
 import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
@@ -160,7 +160,7 @@ function compareGates(a, b) {
 export async function waitForSelection(
   ledgerDir,
   options,
-  { sampleRunner = inspectRunner, watchEvents = watch } = {},
+  { sampleRunner = inspectRunner, watchEvents } = {},
 ) {
   const deadline = options.timeoutMs
     ? performance.now() + options.timeoutMs
@@ -173,9 +173,8 @@ export async function waitForSelection(
   let raw;
   let previous;
   let armed = false;
-  let watcher;
+  let wakeup;
   let wake;
-  let timer;
 
   function scan() {
     check();
@@ -274,32 +273,24 @@ export async function waitForSelection(
   try {
     let result = scan();
     if (result.changed) return result;
-    try {
-      watcher = watchEvents(getEventsDir(ledgerDir), () => wake?.());
-      watcher.on("error", () => {
-        watcher.close();
-        watcher = undefined;
-        wake?.();
-      });
-    } catch {
-      // Watching is only a wake-up hint; polling also observes the Runner lock.
-    }
+    wakeup = createEventWakeup(
+      getEventsDir(ledgerDir),
+      () => wake?.(),
+      watchEvents,
+    );
     while (true) {
       const expired = performance.now() >= deadline;
       result = scan();
       if (result.changed || expired) return result;
       await new Promise((resolve) => {
         wake = resolve;
-        timer = setTimeout(
-          resolve,
-          Math.min(250, Math.max(0, deadline - performance.now())),
+        wakeup.poll(
+          Math.min(EVENT_POLL_MS, Math.max(0, deadline - performance.now())),
         );
       });
-      clearTimeout(timer);
       wake = undefined;
     }
   } finally {
-    clearTimeout(timer);
-    watcher?.close();
+    wakeup?.close();
   }
 }

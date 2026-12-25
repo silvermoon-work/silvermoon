@@ -8,11 +8,10 @@ import {
   configureTower,
   createTask,
   deriveStageStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt,
   getFlagString,
-  getTaskTagList,
+  getStrictOptionalString,
   handleCliError,
   loadLedgerState,
   parseArgs,
@@ -22,6 +21,7 @@ import {
   printOutput,
   proposeStage,
   readContextNote,
+  readRepeatableOptions,
   readTextInputs,
   rejectStage,
   resolveLedgerDir,
@@ -43,11 +43,11 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
+                    [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
-    enable-stage    --task <id> --stage <s1,s2>
-    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+    enable-stage    --task <id> --stage <stage> [--stage <stage>]...
+    add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
@@ -70,6 +70,9 @@ Commands:
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -214,6 +217,7 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
   }
 
   try {
+    const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
@@ -262,12 +266,12 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           isWorker: true, // forced backlog
           title: getFlagString(flags, "title"),
           kind: getFlagString(flags, "kind", "bug"),
-          tags: getTaskTagList(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           activate: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
             requireManual: false,
@@ -278,12 +282,15 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
       }
 
       case "enable-stage": {
+        if (!lists.stage.length) {
+          throw new Error("enable-stage requires --stage <stage>.");
+        }
         const res = await configureTower({
           ledgerDir,
           actor: role,
           taskId: getFlagString(flags, "task"),
           skip: [],
-          enable: getFlagArray(flags, "stage"),
+          enable: lists.stage,
           reopen: false,
           monotonicOnly: true,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -295,12 +302,15 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
       }
 
       case "add-approver": {
+        if (!lists.approver.length) {
+          throw new Error("add-approver requires --approver <role>.");
+        }
         const res = await setStageApprovers({
           ledgerDir,
           actor: role,
           taskId: getFlagString(flags, "task"),
-          stageId: getFlagString(flags, "stage"),
-          approvers: getFlagArray(flags, "approver"),
+          stageId: getStrictOptionalString(flags, "stage"),
+          approvers: lists.approver,
           addOnly: true,
           reopen: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {

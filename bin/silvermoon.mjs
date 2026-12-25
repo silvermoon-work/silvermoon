@@ -26,13 +26,12 @@ import {
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
   formatRunnerStatus,
-  getFlagArray as getFlagArray2,
   getFlagBool as getFlagBool2,
   getFlagInt as getFlagInt3,
   getFlagString as getFlagString3,
   getLatestSeq as getLatestSeq2,
-  getStrictOptionalString as getStrictOptionalString2,
-  getTaskTagList as getTaskTagList2,
+  getStrictOptionalString as getStrictOptionalString3,
+  readRepeatableOptions as readRepeatableOptions2,
   handleCliError as handleCliError3,
   importPreset,
   initProject,
@@ -42,7 +41,7 @@ import {
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
-  parseArgs as parseArgs3,
+  parseArgs as parseArgs4,
   parseInteractionExpectedCid,
   parseTaskFocus,
   parseTaskResolution,
@@ -105,16 +104,16 @@ var isRecord = (value) => value !== null && typeof value === "object" && !Array.
 var own = (value, key) => isRecord(value) && Object.hasOwn(value, key) ? value[key] : void 0;
 var validValue = (metric, value) => typeof value === "number" && value >= 0 && (metric === "billing_units" ? Number.isFinite(value) : Number.isSafeInteger(value));
 function normalizeUsage(raw, { aliases = {}, billingUnit = null, source = "no-report" } = {}) {
-  const usage = metricMap((metric) => {
+  const usage2 = metricMap((metric) => {
     const values = [metric, ...aliases[metric] ?? []].map((key) => own(raw, key)).filter((value) => value !== void 0 && value !== null);
     return values.length && validValue(metric, values[0]) && values.every((value) => value === values[0]) ? values[0] : null;
   });
   return {
-    usage,
+    usage: usage2,
     state: metricMap(
-      (metric) => usage[metric] === null ? "unknown" : "complete"
+      (metric) => usage2[metric] === null ? "unknown" : "complete"
     ),
-    billingUnit: usage.billing_units === null ? null : billingUnit,
+    billingUnit: usage2.billing_units === null ? null : billingUnit,
     source
   };
 }
@@ -216,10 +215,10 @@ var nested = (record) => [record, record.data].some(
   (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
 );
 var strings = (...values) => values.filter((x) => typeof x === "string");
-function copilotUsage(usage, source) {
-  return normalizeUsage(usage, {
+function copilotUsage(usage2, source) {
+  return normalizeUsage(usage2, {
     aliases: copilotAliases,
-    billingUnit: own(usage, "billing_units") == null ? premiumRequests : null,
+    billingUnit: own(usage2, "billing_units") == null ? premiumRequests : null,
     source
   });
 }
@@ -347,10 +346,10 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         );
         terminalReply ||= reply.some((text2) => text2.trim() !== "");
         diagnose(...reply);
-        const usage = raw.usage ?? raw.data?.usage;
-        if (isRecord(usage))
+        const usage2 = raw.usage ?? raw.data?.usage;
+        if (isRecord(usage2))
           finals.push(
-            adapter === "copilot" ? copilotUsage(usage, "copilot.result") : normalizeUsage(usage, {
+            adapter === "copilot" ? copilotUsage(usage2, "copilot.result") : normalizeUsage(usage2, {
               aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
               source: "claude.result"
             })
@@ -931,7 +930,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              const { diagnostic, ...usage } = collectUsage(
+              const { diagnostic, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
                 runRes.stderr,
@@ -965,7 +964,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
                   outcome: classification.outcome,
                   exitCode: runRes.status,
                   signal: runRes.signal,
-                  ...usage
+                  ...usage2
                 });
               }
               return {
@@ -1022,6 +1021,136 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     printOutput(flags, summary);
   } catch (err) {
     handleCliError(flags, err);
+  }
+}
+
+// src/cli/serve.mjs
+import { isIP } from "node:net";
+import { parseArgs as parseArgs2 } from "node:util";
+import {
+  decodeStrictUtf8,
+  digestToken,
+  getDefaultProjectsDir,
+  isLoopback,
+  MAX_TOKEN_BYTES,
+  readRegularFile,
+  startStatusServer,
+  validBearerToken
+} from "../lib/core.mjs";
+var usage = "Usage: silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]";
+function parse(argv) {
+  const { values, tokens } = parseArgs2({
+    args: argv,
+    options: {
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "8787" },
+      token: { type: "string" },
+      help: { type: "boolean", short: "h" }
+    },
+    tokens: true
+  });
+  const names = /* @__PURE__ */ new Set();
+  for (const token of tokens) {
+    if (token.kind !== "option" || names.has(token.name)) {
+      throw new Error("Invalid serve options.");
+    }
+    names.add(token.name);
+  }
+  const { host, port } = values;
+  if (!isIP(host) || host.includes("%") || !/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error("Invalid host or port.");
+  }
+  return { ...values, port: Number(port) };
+}
+async function readStdinToken() {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    if (length > MAX_TOKEN_BYTES) throw new Error("Token is too large.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+async function readToken(source) {
+  const bytes = source === "-" ? await readStdinToken() : readRegularFile(source, { limit: MAX_TOKEN_BYTES });
+  if (bytes.subarray(0, 3).equals(Buffer.from([239, 187, 191]))) {
+    throw new Error("Token source contains a BOM.");
+  }
+  const text = decodeStrictUtf8(bytes).replace(/\r?\n$/, "");
+  if (!validBearerToken(text)) throw new Error("Invalid Bearer token.");
+  return digestToken(text);
+}
+async function runServeCli(argv) {
+  function fail(message) {
+    console.error(`silvermoon serve: ${message}`);
+    process.exitCode = 1;
+  }
+  let options;
+  try {
+    options = parse(argv);
+  } catch {
+    return fail(`invalid arguments. ${usage}`);
+  }
+  if (options.help) {
+    console.log(`${usage}
+  --help, -h   Show this help.`);
+    return;
+  }
+  let tokenDigest;
+  if (options.token !== void 0) {
+    try {
+      tokenDigest = await readToken(options.token);
+    } catch {
+      return fail("invalid or unreadable token source.");
+    }
+  }
+  let projectsDir;
+  try {
+    projectsDir = getDefaultProjectsDir();
+  } catch {
+    return fail("invalid Silvermoon storage configuration.");
+  }
+  let service;
+  function stop() {
+    void service.close().finally(removeSignals);
+  }
+  function removeSignals() {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+  try {
+    service = await startStatusServer({
+      host: options.host,
+      port: options.port,
+      projectsDir,
+      tokenDigest,
+      onError() {
+        fail("HTTP server failed.");
+        stop();
+      }
+    });
+  } catch (error) {
+    const reasons = {
+      EADDRINUSE: "address already in use.",
+      EADDRNOTAVAIL: "address not available.",
+      EACCES: "permission denied binding address."
+    };
+    return fail(
+      Object.hasOwn(reasons, error?.code) ? reasons[error.code] : "could not bind address."
+    );
+  }
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const { address, family, port } = service.address;
+  const authority = family === "IPv6" ? `[${address}]:${port}` : `${address}:${port}`;
+  console.log(
+    `silvermoon serve listening on http://${authority} (Bearer authentication ${tokenDigest ? "enabled" : "disabled"})`
+  );
+  if (!tokenDigest && !isLoopback(address)) {
+    console.error(
+      "WARNING: anonymous non-loopback listener; restrict network access. Wildcard binds are not Tailnet-only."
+    );
   }
 }
 
@@ -1134,20 +1263,20 @@ import {
   configureTower,
   createTask,
   deriveStageStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString2,
-  getTaskTagList,
+  getStrictOptionalString as getStrictOptionalString2,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
-  parseArgs as parseArgs2,
+  parseArgs as parseArgs3,
   planTextInputs,
   prepareDraftDir,
   prepareWikiDraft,
   printOutput as printOutput2,
   proposeStage,
   readContextNote,
+  readRepeatableOptions,
   readTextInputs,
   rejectStage,
   resolveLedgerDir,
@@ -1167,11 +1296,11 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
+                    [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
-    enable-stage    --task <id> --stage <s1,s2>
-    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+    enable-stage    --task <id> --stage <stage> [--stage <stage>]...
+    add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
@@ -1194,6 +1323,9 @@ Commands:
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -1315,12 +1447,13 @@ function formatTask(task) {
   };
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, args, flags } = parseArgs2(argv);
+  const { command, args, flags } = parseArgs3(argv);
   if (!command || flags.help) {
     printHelp2();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
@@ -1359,12 +1492,12 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           // forced backlog
           title: getFlagString2(flags, "title"),
           kind: getFlagString2(flags, "kind", "bug"),
-          tags: getTaskTagList(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString2(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           activate: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
             requireManual: false
@@ -1374,12 +1507,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "enable-stage": {
+        if (!lists.stage.length) {
+          throw new Error("enable-stage requires --stage <stage>.");
+        }
         const res = await configureTower({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
           skip: [],
-          enable: getFlagArray(flags, "stage"),
+          enable: lists.stage,
           reopen: false,
           monotonicOnly: true,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -1390,12 +1526,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "add-approver": {
+        if (!lists.approver.length) {
+          throw new Error("add-approver requires --approver <role>.");
+        }
         const res = await setStageApprovers({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
-          stageId: getFlagString2(flags, "stage"),
-          approvers: getFlagArray(flags, "approver"),
+          stageId: getStrictOptionalString2(flags, "stage"),
+          approvers: lists.approver,
           addOnly: true,
           reopen: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -1567,12 +1706,14 @@ function printHelp3() {
 Usage:
   silvermoon <command> [--ledger <path> | --project <slug>] [options]
   silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]
   silvermoon worker --as <role> --ledger <path> <worker-command> [options]
   silvermoon --version | -V
   (or via: node bin/silvermoon.mjs ...)
 
 Top-Level Namespaces:
   run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  serve               Read-only HTTP and SSE status server (run \`silvermoon serve --help\`)
   worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
 
 Master Commands:
@@ -1580,7 +1721,7 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
-    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename <old=new>]...
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
 
@@ -1621,10 +1762,10 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent] [--tags <t1,t2>]
-    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+                        [--activate] [--reopen-parent] [--tags <tag>]...
+    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -1636,8 +1777,8 @@ Master Commands:
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
-    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
-    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
+    set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
@@ -1665,8 +1806,12 @@ Master Commands:
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
     wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
-                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--on <event>]...
                         [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  --on events: ${WAIT_REASONS.join(" | ")}
+  silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -1715,7 +1860,7 @@ function getStrictBoolFlag(flags, key) {
     `Flag --${key} does not accept a value; pass --${key} alone.`
   );
 }
-function getWaitOptions(flags, args) {
+function getWaitOptions(flags, events) {
   const allowed = /* @__PURE__ */ new Set([
     "ledger",
     "project",
@@ -1729,27 +1874,28 @@ function getWaitOptions(flags, args) {
     "json"
   ]);
   try {
-    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+    if (Object.keys(flags).some((key) => !allowed.has(key))) {
       throw new Error("Invalid wait-event arguments. See silvermoon --help.");
     }
     const focus = parseTaskFocus(flags);
-    const taskId = getStrictOptionalString2(flags, "task");
+    const taskId = getStrictOptionalString3(flags, "task");
     if (taskId !== void 0 && !isCanonicalTaskId2(taskId)) {
       throw new Error("--task must be a canonical task ID.");
     }
-    const on = (getStrictOptionalString2(flags, "on") ?? "task-change").split(",").map((event) => event.trim().toLowerCase());
-    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+    const selected = new Set(events.map((event) => event.toLowerCase()));
+    if ([...selected].some((event) => !WAIT_REASONS.includes(event))) {
       throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
     }
+    const on = selected.size ? WAIT_REASONS.filter((event) => selected.has(event)) : ["task-change"];
     const integer = (key) => {
-      const raw = getStrictOptionalString2(flags, key);
+      const raw = getStrictOptionalString3(flags, key);
       if (raw === void 0) return void 0;
       if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
         throw new Error(`--${key} must be a non-negative safe integer.`);
       }
       return Number(raw);
     };
-    const adapterId = getStrictOptionalString2(flags, "adapter");
+    const adapterId = getStrictOptionalString3(flags, "adapter");
     const afterSeq = integer("after-seq");
     const timeoutMs = integer("timeout-ms") ?? 0;
     getStrictBoolFlag(flags, "json");
@@ -1886,15 +2032,15 @@ function validateCloseTaskOptions(flags, args) {
     }
   }
   getStrictBoolFlag(flags, "json");
-  getStrictOptionalString2(flags, "ledger");
-  getStrictOptionalString2(flags, "project");
-  const taskId = getStrictOptionalString2(flags, "task");
+  getStrictOptionalString3(flags, "ledger");
+  getStrictOptionalString3(flags, "project");
+  const taskId = getStrictOptionalString3(flags, "task");
   if (!isCanonicalTaskId2(taskId)) {
     throw new Error(
       "close-task requires --task <id> with a positive decimal task ID."
     );
   }
-  const resolution = getStrictOptionalString2(flags, "resolution");
+  const resolution = getStrictOptionalString3(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
 }
@@ -2010,6 +2156,10 @@ async function main() {
     await runRunnerCli(rawArgv.slice(1));
     return;
   }
+  if (rawArgv[0] === "serve") {
+    await runServeCli(rawArgv.slice(1));
+    return;
+  }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
     return;
@@ -2018,7 +2168,7 @@ async function main() {
     await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
-  const { command, args, flags } = parseArgs3(rawArgv);
+  const { command, args, flags } = parseArgs4(rawArgv);
   if (["show-soul", "set-soul", "show-preferences", "set-preferences"].includes(
     command
   )) {
@@ -2040,6 +2190,7 @@ async function main() {
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions2("master", command, flags, args);
     const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     let reopenOptions;
     if (command === "reopen-stage") {
@@ -2056,7 +2207,7 @@ async function main() {
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
-        const name = getStrictOptionalString2(flags, "slug") ?? getStrictOptionalString2(flags, "project");
+        const name = getStrictOptionalString3(flags, "slug") ?? getStrictOptionalString3(flags, "project");
         if (name === void 0)
           throw new Error("init-project requires --slug <slug>.");
         const slug = slugifyProjectName(name);
@@ -2102,7 +2253,7 @@ async function main() {
         if (!presetRef)
           throw new Error("import-preset requires --preset <id-or-path>.");
         const onConflict = getFlagString3(flags, "on-conflict", "fail");
-        const renames = getFlagArray2(flags, "rename");
+        const renames = lists.rename;
         const res = await importPreset({
           ledgerDir,
           presetRef,
@@ -2273,12 +2424,12 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
-          tags: getTaskTagList2(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
           blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
-          dependsOn: getFlagArray2(flags, "depends-on"),
-          relatedTo: getFlagArray2(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
@@ -2351,8 +2502,8 @@ async function main() {
           ledgerDir,
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
-          skip: getFlagArray2(flags, "skip"),
-          enable: getFlagArray2(flags, "enable"),
+          skip: lists.skip,
+          enable: lists.enable,
           reopen: getFlagBool2(flags, "reopen", false),
           monotonicOnly: false
         });
@@ -2365,24 +2516,18 @@ async function main() {
         const hasClear = clearProvided ? getFlagBool2(flags, "clear") : false;
         if (clearProvided && !hasClear) {
           throw new Error(
-            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead."
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <role> instead."
           );
         }
         const hasApprovers = flags.approvers !== void 0;
         if (hasClear && hasApprovers) {
           throw new Error(
-            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both."
+            "set-stage-approvers: specify either --approvers <role> or --clear, not both."
           );
         }
         if (!hasClear && !hasApprovers) {
           throw new Error(
-            "set-stage-approvers requires either --approvers <r1,r2> or --clear."
-          );
-        }
-        const approvers = hasClear ? [] : getFlagArray2(flags, "approvers");
-        if (!hasClear && approvers.length === 0) {
-          throw new Error(
-            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers)."
+            "set-stage-approvers requires either --approvers <role> or --clear."
           );
         }
         const res = await setStageApprovers2({
@@ -2390,7 +2535,7 @@ async function main() {
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
           stageId: getFlagString3(flags, "stage"),
-          approvers,
+          approvers: lists.approvers,
           addOnly: false,
           reopen: getFlagBool2(flags, "reopen", false)
         });
@@ -2502,9 +2647,9 @@ async function main() {
         const ledgerDir = getLedger(flags);
         const res = await tagTask({
           ledgerDir,
-          taskId: getStrictOptionalString2(flags, "task"),
-          add: getTaskTagList2(flags, "add"),
-          remove: getTaskTagList2(flags, "remove")
+          taskId: getStrictOptionalString3(flags, "task"),
+          add: lists.add,
+          remove: lists.remove
         });
         printOutput3(flags, res);
         break;
@@ -2605,7 +2750,7 @@ async function main() {
         }
         const res = await pruneTaskWorktree({
           storage: getStorage(flags),
-          taskId: getStrictOptionalString2(flags, "task") ?? null,
+          taskId: getStrictOptionalString3(flags, "task") ?? null,
           dryRun: getStrictBoolFlag(flags, "dry-run")
         });
         printOutput3(
@@ -2664,7 +2809,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         if (["tag", "workspace", "task", "on"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
-          const options = getWaitOptions(flags, args);
+          const options = getWaitOptions(flags, lists.on);
           const storage = getStorage(flags);
           const ledgerDir2 = requireLedger2(storage);
           let adapter = null;

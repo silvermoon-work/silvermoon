@@ -94,7 +94,10 @@ export function resolveSegmentSize(explicitSize) {
 
 export function parseJsonlFile(filePath) {
   if (!existsSync(filePath)) return [];
-  const raw = readFileSync(filePath, "utf8");
+  return parseJsonl(readFileSync(filePath, "utf8"), filePath);
+}
+
+export function parseJsonl(raw, filePath) {
   const events = [];
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -174,7 +177,11 @@ export function cleanupResidualTempFiles(ledgerDir) {
  * 3. Manifest consistency: enumerates sealed segments BEFORE and AFTER reading; if a concurrent rotation
  *    changed the segment manifest mid-read (or caused ENOENT), retries until a consistent snapshot is observed.
  */
-function readAllEventsVerified(ledgerDir, restoring = false) {
+function readAllEventsVerified(
+  ledgerDir,
+  restoring = false,
+  readSegment = parseJsonlFile,
+) {
   if (!restoring) assertLedgerInitialized(ledgerDir);
   const maxAttempts = 8;
   let lastError = null;
@@ -188,7 +195,7 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
       let expected = 1;
 
       for (const seg of sealedBefore) {
-        const segEvents = parseJsonlFile(seg.path);
+        const segEvents = readSegment(seg.path, false);
         if (segEvents.length === 0) {
           const err = new Error(`Sealed segment is empty: ${seg.file}`);
           err.code = "EVENT_SEQUENCE_ERROR";
@@ -218,8 +225,8 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
       }
 
       const currentPath = getCurrentSegmentPath(ledgerDir);
-      if (existsSync(currentPath)) {
-        const currentEvents = parseJsonlFile(currentPath);
+      {
+        const currentEvents = readSegment(currentPath, true);
         for (const ev of currentEvents) {
           if (!Number.isInteger(ev.seq) || ev.seq !== expected) {
             const err = new Error(
@@ -273,8 +280,8 @@ export function readEventsAfter(ledgerDir, afterSeq = 0) {
   return all.filter((ev) => ev.seq > afterSeq);
 }
 
-export function readEvents(ledgerDir, { restoring = false } = {}) {
-  return readAllEventsVerified(ledgerDir, restoring);
+export function readEvents(ledgerDir, { restoring = false, readSegment } = {}) {
+  return readAllEventsVerified(ledgerDir, restoring, readSegment);
 }
 
 export function getLatestSeq(ledgerDir) {
@@ -340,10 +347,19 @@ export function applyProjectIdentity(ledgerDir, state) {
   const identity = JSON.parse(
     readFileSync(join(ledgerDir, PROJECT_IDENTITY_FILE), "utf8"),
   );
+  return validateProjectIdentity(
+    basename(realpathSync(ledgerDir)),
+    state,
+    identity,
+  );
+}
+
+export function validateProjectIdentity(directorySlug, state, identity) {
   if (
+    !state.project ||
     identity?.version !== 1 ||
     identity.historySlug !== state.project.slug ||
-    identity.slug !== basename(realpathSync(ledgerDir))
+    identity.slug !== directorySlug
   )
     throw new Error(
       "Local project identity does not match ledger history or directory.",
