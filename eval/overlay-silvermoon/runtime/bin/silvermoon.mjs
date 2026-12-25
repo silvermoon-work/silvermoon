@@ -634,6 +634,7 @@ Commands:
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
     Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
+    If supplied, --ack-directives must be a non-negative safe integer in decimal digits.
     Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
 
   Drafts & Context Notes (CAS):
@@ -682,6 +683,19 @@ var DISPATCH_OVERRIDE_FLAGS = [
   "directive-watermark",
   "role-cid"
 ];
+function readDirectiveAck(flags) {
+  const raw = flags["ack-directives"];
+  if (raw === void 0) return null;
+  const seq = typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seq)) {
+    const err = new Error(
+      "--ack-directives requires one non-negative safe integer in decimal digits."
+    );
+    err.code = "INVALID_DIRECTIVE_ACK";
+    throw err;
+  }
+  return seq;
+}
 function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
     process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH_EPOCH !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
@@ -844,7 +858,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           fromDir,
           summary: getFlagString2(flags, "summary"),
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -859,7 +873,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           comment: textInputs.comment ?? null,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -874,7 +888,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           reason: textInputs.reason,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;

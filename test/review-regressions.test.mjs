@@ -131,6 +131,40 @@ it("all Worker submissions keep an addition stale even if it is retired before s
           ? approveStage(review)
           : rejectStage({ ...review, reason: "Revise" });
       };
+      const submitCli = (ackArgs, preconditions = null) =>
+        runCli(
+          silvermoonBin,
+          [
+            "worker",
+            "--as",
+            role,
+            "--ledger",
+            ledgerDir,
+            `${action}-stage`,
+            "--task",
+            task.id,
+            "--stage",
+            base.stageId,
+            ...(proposal
+              ? ["--proposal", String(proposal.proposalId)]
+              : ["--from", draftDir]),
+            ...(action === "reject" ? ["--reason", "-"] : []),
+            ...(preconditions ? [] : ["--manual"]),
+            ...ackArgs,
+            "--json",
+          ],
+          preconditions
+            ? {
+                SILVERMOON_DISPATCH_PRECONDITIONS:
+                  JSON.stringify(preconditions),
+              }
+            : {},
+          action === "reject" ? "Revise" : undefined,
+        );
+      const assertCliError = (result, code) => {
+        assert.notEqual(result.status, 0, result.stdout);
+        assert.equal(JSON.parse(result.stderr).code, code, result.stderr);
+      };
       const existing = await addDirective({
         ledgerDir,
         scope: "project",
@@ -174,9 +208,37 @@ it("all Worker submissions keep an addition stale even if it is retired before s
       await assert.rejects(() => submit(null, added.seq + 1), {
         code: "INVALID_DIRECTIVE_ACK",
       });
+      for (const invalid of [
+        ["--ack-directives", `${added.seq}.9`],
+        [`--ack-directives=${added.seq}junk`],
+        ["--ack-directives=1e0"],
+        ["--ack-directives=-1"],
+        ["--ack-directives=9007199254740992"],
+        ["--ack-directives="],
+        ["--ack-directives"],
+        ["--ack-directives=0", `--ack-directives=${added.seq}`],
+      ]) {
+        assertCliError(submitCli(invalid), "INVALID_DIRECTIVE_ACK");
+        assert.deepEqual(readEvents(ledgerDir), afterRetirement);
+      }
+      assertCliError(
+        submitCli([`--ack-directives=${added.seq}.9`], fresh),
+        "INVALID_DIRECTIVE_ACK",
+      );
+      assertCliError(
+        submitCli([`--ack-directives=${old.directiveWatermarkSeq}`], old),
+        "STALE_DISPATCH",
+      );
       assert.deepEqual(readEvents(ledgerDir), afterRetirement);
       assert.ok(existsSync(join(draftDir, "index.md")));
-      await submit(fresh);
+      const valid = submitCli(
+        ["--ack-directives", String(added.seq)],
+        action === "propose" ? null : fresh,
+      );
+      assert.equal(valid.status, 0, valid.stderr);
+      const events = readEvents(ledgerDir);
+      assert.equal(events.length, afterRetirement.length + 1);
+      assert.equal(events.at(-1).payload.ackDirectiveSeq, added.seq);
       assert.equal(
         loadLedgerState(ledgerDir).directiveWatermarks.get(
           `${task.id}:${role}`,
