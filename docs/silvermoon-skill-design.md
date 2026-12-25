@@ -592,7 +592,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `pause-runner`        |          ✓           |        —         | 暂停 Runner 自动派发                                                                          |
 |                   | `resume-runner`       |          ✓           |        —         | 恢复 Runner 自动派发                                                                          |
 |                   | `next-action`         |          ✓           |        —         | 基于指定 `--adapter <harness>` 计算下一批可并行派发动作或人工门禁                             |
-|                   | `wait-event`          |          ✓           |        —         | 阻塞等待账本出现新事件                                                                        |
+|                   | `wait-event`          |          ✓           |        —         | 等待账本事件，或按标签、工作区、Task ID 交集和 `--on` 等待语义变化                            |
 
 ### 6.2 确定性调度器（`bin/silvermoon.mjs run`）
 

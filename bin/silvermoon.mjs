@@ -7,6 +7,7 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
 import {
   BUILTIN_ADAPTER_NAMES as BUILTIN_ADAPTER_NAMES2,
+  WAIT_REASONS,
   activateTask,
   addDirective,
   approveStage as approveStage2,
@@ -36,7 +37,7 @@ import {
   importPreset,
   initProject,
   insertStage,
-  inspectRunner,
+  inspectRunner as inspectRunner2,
   isCanonicalTaskId,
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
@@ -55,6 +56,7 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
+  resolveAdapter as resolveAdapter2,
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir2,
   resolveObject,
@@ -78,12 +80,14 @@ import {
   tagTask,
   updateStage,
   updateWiki as updateWiki2,
-  waitForLedgerEvent as waitForLedgerEvent2
+  waitForLedgerEvent as waitForLedgerEvent2,
+  waitForSelection
 } from "../lib/core.mjs";
 
 // src/cli/runner.mjs
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
@@ -100,6 +104,7 @@ import {
   getLedgerLockPath,
   getLatestSeq,
   handleCliError,
+  inspectRunner,
   loadLedgerState,
   markWorktreeInUse,
   parseArgs,
@@ -135,6 +140,7 @@ Options:
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
   --dry-run                Print resolved adapter & next computed action without executing
+  --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
   -h, --help               Show this help message
 `);
@@ -263,6 +269,40 @@ ${runResult.stdout}`;
   }
   return { outcome: "failed", matchedEvent: null };
 }
+function runnerBlocked(runner, diagnostic) {
+  if (diagnostic && !runner.paused) {
+    runner = { ...runner, status: "unknown", running: null, diagnostic };
+  }
+  const state = runner.paused ? "paused" : runner.status;
+  return Object.assign(
+    new Error(`Runner state is ${state}; operator verification required.`),
+    { code: `RUNNER_${state.toUpperCase()}`, details: { runner } }
+  );
+}
+async function observeContendedRunner(observe) {
+  const deadline = performance.now() + 2e3;
+  while (true) {
+    const runner = observe();
+    if (runner.paused || runner.status === "stale") throw runnerBlocked(runner);
+    if (runner.status === "running") {
+      return {
+        ok: true,
+        outcome: "already-running",
+        runner,
+        stepsExecuted: 0,
+        dispatches: []
+      };
+    }
+    if (runner.status === "unknown" && runner.diagnostic !== "lock-changing") {
+      throw runnerBlocked(runner);
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw runnerBlocked(runner, "owner-unconfirmed");
+    }
+    await delay(Math.min(25, remaining));
+  }
+}
 async function runRunnerCli(argv = process.argv.slice(2)) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
@@ -280,6 +320,15 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
+    const once = flags["if-not-running"] === true;
+    if (flags["if-not-running"] !== void 0 && (!once || dryRun)) {
+      throw Object.assign(
+        new Error(
+          "--if-not-running must be used without a value and cannot be combined with --dry-run."
+        ),
+        { code: "INVALID_ARGUMENT" }
+      );
+    }
     const preflight = dryRun ? null : runDoctor({ adapter: adapterId, storage, runner: true });
     if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
@@ -345,6 +394,15 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     }
     const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
     const { check } = guardProjectAccess(ledgerDir);
+    const observe = () => {
+      check();
+      const runner = inspectRunner(
+        ledgerDir,
+        loadLedgerState(ledgerDir).runner
+      );
+      check();
+      return runner;
+    };
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
@@ -495,6 +553,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
         }
         return {
           ok: true,
+          ...once && { outcome: "started" },
           adapter: adapterInfo.id,
           stopReason,
           stepsExecuted: steps,
@@ -505,7 +564,16 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
       },
       {
         timeoutMs: 2e3,
-        validate: check,
+        validate: once ? () => {
+          const runner = observe();
+          if (runner.paused || runner.status !== "stopped") {
+            throw runnerBlocked(
+              runner,
+              runner.status === "running" ? "owner-mutex-mismatch" : void 0
+            );
+          }
+        } : check,
+        onContention: once ? () => observeContendedRunner(observe) : void 0,
         leaseMs: 6e4,
         renewIntervalMs: 5e3,
         runnerInfo: { adapter: adapterInfo.id, concurrency }
@@ -1078,7 +1146,9 @@ Master Commands:
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
-    wait-event          [--after-seq <n>] [--timeout-ms <n>]
+    wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
+                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -1126,6 +1196,49 @@ function getStrictBoolFlag(flags, key) {
   throw new Error(
     `Flag --${key} does not accept a value; pass --${key} alone.`
   );
+}
+function getWaitOptions(flags, args) {
+  const allowed = /* @__PURE__ */ new Set([
+    "ledger",
+    "project",
+    "tag",
+    "workspace",
+    "task",
+    "on",
+    "adapter",
+    "after-seq",
+    "timeout-ms",
+    "json"
+  ]);
+  try {
+    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+      throw new Error("Invalid wait-event arguments. See silvermoon --help.");
+    }
+    const focus = parseTaskFocus(flags);
+    const taskId = getStrictOptionalString(flags, "task");
+    if (taskId !== void 0 && !isCanonicalTaskId(taskId)) {
+      throw new Error("--task must be a canonical task ID.");
+    }
+    const on = (getStrictOptionalString(flags, "on") ?? "task-change").split(",").map((event) => event.trim().toLowerCase());
+    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+      throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
+    }
+    const integer = (key) => {
+      const raw = getStrictOptionalString(flags, key);
+      if (raw === void 0) return void 0;
+      if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw new Error(`--${key} must be a non-negative safe integer.`);
+      }
+      return Number(raw);
+    };
+    const adapterId = getStrictOptionalString(flags, "adapter");
+    const afterSeq = integer("after-seq");
+    const timeoutMs = integer("timeout-ms") ?? 0;
+    getStrictBoolFlag(flags, "json");
+    return { focus, taskId, on, adapterId, afterSeq, timeoutMs };
+  } catch (error) {
+    throw Object.assign(error, { code: "INVALID_ARGUMENT" });
+  }
 }
 async function runPreferencesCli(command, args) {
   let flags;
@@ -1899,7 +2012,7 @@ async function main() {
       case "runner-status": {
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState3(ledgerDir);
-        const runner = inspectRunner(ledgerDir, state.runner);
+        const runner = inspectRunner2(ledgerDir, state.runner);
         printOutput3(flags, { ok: true, runner }, formatRunnerStatus);
         break;
       }
@@ -1944,7 +2057,7 @@ async function main() {
           project: state.project,
           latestSeq: state.latestSeq,
           wiki: state.wiki,
-          runner: inspectRunner(ledgerDir, state.runner),
+          runner: inspectRunner2(ledgerDir, state.runner),
           rolesCount: state.roles.size,
           roles,
           templatesCount: state.templates.size,
@@ -2038,6 +2151,31 @@ removed=${report.removed}, pruned=${report.pruned}`
         break;
       }
       case "wait-event": {
+        if (["tag", "workspace", "task", "on"].some(
+          (key) => Object.hasOwn(flags, key)
+        )) {
+          const options = getWaitOptions(flags, args);
+          const storage = getStorage(flags);
+          const ledgerDir2 = requireLedger2(storage);
+          let adapter = null;
+          if (options.adapterId !== void 0) {
+            try {
+              adapter = resolveAdapter2(options.adapterId, {
+                skillRoot: skillRoot2,
+                userConfig: storage.config
+              }).id;
+            } catch (error) {
+              throw Object.assign(error, {
+                code: error.code ?? "INVALID_ARGUMENT"
+              });
+            }
+          }
+          printOutput3(
+            flags,
+            await waitForSelection(ledgerDir2, { ...options, adapter })
+          );
+          break;
+        }
         const ledgerDir = getLedger(flags);
         const afterSeq = getFlagInt3(
           flags,

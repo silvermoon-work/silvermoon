@@ -21,9 +21,12 @@ import {
   inspectRunner,
   loadLedgerState,
   pauseRunner,
+  resumeRunner,
   setRoleModel,
   withExclusiveLock,
+  withOsMutex,
 } from "../lib/core.mjs";
+import { cliEnv } from "./cli-env.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bin = join(repo, "bin", "silvermoon.mjs");
@@ -63,9 +66,7 @@ function fixture(t) {
   const home = join(root, "home");
   const ledger = join(root, "ledger");
   mkdirSync(home);
-  const env = { ...process.env, SILVERMOON_HOME: home };
-  delete env.SILVERMOON_LEDGER;
-  delete env.SILVERMOON_ADAPTER;
+  const env = cliEnv({ SILVERMOON_HOME: home });
   return {
     root,
     home,
@@ -387,20 +388,22 @@ test("Runner renews metadata without changing ownership or configuration; ledger
   });
 });
 
-async function startRunner(f, mode) {
+async function setupRunner(f, mode) {
   const ready = join(f.root, "ready");
   const release = join(f.root, "release");
   const attempts = join(f.root, "attempts");
+  const dispatchLog = join(f.root, "dispatches");
   const adapter = join(f.root, "adapter.mjs");
   writeFileSync(
     adapter,
     `
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 const pkt = JSON.parse(readFileSync(0, "utf8"));
 if (!pkt.taskId) throw new Error("Missing dispatch task");
+appendFileSync(${JSON.stringify(dispatchLog)}, pkt.dispatchId + "\\n");
 writeFileSync(${JSON.stringify(ready)}, "ready");
 const deadline = Date.now() + 20000;
 while (!existsSync(${JSON.stringify(release)})) {
@@ -421,7 +424,12 @@ worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", 
   writeFileSync(
     join(f.home, "config.json"),
     JSON.stringify({
-      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+      adapters: Object.fromEntries(
+        ["mock", "alt"].map((id) => [
+          id,
+          { executable: process.execPath, args: [adapter] },
+        ]),
+      ),
     }),
   );
   await initProject({ ledgerDir: f.ledger, slug: "demo", goal: "One Runner" });
@@ -430,12 +438,14 @@ worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", 
     presetRef: "software-dev",
     skillRoot: repo,
   });
-  await setRoleModel({
-    ledgerDir: f.ledger,
-    harness: "mock",
-    role: "pm",
-    model: "test-model",
-  });
+  for (const harness of ["mock", "alt"]) {
+    await setRoleModel({
+      ledgerDir: f.ledger,
+      harness,
+      role: "pm",
+      model: "test-model",
+    });
+  }
   await createTask({
     ledgerDir: f.ledger,
     title: "Work",
@@ -469,20 +479,31 @@ globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms === 5000 ? 50 : ms
     );
   }
 
-  const args = [
+  const args = (adapter = "mock") => [
     "run",
     "--adapter",
-    "mock",
+    adapter,
     "--concurrency",
     "2",
     "--max-steps",
     "1",
     "--json",
   ];
+  return {
+    args,
+    ready,
+    release,
+    attempts,
+    dispatchLog,
+    preload: mode ? preload : undefined,
+  };
+}
+
+function launchCli(f, args, preloads = [], release) {
   const child = spawn(
     process.execPath,
     [
-      ...(mode ? ["--import", pathToFileURL(preload).href] : []),
+      ...preloads.flatMap((file) => ["--import", pathToFileURL(file).href]),
       bin,
       ...args,
       "--ledger",
@@ -513,7 +534,9 @@ globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms === 5000 ? 50 : ms
       resolveExit({ status, stdout, stderr, error: spawnError });
     }),
   );
-  const signal = () => writeFileSync(release, "release");
+  const signal = () => {
+    if (release) writeFileSync(release, "release");
+  };
   // Release the adapter first even if a test assertion fails, then contain a hung Runner.
   f.cleanup.push(async () => {
     if (!closed) {
@@ -523,11 +546,29 @@ globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms === 5000 ? 50 : ms
       await exited;
     }
   });
+  return {
+    args,
+    child,
+    exited,
+    signal,
+    isClosed: () => closed,
+    stderr: () => stderr,
+  };
+}
+
+async function startRunner(f, mode) {
+  const setup = await setupRunner(f, mode);
+  const runner = launchCli(
+    f,
+    setup.args(),
+    setup.preload ? [setup.preload] : [],
+    setup.release,
+  );
   await until(() => {
-    assert.equal(closed, false, stderr);
-    return existsSync(ready);
+    assert.equal(runner.isClosed(), false, runner.stderr());
+    return existsSync(setup.ready);
   }, "adapter readiness");
-  return { args, attempts, child, exited, signal, isClosed: () => closed };
+  return { ...runner, attempts: setup.attempts };
 }
 
 test("Built CLI enforces one Runner then releases on a normal --max-steps 1 exit (A04/D03)", async (t) => {
@@ -578,6 +619,7 @@ for (const mode of ["initial", "renewal"]) {
         "multiple renewal failures",
       );
     }
+
     const other = cli(f, ...r.args);
     assert.equal(other.status, 1);
     assert.equal(JSON.parse(other.stderr).code, "LOCK_TIMEOUT");
@@ -598,3 +640,274 @@ for (const mode of ["initial", "renewal"]) {
     assert.ok(warnings.length <= (mode === "initial" ? 2 : 1), result.stderr);
   });
 }
+
+test("Four independently released CLI processes share one Runner dispatch across adapter IDs", async (t) => {
+  const f = fixture(t);
+  const setup = await setupRunner(f);
+  const start = join(f.root, "start");
+  const preload = join(f.root, "start.mjs");
+  const arrivals = join(f.root, "arrival-");
+  writeFileSync(
+    preload,
+    `
+    import { existsSync, writeFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    writeFileSync(${JSON.stringify(arrivals)} + process.pid, "ready");
+    while (!existsSync(${JSON.stringify(start)})) await setTimeout(10);
+    `,
+  );
+  const contenders = ["mock", "alt", "mock", "alt"].map((id) =>
+    launchCli(
+      f,
+      [...setup.args(id), "--if-not-running"],
+      [preload],
+      setup.release,
+    ),
+  );
+  await until(
+    () => contenders.every(({ child }) => existsSync(arrivals + child.pid)),
+    "all contenders at barrier",
+  );
+  writeFileSync(start, "go");
+  await until(() => existsSync(setup.ready), "the only adapter dispatch");
+  const owner = JSON.parse(readFileSync(f.lock, "utf8"));
+  const winner = contenders.find(({ child }) => child.pid === owner.pid);
+  assert.ok(winner);
+  const losers = contenders.filter((entry) => entry !== winner);
+  await until(
+    () => losers.every((entry) => entry.isClosed()),
+    "losers exited while winner held lock",
+  );
+  for (const loser of losers) {
+    const result = output(await loser.exited);
+    assert.equal(result.outcome, "already-running");
+    assert.equal(result.stepsExecuted, 0);
+    assert.deepEqual(result.dispatches, []);
+    assert.equal(result.runner.adapter, owner.adapter);
+    assert.equal(result.runner.pid, owner.pid);
+    assert.equal(result.runner.ownerToken, undefined);
+  }
+  assert.equal(winner.isClosed(), false);
+  const lockOwner = () => JSON.parse(readFileSync(f.lock, "utf8")).ownerToken;
+  assert.equal(lockOwner(), owner.ownerToken);
+  await pauseRunner({ ledgerDir: f.ledger, reason: "Maintenance" });
+  expectBlocked(cli(f, ...setup.args(), "--if-not-running"), "RUNNER_PAUSED");
+  assert.equal(lockOwner(), owner.ownerToken);
+  winner.signal();
+  await until(winner.isClosed, "winning runner exits");
+  const summary = output(await winner.exited);
+  assert.equal(summary.outcome, "started");
+  assert.equal(summary.stepsExecuted, 1);
+  assert.equal(summary.dispatches[0].outcome, "completed");
+  assert.equal(existsSync(f.lock), false);
+  assert.equal(
+    readFileSync(setup.dispatchLog, "utf8").trim(),
+    summary.dispatches[0].dispatchId,
+  );
+  assert.equal(loadLedgerState(f.ledger).runner.paused, true);
+});
+
+function expectBlocked(result, code) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(result.stdout, "");
+  const error = JSON.parse(result.stderr);
+  assert.equal(error.code, code, result.stderr);
+  assert.equal(error.details?.runner?.ownerToken, undefined);
+  return error.details?.runner;
+}
+
+test("Idempotent launch preserves paused, stale, corrupt, expired, and contradictory records", async (t) => {
+  const f = fixture(t);
+  const setup = await setupRunner(f);
+  const launch = () => cli(f, ...setup.args(), "--if-not-running", "--watch");
+  await pauseRunner({ ledgerDir: f.ledger, reason: "Maintenance" });
+  const lockedSeq = loadLedgerState(f.ledger).latestSeq;
+  const dead = spawnSync(process.execPath, ["--version"]);
+  assert.equal(dead.status, 0);
+  const stamp = new Date().toISOString();
+  const live = {
+    ...record,
+    startedAt: stamp,
+    createdAt: stamp,
+    renewedAt: stamp,
+  };
+  const stale = makeBytes({ ...live, pid: dead.pid });
+  assert.equal(expectBlocked(launch(), "RUNNER_PAUSED").paused, true);
+  writeFileSync(f.lock, stale);
+  assert.equal(expectBlocked(launch(), "RUNNER_PAUSED").status, "stale");
+  assert.equal(loadLedgerState(f.ledger).latestSeq, lockedSeq);
+  assert.deepEqual(readFileSync(f.lock), stale);
+  await resumeRunner({ ledgerDir: f.ledger });
+  const seq = loadLedgerState(f.ledger).latestSeq;
+  for (const [bytes, code, diagnostic] of [
+    [stale, "RUNNER_STALE", "stale-lock"],
+    [Buffer.from("{broken"), "RUNNER_UNKNOWN", "lock-invalid"],
+    [makeBytes(record), "RUNNER_UNKNOWN", "renewal-expired"],
+    [makeBytes(live), "RUNNER_UNKNOWN", "owner-mutex-mismatch"],
+  ]) {
+    writeFileSync(f.lock, bytes);
+    assert.equal(expectBlocked(launch(), code).diagnostic, diagnostic);
+    assert.deepEqual(readFileSync(f.lock), bytes);
+    assert.equal(loadLedgerState(f.ledger).latestSeq, seq);
+  }
+  assert.equal(existsSync(setup.dispatchLog), false);
+  expectBlocked(
+    cli(f, ...setup.args(), "--if-not-running", "--dry-run"),
+    "INVALID_ARGUMENT",
+  );
+  const badAdapter = cli(
+    f,
+    ...setup.args("not-registered"),
+    "--if-not-running",
+  );
+  assert.equal(badAdapter.status, 3);
+  assert.equal(JSON.parse(badAdapter.stderr).code, "PREFLIGHT_FAILED");
+});
+
+test("Contenders wait for publication without taking over; unpublished owners and initial write faults fail closed", async (t) => {
+  const f = fixture(t);
+  const setup = await setupRunner(f, "initial");
+  const observed = join(f.root, "first-observation");
+  const preload = join(f.root, "observe.mjs");
+  writeFileSync(
+    preload,
+    `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const lstat = fs.lstatSync;
+    fs.lstatSync = (path, opts) => {
+      if (path === ${JSON.stringify(f.lock)} && opts?.bigint) {
+        fs.writeFileSync(${JSON.stringify(observed)}, "");
+      }
+      return lstat(path, opts);
+    };
+    syncBuiltinESMExports();
+    `,
+  );
+  const args = [...setup.args(), "--if-not-running"];
+  await withOsMutex(f.lock, async () => {
+    assert.equal(
+      expectBlocked(cli(f, ...args), "RUNNER_UNKNOWN").diagnostic,
+      "owner-unconfirmed",
+    );
+    assert.equal(existsSync(f.lock), false);
+    const loser = launchCli(f, args, [preload]);
+    await until(
+      () => existsSync(observed),
+      "contender observed the unpublished owner",
+    );
+    const stamp = new Date().toISOString();
+    const bytes = makeBytes({
+      ...record,
+      startedAt: stamp,
+      createdAt: stamp,
+      renewedAt: stamp,
+    });
+    writeFileSync(f.lock, bytes);
+    try {
+      await until(loser.isClosed, "contender observed the published owner");
+      assert.equal(output(await loser.exited).outcome, "already-running");
+      assert.deepEqual(readFileSync(f.lock), bytes);
+    } finally {
+      rmSync(f.lock);
+    }
+  });
+  const faulty = launchCli(f, args, [setup.preload]);
+  await until(
+    faulty.isClosed,
+    "runner exited after failed first metadata write",
+  );
+  expectBlocked(await faulty.exited, "EACCES");
+  assert.ok(existsSync(setup.attempts));
+  assert.equal(existsSync(f.lock), false);
+  assert.equal(existsSync(setup.dispatchLog), false);
+  await withOsMutex(f.lock, () => {});
+});
+
+test("A busy inner ledger lock remains a launch failure, not already-running", async (t) => {
+  const f = fixture(t);
+  const setup = await setupRunner(f);
+  await withOsMutex(join(f.ledger, ".ledger.lock"), async () => {
+    const runner = launchCli(f, [...setup.args(), "--if-not-running"]);
+    await until(runner.isClosed, "inner lock timeout", 25_000);
+    expectBlocked(await runner.exited, "LOCK_TIMEOUT");
+    assert.equal(existsSync(f.lock), false);
+    assert.equal(existsSync(setup.dispatchLog), false);
+  });
+});
+
+test("Built CLI detects a no-event stop and times out under unrelated writes", async (t) => {
+  const f = fixture(t);
+  await initProject({ ledgerDir: f.ledger, slug: "demo" });
+  const latestSeq = loadLedgerState(f.ledger).latestSeq;
+  const preload = join(f.root, "watch.mjs");
+  const observed = join(f.root, "watching-");
+  writeFileSync(
+    preload,
+    `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const watch = fs.watch;
+fs.watch = (...args) => {
+  const watcher = watch(...args);
+  fs.writeFileSync(${JSON.stringify(observed)} + process.pid, "ready");
+  return watcher;
+};
+syncBuiltinESMExports();
+`,
+  );
+  const wait = (on, timeout) =>
+    launchCli(
+      f,
+      [
+        "wait-event",
+        "--task",
+        "999",
+        "--on",
+        on,
+        "--timeout-ms",
+        String(timeout),
+        "--json",
+      ],
+      [preload],
+    );
+  const observedInitialSample = (child) => existsSync(observed + child.pid);
+  let stopping;
+  await withExclusiveLock(
+    f.lock,
+    async () => {
+      stopping = wait("runner-stopped", 5_000);
+      await until(
+        () => observedInitialSample(stopping.child),
+        "waiter armed against live lock",
+      );
+    },
+    { runnerInfo: { adapter: "mock", concurrency: 1 } },
+  );
+  await until(stopping.isClosed, "waiter observed the release");
+  const stopped = output(await stopping.exited);
+  assert.deepEqual(stopped.reasons, ["runner-stopped"]);
+  assert.equal(stopped.runner.status, "stopped");
+  assert.equal(stopped.latestSeq, latestSeq);
+  assert.deepEqual(stopped.tasks, []);
+
+  const scoped = wait("task-change", 800);
+  await until(
+    () => observedInitialSample(scoped.child),
+    "scoped waiter began polling",
+  );
+  const noiseStart = performance.now();
+  while (!scoped.isClosed() && performance.now() - noiseStart < 3_000) {
+    await createTask({ ledgerDir: f.ledger, title: "Unrelated task" });
+    await delay(50);
+  }
+  assert.ok(scoped.isClosed(), "noise must not reset the deadline");
+  const timeout = output(await scoped.exited);
+  assert.equal(timeout.outcome, "timeout");
+  assert.equal(timeout.changed, false);
+  assert.deepEqual(timeout.reasons, []);
+  assert.deepEqual(timeout.tasks, []);
+  assert.deepEqual(timeout.gates, []);
+  assert.ok(timeout.latestSeq > latestSeq);
+});

@@ -148,13 +148,14 @@ Branches, ledger data, and legacy `.worktree` checkouts are not removed.
 
 ## Multi-Session Collaboration
 
-Use one project ledger and one Runner across sessions and repositories. Start
-with `silvermoon runner-status --project demo` (add `--json` for automation). Do
-not start a second Runner when one is running. Pause is separate from process
-liveness: if paused or the lock status is stale or unknown, coordinate with the
-operator before starting or resuming; never delete the lock to take over. Status
-is a local observation, not permission to start: the OS mutex still decides
-which Runner may run.
+Use one project ledger and one Runner across sessions and repositories. It does
+not matter which session starts it: use `run --if-not-running` when work needs
+advancing, including after resolving a gate. The OS mutex decides who runs;
+`already-running` is a successful no-op and does not change the owner's
+configuration. The winner runs in the foreground; listen in a separate terminal
+if needed. If paused, stale, or unknown, coordinate with the operator; never
+delete a lock or implicitly resume. `silvermoon runner-status --project demo` is
+a local observation, not permission to start.
 
 Discover shared tags with `silvermoon list-tags --project demo`, then narrow
 your session's tasks and pending gates:
@@ -173,6 +174,30 @@ Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with 
 letter or digit, then use letters, digits, `.`, `_` or `-`. Comma-separated tag
 lists trim surrounding whitespace, lowercase and deduplicate entries; `--tag`
 matches one whole tag. Both filters together require both matches.
+
+Each topic session listens to its own scope. Combine workspace, tag and exact
+task ID to intersect them, or omit any filter to broaden the view. For example
+from the `api` repository (replace task, proposal and cursor with actual
+values):
+
+```sh
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
+silvermoon run --project demo --adapter copilot --if-not-running --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+```
+
+These are conditional steps, not a script: inspect `reasons`, `tasks`, and
+`gates` on `outcome:"matched"`. Handle only your own gates; for `user-approval`,
+verify the current proposal and get explicit human confirmation before recording
+it. For other gates, coordinate based on the reported reason. After an
+`already-running` result or a timeout, check `runner` and continue with the last
+wait's `latestSeq`, not a newer status or approval sequence. End the loop when
+your task is terminal. `runner-stopped` is optional and project-wide, even when
+no tasks match; trigger another run only if work remains. Start with no cursor
+after changing the scope, selected events, ledger or adapter configuration.
+Scope alone selects `task-change`; with neither scope nor `--on`, the command
+still waits for any new ledger event.
 
 Filters affect only the view, not scheduling, dependencies, or permissions. Do
 not change tasks or act on gates owned by another session without coordination.

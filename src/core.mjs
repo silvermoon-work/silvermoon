@@ -29,5 +29,6 @@ export {
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
 export * from "./dual-loop.mjs";
+export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";

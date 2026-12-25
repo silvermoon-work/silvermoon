@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
 import {
   BUILTIN_ADAPTER_NAMES,
+  WAIT_REASONS,
   activateTask,
   addDirective,
   approveStage,
@@ -53,6 +54,7 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage,
+  resolveAdapter,
   resolveBoundModel,
   resolveLedgerDir,
   resolveObject,
@@ -77,6 +79,7 @@ import {
   updateStage,
   updateWiki,
   waitForLedgerEvent,
+  waitForSelection,
 } from "../lib/core.mjs";
 import { runRunnerCli } from "./runner.mjs";
 import { statusTaskView } from "./status-view.mjs";
@@ -182,7 +185,9 @@ Master Commands:
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
-    wait-event          [--after-seq <n>] [--timeout-ms <n>]
+    wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
+                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -235,6 +240,52 @@ function getStrictBoolFlag(flags, key) {
   throw new Error(
     `Flag --${key} does not accept a value; pass --${key} alone.`,
   );
+}
+
+function getWaitOptions(flags, args) {
+  const allowed = new Set([
+    "ledger",
+    "project",
+    "tag",
+    "workspace",
+    "task",
+    "on",
+    "adapter",
+    "after-seq",
+    "timeout-ms",
+    "json",
+  ]);
+  try {
+    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+      throw new Error("Invalid wait-event arguments. See silvermoon --help.");
+    }
+    const focus = parseTaskFocus(flags);
+    const taskId = getStrictOptionalString(flags, "task");
+    if (taskId !== undefined && !isCanonicalTaskId(taskId)) {
+      throw new Error("--task must be a canonical task ID.");
+    }
+    const on = (getStrictOptionalString(flags, "on") ?? "task-change")
+      .split(",")
+      .map((event) => event.trim().toLowerCase());
+    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+      throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
+    }
+    const integer = (key) => {
+      const raw = getStrictOptionalString(flags, key);
+      if (raw === undefined) return undefined;
+      if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw new Error(`--${key} must be a non-negative safe integer.`);
+      }
+      return Number(raw);
+    };
+    const adapterId = getStrictOptionalString(flags, "adapter");
+    const afterSeq = integer("after-seq");
+    const timeoutMs = integer("timeout-ms") ?? 0;
+    getStrictBoolFlag(flags, "json");
+    return { focus, taskId, on, adapterId, afterSeq, timeoutMs };
+  } catch (error) {
+    throw Object.assign(error, { code: "INVALID_ARGUMENT" });
+  }
 }
 
 async function runPreferencesCli(command, args) {
@@ -1251,6 +1302,33 @@ async function main() {
       }
 
       case "wait-event": {
+        if (
+          ["tag", "workspace", "task", "on"].some((key) =>
+            Object.hasOwn(flags, key),
+          )
+        ) {
+          const options = getWaitOptions(flags, args);
+          const storage = getStorage(flags);
+          const ledgerDir = requireLedger(storage);
+          let adapter = null;
+          if (options.adapterId !== undefined) {
+            try {
+              adapter = resolveAdapter(options.adapterId, {
+                skillRoot,
+                userConfig: storage.config,
+              }).id;
+            } catch (error) {
+              throw Object.assign(error, {
+                code: error.code ?? "INVALID_ARGUMENT",
+              });
+            }
+          }
+          printOutput(
+            flags,
+            await waitForSelection(ledgerDir, { ...options, adapter }),
+          );
+          break;
+        }
         const ledgerDir = getLedger(flags);
         const afterSeq = getFlagInt(
           flags,

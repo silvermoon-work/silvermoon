@@ -4,7 +4,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -12,7 +14,9 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {
   approveStage,
+  configureTower,
   createTask,
+  guardProjectAccess,
   importPreset,
   initProject,
   loadLedgerState,
@@ -21,6 +25,8 @@ import {
   proposeStage,
   readEvents,
   setRoleModel,
+  waitForSelection,
+  withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
@@ -55,7 +61,10 @@ async function fixture(t) {
   mkdirSync(home);
   writeFileSync(join(home, "config.json"), '{"dataDir":"../data"}');
   await initProject({ ledgerDir: ledger, slug: "demo", goal: "Focus views" });
-  const env = cliEnv({ SILVERMOON_HOME: home });
+  const env = cliEnv({
+    SILVERMOON_HOME: home,
+    SILVERMOON_EVENT_SEGMENT_SIZE: "4",
+  });
   const args = (command) => [
     bin,
     ...command,
@@ -117,6 +126,580 @@ async function fixture(t) {
     setupModel,
   };
 }
+
+test("Scoped waits match independent filters and their intersection, including scope entry and exit", async (t) => {
+  const f = await fixture(t);
+  const head = () => loadLedgerState(f.ledger).latestSeq;
+  const start = head();
+  const a = await f.add("Source root", {
+    tags: ["api"],
+    workspace: { mode: "git-worktree", path: f.repoA },
+  });
+  const b = await f.add("Tag only", {
+    tags: ["api"],
+    workspace: { mode: "dir", path: f.repoB },
+  });
+  const c = await f.add("Path only", {
+    tags: ["api-v2"],
+    workspace: { mode: "dir", path: f.repoA },
+  });
+  const wait = (seq, ...args) =>
+    f.cli(
+      "wait-event",
+      "--after-seq",
+      String(seq),
+      "--timeout-ms",
+      "5",
+      ...args,
+    );
+  const caseVariant = join(f.root, "repo-a");
+  const alias = join(f.root, "alias");
+  symlinkSync(
+    f.repoA,
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  for (const [filters, expected] of [
+    [
+      ["--tag", " API "],
+      [a.id, b.id],
+    ],
+    [
+      ["--workspace", "."],
+      [a.id, c.id],
+    ],
+    [["--task", b.id], [b.id]],
+    [
+      ["--workspace", caseVariant],
+      process.platform === "win32" ? [a.id, c.id] : [],
+    ],
+    [["--workspace", ".", "--tag", "api"], [a.id]],
+    [["--workspace", ".", "--tag", "api", "--task", a.id], [a.id]],
+    [["--workspace", ".", "--tag", "api", "--task", b.id], []],
+    [["--workspace", ".", "--tag", "api", "--task", c.id], []],
+    [["--workspace", f.repoB, "--task", a.id], []],
+    [["--workspace", alias], []],
+    [["--workspace", join(f.ledger, "tasks", a.id, ".worktree")], []],
+    [["--task", "999"], []],
+  ]) {
+    const result = wait(start, ...filters);
+    assert.deepEqual(ids(result), expected, filters.join(" "));
+    assert.equal(result.outcome, expected.length ? "matched" : "timeout");
+    assert.equal(result.latestSeq, head());
+  }
+  const cursor = head();
+  f.cli("tag-task", "--task", a.id, "--remove", "api");
+  f.cli("tag-task", "--task", a.id, "--add", "api");
+  const reentered = wait(cursor, "--tag", "api");
+  assert.deepEqual(reentered.tasks[0].changes, ["left", "entered"]);
+  assert.equal(reentered.tasks[0].status, "backlog");
+  const left = f.cli("tag-task", "--task", a.id, "--remove", "api").seq;
+  f.cli(
+    "close-task",
+    "--task",
+    a.id,
+    "--resolution",
+    "obsolete",
+    "--reason",
+    makeText(f, "close.txt", "No longer needed."),
+  );
+  assert.deepEqual(wait(reentered.latestSeq, "--tag", "api").tasks, [
+    { id: a.id, inScope: false, changes: ["left"], lastChangeSeq: left },
+  ]);
+  assert.equal(
+    wait(left, "--tag", "api", "--on", "task-terminal").outcome,
+    "timeout",
+  );
+});
+
+function makeText(f, name, text) {
+  const path = join(f.root, name);
+  writeFileSync(path, `${text}\n`);
+  return path;
+}
+
+function makeProposal(f) {
+  const fromDir = join(f.root, "submission");
+  mkdirSync(fromDir);
+  writeFileSync(join(fromDir, "index.md"), "# Test proposal\n");
+  return (taskId, stageId = "work") =>
+    proposeStage({ ledgerDir: f.ledger, taskId, stageId, fromDir, role: "pm" });
+}
+
+test("Semantic wait aggregates the full cursor batch and follows the documented approval and launch loop", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const home = join(f.root, "home");
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      dataDir: "../data",
+      adapters: { mock: { executable: process.execPath, args: ["--version"] } },
+    }),
+  );
+  const workspace = { mode: "dir", path: f.repoA };
+  const gate = await f.add("Gate", {
+    workspace,
+    tags: ["api"],
+    activate: true,
+    towerJson: tower({ id: "requirements", approvers: ["user", "arch"] }),
+  });
+  const complete = await f.add("Complete", {
+    workspace,
+    tags: ["api"],
+    activate: true,
+    towerJson: tower(),
+  });
+  const noise = await f.add("Noise");
+  const cursor = loadLedgerState(f.ledger).latestSeq;
+  f.cli("tag-task", "--task", noise.id, "--add", "unrelated");
+  const propose = makeProposal(f);
+  const proposal = await propose(gate.id, "requirements");
+  const terminal = await propose(complete.id);
+  const on = " task-terminal , NEED-USER , need-user ";
+  const wait = (...args) =>
+    f.cli(
+      "wait-event",
+      "--project",
+      "demo",
+      "--workspace",
+      ".",
+      "--tag",
+      "api",
+      "--on",
+      on,
+      "--timeout-ms",
+      "10",
+      ...args,
+    );
+  const batch = wait("--after-seq", String(cursor));
+  assert.ok(
+    readdirSync(join(f.ledger, "events")).some((file) => {
+      const sealed = /^\d+-(\d+)\.jsonl$/.exec(file);
+      return (
+        sealed &&
+        Number(sealed[1]) > cursor &&
+        Number(sealed[1]) < batch.latestSeq
+      );
+    }),
+    "the cursor batch is exercised against segmented ledger storage",
+  );
+  assert.equal(batch.latestSeq, terminal.proposalId);
+  assert.deepEqual(batch.reasons, ["need-user", "task-terminal"]);
+  assert.deepEqual(ids(batch), [gate.id, complete.id]);
+  assert.deepEqual(batch.tasks[1], {
+    id: complete.id,
+    inScope: true,
+    status: "completed",
+    stageId: null,
+    stageStatus: null,
+    changes: [],
+    lastChangeSeq: null,
+    terminalSeq: terminal.proposalId,
+    terminalStatus: "completed",
+  });
+  assert.deepEqual(batch.gates, [
+    {
+      taskId: gate.id,
+      reason: "user-approval",
+      stageId: "requirements",
+      proposalId: proposal.proposalId,
+      role: "user",
+      harness: null,
+    },
+  ]);
+  assert.deepEqual(wait().gates, batch.gates);
+  assert.equal(wait("--after-seq", String(batch.latestSeq)).outcome, "timeout");
+
+  const scope = [
+    "--project",
+    "demo",
+    "--adapter",
+    "mock",
+    "--tag",
+    "api",
+    "--workspace",
+    ".",
+  ];
+  assert.deepEqual(ids(f.cli("show-status", ...scope)), [gate.id, complete.id]);
+  const listen = (...args) =>
+    f.cli(
+      "wait-event",
+      ...scope,
+      "--task",
+      gate.id,
+      "--on",
+      "need-user,task-change,task-terminal,runner-stopped",
+      "--timeout-ms",
+      "10",
+      ...args,
+    );
+  assert.equal(
+    listen().gates.find((item) => item.role === "user").proposalId,
+    proposal.proposalId,
+  );
+  const review = await approveStage({
+    ledgerDir: f.ledger,
+    taskId: gate.id,
+    stageId: "requirements",
+    proposalId: proposal.proposalId,
+    approver: "arch",
+    actor: "arch",
+  });
+  const partial = listen("--after-seq", String(batch.latestSeq));
+  assert.deepEqual(partial.reasons, ["task-change"]);
+  assert.deepEqual(partial.tasks[0].changes, ["stage"]);
+  assert.equal(partial.tasks[0].stageStatus, "proposed");
+  assert.equal(partial.latestSeq, review.seq);
+  const approved = f.cli(
+    "approve-stage",
+    "--project",
+    "demo",
+    "--task",
+    gate.id,
+    "--stage",
+    "requirements",
+    "--proposal",
+    String(proposal.proposalId),
+    "--confirmation",
+    makeText(f, "confirmation.txt", "Confirmed by the test operator."),
+  );
+  assert.equal(
+    f.cli("run", "--project", "demo", "--adapter", "mock", "--if-not-running")
+      .outcome,
+    "started",
+  );
+  const continued = listen("--after-seq", String(partial.latestSeq));
+  assert.deepEqual(continued.reasons, ["task-change", "task-terminal"]);
+  assert.equal(continued.tasks[0].terminalStatus, "completed");
+  assert.equal(continued.latestSeq, approved.seq);
+  assert.deepEqual(wait("--after-seq", String(cursor)).gates, []);
+});
+
+test("Gate projection uses blocking children, rejection history and model bindings without exposing dispatch inputs", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const parent = await f.add("Parent", {
+    activate: true,
+    towerJson: tower({ waitForChildren: true }),
+    tags: ["api"],
+  });
+  const child = await f.add("Child", { parentId: parent.id });
+  const missing = await f.add("Missing model", {
+    activate: true,
+    towerJson: tower({ proposer: "dev" }),
+    tags: ["api"],
+  });
+  const other = await f.add("Other", { activate: true, towerJson: tower() });
+  const rejected = await f.add("Review", {
+    activate: true,
+    towerJson: tower({ approvers: ["arch"] }),
+    tags: ["api"],
+  });
+  const propose = makeProposal(f);
+  for (let i = 0; i < 3; i++) {
+    const proposal = await propose(rejected.id);
+    const reason = makeText(f, `reject-${i}.txt`, "Needs work.");
+    f.cli(
+      "worker",
+      "--as",
+      "arch",
+      "reject-stage",
+      "--task",
+      rejected.id,
+      "--stage",
+      "work",
+      "--proposal",
+      String(proposal.proposalId),
+      "--reason",
+      reason,
+      "--manual",
+    );
+  }
+  const wait = (...args) =>
+    f.cli(
+      "wait-event",
+      "--tag",
+      "api",
+      "--on",
+      "need-user",
+      "--timeout-ms",
+      "5",
+      ...args,
+    );
+  const gates = wait("--adapter", "copilot");
+  assert.deepEqual(ids(gates), [parent.id, missing.id, rejected.id]);
+  assert.deepEqual(
+    gates.gates.map((item) => item.reason),
+    ["child-awaiting-activation", "missing-role-model", "max-rejections"],
+  );
+  assert.equal(gates.gates[0].backlogChildCount, 1);
+  assert.equal(gates.gates[0].backlogChildIds, undefined);
+  assert.equal(gates.gates[2].rejectionCount, 3);
+  assert.deepEqual(ids(wait()), [parent.id, rejected.id]);
+  assert.equal(
+    f.cli("next-action", "--adapter", "copilot").parallelizable[0].taskId,
+    other.id,
+  );
+  f.cli("tag-task", "--task", parent.id, "--remove", "api");
+  f.cli("tag-task", "--task", parent.id, "--add", "api");
+  assert.deepEqual(
+    ids(wait("--adapter", "copilot", "--after-seq", String(gates.latestSeq))),
+    [parent.id],
+  );
+  await pauseRunner({ ledgerDir: f.ledger, reason: "Operator pause" });
+  assert.equal(wait("--adapter", "copilot").outcome, "timeout");
+  assert.equal(child.status, "backlog");
+});
+
+test("Terminal wait keeps a completed transition even if reopened in the same batch, and detects closure", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const completed = await f.add("Reopened", {
+    activate: true,
+    tags: ["api"],
+    towerJson: {
+      stages: [
+        ...tower().stages,
+        ...tower({ id: "later", deliverable: "later", skipped: true }).stages,
+      ],
+    },
+  });
+  const closed = await f.add("Closed", { tags: ["api"] });
+  const cursor = loadLedgerState(f.ledger).latestSeq;
+  const propose = makeProposal(f);
+  const done = await propose(completed.id);
+  await configureTower({
+    ledgerDir: f.ledger,
+    taskId: completed.id,
+    enable: ["later"],
+    reopen: true,
+  });
+  const closure = f.cli(
+    "close-task",
+    "--task",
+    closed.id,
+    "--resolution",
+    "obsolete",
+    "--reason",
+    makeText(f, "close.txt", "No longer needed."),
+  );
+  const waits = f.cli(
+    "wait-event",
+    "--tag",
+    "api",
+    "--on",
+    "task-terminal",
+    "--after-seq",
+    String(cursor),
+    "--timeout-ms",
+    "5",
+  );
+  assert.deepEqual(
+    waits.tasks.map(({ status, terminalStatus, terminalSeq }) => [
+      status,
+      terminalStatus,
+      terminalSeq,
+    ]),
+    [
+      ["active", "completed", done.proposalId],
+      ["closed", "closed", closure.seq],
+    ],
+  );
+  const lateTag = await f.add("Already completed before joining scope", {
+    activate: true,
+    towerJson: tower(),
+  });
+  const oldCompletion = await propose(lateTag.id);
+  f.cli("tag-task", "--task", lateTag.id, "--add", "api");
+  assert.equal(
+    f.cli(
+      "wait-event",
+      "--tag",
+      "api",
+      "--on",
+      "task-terminal",
+      "--after-seq",
+      String(oldCompletion.proposalId),
+      "--timeout-ms",
+      "5",
+    ).outcome,
+    "timeout",
+  );
+});
+
+test("Task-change observes an ancestor reopened by creation of an out-of-scope blocking child", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const parent = await f.add("Parent", { activate: true, towerJson: tower() });
+  const done = await makeProposal(f)(parent.id);
+  const child = await f.add("Child", {
+    parentId: parent.id,
+    blocksParent: true,
+    reopenParent: true,
+  });
+  const wait = f.cli(
+    "wait-event",
+    "--task",
+    parent.id,
+    "--after-seq",
+    String(done.proposalId),
+    "--timeout-ms",
+    "5",
+  );
+  assert.deepEqual(ids(wait), [parent.id]);
+  assert.equal(wait.tasks[0].lastChangeSeq, child.seq);
+  assert.equal(wait.tasks[0].status, "active");
+  assert.deepEqual(wait.tasks[0].changes, ["status", "stage"]);
+});
+
+test("Waits preserve legacy results and reject malformed semantic requests instead of returning timeout", async (t) => {
+  const f = await fixture(t);
+  const task = await f.add("Other scope");
+  const wait = (...args) => f.cli("wait-event", "--timeout-ms", "5", ...args);
+  assert.deepEqual(wait("--after-seq", String(task.seq - 1)), {
+    ok: true,
+    changed: true,
+    latestSeq: task.seq,
+  });
+  assert.deepEqual(wait(), { ok: true, changed: false, latestSeq: task.seq });
+  for (const args of [
+    ["--on", "unknown"],
+    ["--on", "need-user,"],
+    ["--on", ""],
+    ["--task", "01"],
+    ["--tag", " "],
+    ["--tag", "api", "--tag", "ui"],
+    ["--workspace"],
+    ["--workspace", "x", "--workspace", "y"],
+    ["--adapter", "unregistered"],
+    ["--adapter", "copilot", "--adapter", "copilot"],
+    ...["-1", "1.5", "10ms", "9007199254740992", String(task.seq + 1)].map(
+      (seq) => ["--after-seq", seq],
+    ),
+    ["--timeout-ms", "1.5"],
+  ]) {
+    const result = f.raw("wait-event", "--task", task.id, ...args, "--json");
+    assert.equal(result.status, 1, args.join(" "));
+    assert.equal(result.stdout, "");
+    assert.equal(
+      JSON.parse(result.stderr).code,
+      args.includes("unregistered") ? "ADAPTER_NOT_FOUND" : "INVALID_ARGUMENT",
+      result.stderr,
+    );
+  }
+  const { parent, prefix } = guardProjectAccess(f.ledger);
+  const maintenance = join(parent, `${prefix}maintenance`);
+  mkdirSync(maintenance);
+  try {
+    const blocked = f.raw(
+      "wait-event",
+      "--on",
+      "task-change",
+      "--timeout-ms",
+      "5",
+      "--json",
+    );
+    assert.equal(blocked.status, 1);
+    assert.equal(JSON.parse(blocked.stderr).code, "LOCK_BUSY");
+  } finally {
+    rmSync(maintenance, { recursive: true });
+  }
+  writeFileSync(join(f.ledger, "events", "current.jsonl"), "{corrupt}\n");
+  const bad = f.raw(
+    "wait-event",
+    "--on",
+    "task-change",
+    "--timeout-ms",
+    "5",
+    "--json",
+  );
+  assert.equal(bad.status, 1);
+  assert.equal(JSON.parse(bad.stderr).ok, false);
+});
+
+test("Runner-stopped is opt-in and project-wide, with no ledger writes or unsafe state transitions", async (t) => {
+  const f = await fixture(t);
+  const latestSeq = loadLedgerState(f.ledger).latestSeq;
+  const lock = join(f.ledger, ".runner.lock");
+  const { promise: held, resolve: ready } = Promise.withResolvers();
+  const { promise: released, resolve: release } = Promise.withResolvers();
+  const runner = withExclusiveLock(
+    lock,
+    () => {
+      ready();
+      return released;
+    },
+    {
+      runnerInfo: { adapter: "mock", concurrency: 1 },
+    },
+  );
+  const options = {
+    on: ["runner-stopped"],
+    focus: {},
+    taskId: "999",
+    timeoutMs: 500,
+  };
+  await held;
+  try {
+    const { promise: checked, resolve: firstScan } = Promise.withResolvers();
+    const stop = waitForSelection(f.ledger, options, {
+      watchEvents: () => {
+        firstScan();
+        throw new Error("No watcher in fixture");
+      },
+    });
+    await checked;
+    release();
+    await runner;
+    const observed = await stop;
+    assert.equal(observed.latestSeq, latestSeq);
+    assert.deepEqual(observed.reasons, ["runner-stopped"]);
+    assert.equal(observed.runner.status, "stopped");
+    assert.deepEqual(observed.tasks, []);
+    assert.deepEqual(observed.gates, []);
+  } finally {
+    release();
+    await runner;
+  }
+  for (const unsafe of [
+    { paused: true, status: "running" },
+    { status: "stale" },
+    { status: "unknown" },
+  ]) {
+    const samples = [{ status: "running" }, unsafe, { status: "stopped" }];
+    const outcome = await waitForSelection(
+      f.ledger,
+      { ...options, timeoutMs: 10 },
+      {
+        sampleRunner: () => ({
+          paused: false,
+          ...(samples.shift() ?? { status: "stopped" }),
+        }),
+        watchEvents: () => {
+          throw new Error("No watcher in fixture");
+        },
+      },
+    );
+    assert.equal(outcome.outcome, "timeout");
+  }
+  assert.equal(
+    (await waitForSelection(f.ledger, { ...options, timeoutMs: 5 })).outcome,
+    "timeout",
+  );
+  const samples = [{ status: "running" }, { status: "stopped" }];
+  const notSelected = await waitForSelection(
+    f.ledger,
+    { ...options, on: ["task-change"], timeoutMs: 5 },
+    {
+      sampleRunner: () => ({
+        paused: false,
+        ...(samples.shift() ?? { status: "stopped" }),
+      }),
+    },
+  );
+  assert.equal(notSelected.outcome, "timeout");
+});
 
 test("Built CLI follows the Skill workflow, discovers counts and keeps Worker tagging backlog-only (B01/B02/B07/B08/B12/D01-D04)", async (t) => {
   const f = await fixture(t);
