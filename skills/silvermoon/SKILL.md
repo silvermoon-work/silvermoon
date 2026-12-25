@@ -172,6 +172,12 @@ Branches, ledger data, and legacy `.worktree` checkouts are not removed.
 
 ## Multi-Session Collaboration
 
+桌面看板或多设备监控使用 `silvermoon serve` 的只读 HTTP/SSE 接口，不直接读取
+账本文件。`GET /api/health` 应返回 `service: "silvermoon"` 与
+`protocolVersion: 2`；使用项目 `status` 快照、项目 `events` 分页补齐和
+`/api/events` 实时通知。见
+[v2 中文协议、鉴权与重连样本](https://github.com/silvermoon-work/silvermoon/blob/main/docs/serve.zh-CN.md)。
+
 Use one project ledger and one Runner across sessions and repositories. It does
 not matter which session starts it: use `run --if-not-running` when work needs
 advancing, including after resolving a gate. The OS mutex decides who runs;

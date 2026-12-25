@@ -25,6 +25,8 @@ import { promisify } from "node:util";
 import { getLatestSeq, initProject, pauseRunner } from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
+import { createStatusHub } from "../src/status-hub.mjs";
+import { createStatusProjects } from "../src/status-projects.mjs";
 import { digestToken, startStatusServer } from "../src/status-server.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
@@ -33,11 +35,15 @@ const run = promisify(execFile);
 const token = "test-fixture_bearer+1=";
 const auth = { Authorization: `bearer   ${token}` };
 const statusPath = (slug) => `/api/projects/${encodeURIComponent(slug)}/status`;
+const historyPath = (slug) =>
+  `/api/projects/${encodeURIComponent(slug)}/events`;
 
-function fixture(t) {
+function fixture(t, dataDir) {
   const home = mkdtempSync(join(tmpdir(), "silvermoon-serve-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const projectsDir = join(home, "projects");
+  if (dataDir)
+    writeFileSync(join(home, "config.json"), JSON.stringify({ dataDir }));
+  const projectsDir = join(home, dataDir ?? "", "projects");
   return {
     home,
     projectsDir,
@@ -110,20 +116,67 @@ async function stream(t, address, headers) {
   assert.equal(res.headers["content-type"], "text/event-stream; charset=utf-8");
   assert.equal(res.headers["cache-control"], "no-store");
   const frames = [];
+  const receivedAt = [];
   let pending = "";
   res.setEncoding("utf8");
   res.on("data", (chunk) => {
     const parts = (pending + chunk).split("\n\n");
     pending = parts.pop();
     frames.push(...parts);
+    const received = Number(process.hrtime.bigint()) / 1e6;
+    for (let i = 0; i < parts.length; i++) receivedAt.push(received);
   });
   await until(() => frames.length > 0, "SSE ready");
   assert.equal(frames[0], ": ready");
-  return { res, frames, close: () => res.destroy() };
+  return {
+    res,
+    frames,
+    receivedAt,
+    get legacyFrames() {
+      return frames
+        .filter((frame) => !frame.startsWith("event: gates\n"))
+        .map((frame) => {
+          if (!frame.startsWith("event: ledger\n")) return frame;
+          const { slug, seq } = JSON.parse(frame.split("\ndata: ")[1]);
+          return event("ledger", { slug, seq });
+        });
+    },
+    close: () => res.destroy(),
+  };
 }
 
 function event(type, data) {
   return `event: ${type}\ndata: ${JSON.stringify(data)}`;
+}
+
+function payloads(client, type) {
+  const prefix = `event: ${type}\ndata: `;
+  return client.frames
+    .filter((frame) => frame.startsWith(prefix))
+    .map((frame) => JSON.parse(frame.slice(prefix.length)));
+}
+
+function eventRow(seq, type, payload = {}, actor = "silvermoon") {
+  return `${JSON.stringify({ seq, type, ts: "2026-12-01T10:00:00.000Z", actor, payload })}\n`;
+}
+
+const boardStage = {
+  id: "design",
+  label: "设计",
+  proposer: "arch",
+  approvers: ["user"],
+};
+
+function boardTask(id) {
+  return {
+    id: String(id),
+    title: "看板任务",
+    kind: "feature",
+    tags: ["api"],
+    status: "active",
+    description: "PRIVATE-TASK-BODY",
+    towerSpec: { stages: [boardStage] },
+  };
 }
 
 function entries(path) {
@@ -161,22 +214,38 @@ test("HTTP discovery, Chinese slug round trip, auth and protocol boundaries are 
     ["a-proj", "z-proj", "中文项目"],
   );
   for (const { slug } of result.body.projects) {
-    assert.deepEqual((await get(statusPath(slug))).body, {
-      ok: true,
-      slug,
-      latestSeq: 1,
-      runner: {
-        status: "stopped",
-        running: false,
-        paused: false,
-        diagnostic: null,
+    const {
+      ok,
+      latestSeq,
+      runner,
+      tasks,
+      tags,
+      needUserItems,
+      recentEvents,
+      historyId,
+    } = (await get(statusPath(slug))).body;
+    assert.deepEqual(
+      { ok, latestSeq, runner },
+      {
+        ok: true,
+        latestSeq: 1,
+        runner: {
+          status: "stopped",
+          running: false,
+          paused: false,
+          diagnostic: null,
+        },
       },
-    });
+    );
+    assert.deepEqual([tasks, tags, needUserItems], [[], [], []]);
+    assert.equal(recentEvents[0].type, "project.initialized");
+    assert.equal((await get(historyPath(slug))).body.historyId, historyId);
   }
   for (const path of [
     "/api/health",
     "/api/projects",
     statusPath("a-proj"),
+    historyPath("a-proj"),
     "/api/events",
   ]) {
     for (const headers of [
@@ -214,6 +283,11 @@ test("HTTP discovery, Chinese slug round trip, auth and protocol boundaries are 
     "/api/projects/a%00/status",
     "/api/projects/%C0%AF/status",
     "/api/projects/%252e%252e/status",
+    "/api/projects/%2e%2e/events?afterSeq=0",
+    "/api/projects/a%2fb/events",
+    "/api/projects/a%5cb/events",
+    "/api/projects/a-proj/status?afterSeq=0",
+    "/api/events?token=not-a-supported-credential",
     "/api/projects//status",
     "/api/%68ealth",
     "/api/projects/a%2/status",
@@ -225,7 +299,7 @@ test("HTTP discovery, Chinese slug round trip, auth and protocol boundaries are 
     "/",
     "/api",
     "/api/unknown",
-    "/api/projects/a-proj/events",
+    historyPath("missing"),
     statusPath("missing"),
   ]) {
     assert.equal((await get(path)).status, 404, path);
@@ -277,12 +351,20 @@ test("status reuses Runner semantics and rejects unsafe ledgers, not other proje
     assert.equal(reply.status, 200);
     assert.equal(runner.status, status);
     assert.equal(runner.diagnostic, diagnostic);
-    assert.deepEqual(reply.body, {
-      ok: true,
-      slug: "demo",
-      latestSeq: getLatestSeq(p.ledgerDir),
-      runner: { status, running, paused, diagnostic },
-    });
+    assert.deepEqual(
+      {
+        ok: reply.body.ok,
+        slug: reply.body.slug,
+        latestSeq: reply.body.latestSeq,
+        runner: reply.body.runner,
+      },
+      {
+        ok: true,
+        slug: "demo",
+        latestSeq: getLatestSeq(p.ledgerDir),
+        runner: { status, running, paused, diagnostic },
+      },
+    );
   }
   await check("stopped", null);
   await pauseRunner({ ledgerDir: p.ledgerDir, reason: "private reason" });
@@ -445,9 +527,9 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
   for (const client of [first, second]) {
     const seq2 = event("ledger", { slug: "中文", seq: 2 });
     const seq3 = event("ledger", { slug: "中文", seq: 3 });
-    await until(() => client.frames.includes(seq3), "shared seq 3");
+    await until(() => client.legacyFrames.includes(seq3), "shared seq 3");
     assert.equal(
-      client.frames.find((frame) => frame.startsWith("event:")),
+      client.legacyFrames.find((frame) => frame.startsWith("event:")),
       seq2,
     );
     await until(
@@ -507,7 +589,9 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
   assert.deepEqual(readFileSync(p.current), head);
   for (const client of [first, second]) {
     assert.deepEqual(
-      client.frames.filter((frame) => frame.startsWith("event: ledger\n")),
+      client.legacyFrames.filter((frame) =>
+        frame.startsWith("event: ledger\n"),
+      ),
       [
         event("ledger", { slug: "中文", seq: 2 }),
         event("ledger", { slug: "中文", seq: 3 }),
@@ -523,8 +607,11 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
     { env: f.env },
   );
   const seq4 = event("ledger", { slug: "中文", seq: 4 });
-  await until(() => second.frames.includes(seq4), "remaining client active");
-  assert.ok(!first.frames.includes(seq4));
+  await until(
+    () => second.legacyFrames.includes(seq4),
+    "remaining client active",
+  );
+  assert.ok(!first.legacyFrames.includes(seq4));
   assert.equal(closes, 0);
   assert.deepEqual(runnerFrames(second), [pauseNotice, replacementNotice]);
   second.close();
@@ -550,11 +637,14 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
     { env: f.env },
   );
   await until(
-    () => reconnect.frames.includes(event("ledger", { slug: "中文", seq: 6 })),
+    () =>
+      reconnect.legacyFrames.includes(
+        event("ledger", { slug: "中文", seq: 6 }),
+      ),
     "polling after watch failure",
   );
   assert.deepEqual(
-    reconnect.frames.filter((frame) => frame.startsWith("event:")),
+    reconnect.legacyFrames.filter((frame) => frame.startsWith("event:")),
     [event("ledger", { slug: "中文", seq: 6 })],
   );
   assert.equal(closes, 2);
@@ -589,7 +679,7 @@ test("SSE corruption, rotation, discovery and backpressure isolate clients and p
     },
   );
   await until(
-    () => client.frames.includes(event("ledger", { slug: "b", seq: 2 })),
+    () => client.legacyFrames.includes(event("ledger", { slug: "b", seq: 2 })),
     "other project's rotation",
   );
   assert.ok(
@@ -702,9 +792,12 @@ test("HTTP rejects a valid prefix rollback against the SSE head, without moving 
   assert.equal((await get()).body.latestSeq, 3);
   wake();
   const seq3 = event("ledger", { slug: "demo", seq: 3 });
-  await until(() => client.frames.includes(seq3), "HTTP did not consume seq 3");
+  await until(
+    () => client.legacyFrames.includes(seq3),
+    "HTTP did not consume seq 3",
+  );
   assert.deepEqual(
-    client.frames.filter((frame) => frame.startsWith("event:")),
+    client.legacyFrames.filter((frame) => frame.startsWith("event:")),
     [unavailable, recovered, seq3],
   );
 
@@ -718,7 +811,7 @@ test("HTTP rejects a valid prefix rollback against the SSE head, without moving 
   const added = event("project", { slug: "demo", state: "added" });
   await until(() => client.frames.includes(added), "replacement discovered");
   assert.deepEqual(
-    client.frames.filter((frame) => frame.startsWith("event:")),
+    client.legacyFrames.filter((frame) => frame.startsWith("event:")),
     [
       unavailable,
       recovered,
@@ -726,6 +819,318 @@ test("HTTP rejects a valid prefix rollback against the SSE head, without moving 
       event("project", { slug: "demo", state: "removed" }),
       added,
     ],
+  );
+});
+
+test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging share one event projection", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("中文");
+  const slug = "中文";
+  let onRunnerRead;
+  let wake;
+  const { address } = await localServer(t, f, {
+    tokenDigest: digestToken(token),
+    observers: {
+      watchEvents(_dir, notify) {
+        if (!wake)
+          appendFileSync(p.current, eventRow(2, "task.created", boardTask(1)));
+        wake = notify;
+        return Object.assign(new EventEmitter(), { close() {} });
+      },
+      sampleRunner(path, pause) {
+        onRunnerRead?.();
+        return inspectRunner(path, pause);
+      },
+    },
+  });
+  const get = (path) => query(address, path, { headers: auth });
+  const status = async () => (await get(statusPath(slug))).body;
+  const history = (suffix = "") => get(historyPath(slug) + suffix);
+  assert.deepEqual((await get("/api/health")).body, {
+    ok: true,
+    service: "silvermoon",
+    protocolVersion: 2,
+  });
+  const client = await stream(t, address, auth);
+  await until(
+    () => payloads(client, "ledger").length === 1,
+    "watch registration gap covered",
+  );
+  const baseline = await status();
+  const { historyId } = baseline;
+  assert.deepEqual(payloads(client, "ledger")[0], {
+    slug,
+    seq: 2,
+    historyId,
+    event: baseline.recentEvents.at(-1),
+  });
+  assert.deepEqual(baseline.tasks[0].stages, [
+    {
+      stageId: "design",
+      label: "设计",
+      status: "pending",
+      skipped: false,
+      proposer: "arch",
+      approvers: ["user"],
+      currentProposalId: null,
+    },
+  ]);
+  const proposal = {
+    taskId: "1",
+    stageId: "design",
+    summary: "PRIVATE-PROPOSAL",
+  };
+  onRunnerRead = () => {
+    onRunnerRead = undefined;
+    appendFileSync(p.current, eventRow(3, "stage.proposed", proposal, "arch"));
+  };
+  assert.deepEqual(await status(), baseline);
+  const proposed = await status();
+  assert.equal(proposed.latestSeq, 3);
+  assert.deepEqual(proposed.tags, ["api"]);
+  assert.equal(proposed.tasks[0].stages[0].currentProposalId, 3);
+  assert.deepEqual(proposed.needUserItems, [
+    {
+      id: '["user-approval","1","design",3,"user",null,null]',
+      reason: "user-approval",
+      message: "等待用户审批",
+      taskId: "1",
+      stageId: "design",
+      proposalId: 3,
+      role: "user",
+    },
+  ]);
+  wake();
+  await until(
+    () => payloads(client, "ledger").length === 2,
+    "HTTP did not consume notice",
+  );
+  const replay = (await history(`?afterSeq=1&historyId=${historyId}`)).body;
+  assert.deepEqual(
+    replay.events,
+    payloads(client, "ledger").map((item) => item.event),
+  );
+  assert.deepEqual(proposed.recentEvents.slice(1), replay.events);
+  assert.ok(
+    !JSON.stringify({ baseline, proposed, replay }).includes("PRIVATE-"),
+  );
+  assert.ok(!client.frames.join("").includes(token));
+
+  appendFileSync(p.current, eventRow(4, "task.created", boardTask(2)));
+  wake();
+  await until(
+    () => payloads(client, "ledger").length === 3,
+    "pending task visible",
+  );
+  const now = new Date().toISOString();
+  writeFileSync(
+    p.lock,
+    JSON.stringify({
+      ownerToken: "PRIVATE-OWNER",
+      pid: process.pid,
+      createdAt: now,
+      renewedAt: now,
+      leaseMs: 60_000,
+      adapter: "copilot",
+      concurrency: 1,
+    }),
+  );
+  await until(
+    () =>
+      payloads(client, "runner").length === 1 &&
+      payloads(client, "gates").some((notice) => notice.latestSeq === 4),
+    "lock-only notices",
+  );
+  const running = await status();
+  assert.equal(running.latestSeq, 4);
+  assert.deepEqual(running.gateScope, {
+    adapter: "copilot",
+    modelChecks: "evaluated",
+  });
+  assert.deepEqual(
+    running.needUserItems.map((gate) => gate.reason),
+    ["missing-role-model", "user-approval"],
+  );
+  assert.ok(!JSON.stringify(running).includes("PRIVATE-OWNER"));
+  const closed = once(client.res, "close");
+  client.close();
+  await closed;
+  appendFileSync(
+    p.current,
+    eventRow(5, "stage.approved", {
+      ...proposal,
+      proposalId: 3,
+      approver: "user",
+    }) + eventRow(6, "runner.paused", { reason: "PRIVATE-PAUSE" }),
+  );
+  unlinkSync(p.lock);
+  // A new stream starts at the current baseline, not a Last-Event-ID.
+  const reconnect = await stream(t, address, { ...auth, "Last-Event-ID": "4" });
+  const reconnected = await status();
+  assert.equal(reconnected.historyId, historyId);
+  assert.deepEqual(reconnected.needUserItems, []);
+  assert.equal(reconnected.tasks.at(-1).completedSeq, 5);
+  const page = async (after) =>
+    (await history(`?afterSeq=${after}&limit=1&historyId=${historyId}`)).body;
+  assert.equal((await page(4)).hasMore, true);
+  appendFileSync(p.current, eventRow(7, "runner.resumed"));
+  wake();
+  await until(
+    () => payloads(reconnect, "ledger").length === 1,
+    "live event overlaps replay",
+  );
+  const second = await page(5);
+  const third = await page(second.nextAfterSeq);
+  assert.equal(second.nextAfterSeq, 6);
+  assert.deepEqual(
+    third.events,
+    payloads(reconnect, "ledger").map((item) => item.event),
+  );
+  assert.deepEqual((await page(7)).events, []);
+  assert.equal(third.hasMore, false);
+});
+
+test("v2 windows, validated cursors and same-directory reset", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("demo");
+  const original = readFileSync(p.current, "utf8");
+  let notify;
+  const { address } = await localServer(t, f, {
+    observers: {
+      watchEvents(_dir, wake) {
+        notify = wake;
+        return Object.assign(new EventEmitter(), { close() {} });
+      },
+    },
+  });
+  const get = (suffix = "") => query(address, historyPath("demo") + suffix);
+  const snapshot = async () => (await query(address, statusPath("demo"))).body;
+  const { historyId } = await snapshot();
+  const empty = await get("?afterSeq=1");
+  assert.deepEqual(empty.body, {
+    ok: true,
+    slug: "demo",
+    historyId,
+    latestSeq: 1,
+    firstAvailableSeq: 1,
+    events: [],
+    nextAfterSeq: 1,
+    hasMore: false,
+  });
+  for (const bad of [
+    "?",
+    "?limit=0",
+    "?limit=101",
+    "?afterSeq=01",
+    "?afterSeq=-1",
+    "?afterSeq=+1",
+    "?afterSeq=1.0",
+    "?afterSeq=9007199254740992",
+    "?afterSeq=",
+    "?afterSeq=%FF",
+    "?afterSeq=0&%61fterSeq=1",
+    "?bogus=1",
+    `?historyId=${historyId}`,
+    "?afterSeq=1&historyId=nope",
+    "?limit=1&",
+  ])
+    assert.equal((await get(bad)).status, 400, bad);
+  assert.equal((await get("?afterSeq=2")).body.error.code, "HISTORY_RESET");
+
+  const bulk = Array.from({ length: 1002 }, (_, i) =>
+    eventRow(i + 2, "runner.resumed"),
+  ).join("");
+  appendFileSync(p.current, bulk);
+  const head = await snapshot();
+  assert.equal(head.latestSeq, 1003);
+  assert.equal(head.historyId, historyId);
+  assert.equal((await get("?afterSeq=2")).body.error.code, "HISTORY_EXPIRED");
+  const first = (await get("?afterSeq=3&limit=100")).body;
+  assert.equal(first.firstAvailableSeq, 4);
+  assert.deepEqual(
+    first.events.map(({ seq }) => seq),
+    Array.from({ length: 100 }, (_, i) => i + 4),
+  );
+  assert.equal(first.nextAfterSeq, 103);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual((await get()).body.events, head.recentEvents);
+  const replacement = await stream(t, address);
+  writeFileSync(
+    p.current,
+    original +
+      eventRow(2, "runner.paused", { reason: "different prefix" }) +
+      bulk.slice(bulk.indexOf("\n") + 1),
+  );
+  const reset = await snapshot();
+  assert.notEqual(reset.historyId, historyId);
+  assert.equal(reset.latestSeq, head.latestSeq);
+  assert.equal(
+    (await get(`?afterSeq=1003&historyId=${historyId}`)).body.error.code,
+    "HISTORY_RESET",
+  );
+  notify();
+  await until(
+    () => payloads(replacement, "project").length === 2,
+    "same directory generation changed",
+  );
+  assert.deepEqual(
+    payloads(replacement, "project").map(({ state }) => state),
+    ["removed", "added"],
+  );
+  assert.deepEqual(payloads(replacement, "ledger"), []);
+  const newBaseline = await snapshot();
+  assert.equal(newBaseline.historyId, reset.historyId);
+  assert.equal(
+    (
+      await get(
+        `?afterSeq=${newBaseline.latestSeq}&historyId=${newBaseline.historyId}`,
+      )
+    ).body.hasMore,
+    false,
+  );
+});
+
+test("Hub retains every live summary after HTTP sampled beyond the bounded replay window", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("demo");
+  let wake;
+  const source = createStatusProjects(f.projectsDir);
+  const hub = createStatusHub(source, {
+    watchEvents(_dir, notify) {
+      wake = notify;
+      return Object.assign(new EventEmitter(), { close() {} });
+    },
+  });
+  t.after(() => hub.close());
+  const client = {
+    frames: [],
+    send(frame) {
+      this.frames.push(frame.trimEnd());
+    },
+    end() {},
+  };
+  hub.subscribe(client);
+  appendFileSync(
+    p.current,
+    Array.from({ length: 1002 }, (_, i) =>
+      eventRow(i + 2, "runner.resumed"),
+    ).join(""),
+  );
+  const { entry } = source.sample(source.find("demo"));
+  assert.equal(entry.history.length, 1000);
+  wake();
+  await until(
+    () => payloads(client, "ledger").length === 1002,
+    "live batch exceeds replay window",
+  );
+  const live = payloads(client, "ledger");
+  assert.deepEqual(
+    live.map((item) => item.seq),
+    Array.from({ length: 1002 }, (_, i) => i + 2),
+  );
+  assert.deepEqual(
+    live.slice(-1000).map((item) => item.event),
+    entry.history,
   );
 });
 
@@ -809,6 +1214,11 @@ test("startup reads only complete records; gaps and incomplete sealed segments f
   );
   writeFileSync(p.current, Buffer.concat([valid, Buffer.from('{"seq":3}\n')]));
   assert.equal((await query(address, statusPath("ready"))).status, 503);
+  writeFileSync(
+    p.current,
+    Buffer.concat([valid, Buffer.from(eventRow(2, "private.unknown"))]),
+  );
+  assert.equal((await query(address, historyPath("ready"))).status, 503);
   unlinkSync(p.current);
   writeFileSync(
     join(p.eventsDir, "000001-000001.jsonl"),
@@ -839,6 +1249,288 @@ async function reservePort() {
   return server;
 }
 
+test("three loopback endpoints with identical project and task IDs retain independent baselines", async (t) => {
+  const nodes = await Promise.all(
+    [undefined, "custom-a", "custom-b"].map(async (dataDir) => {
+      const f = fixture(t, dataDir);
+      const p = await f.project("shared");
+      appendFileSync(p.current, eventRow(2, "task.created", boardTask(1)));
+      const server = await localServer(t, f, {
+        tokenDigest: dataDir ? digestToken(token) : undefined,
+      });
+      const headers = dataDir ? auth : undefined;
+      const get = (path) => query(server.address, path, { headers });
+      const client = await stream(t, server.address, headers);
+      assert.deepEqual((await get("/api/projects")).body.projects, [
+        { slug: "shared" },
+      ]);
+      const base = (await get(statusPath("shared"))).body;
+      assert.equal(base.latestSeq, 2);
+      assert.equal(base.tasks[0].id, "1");
+      return { p, server, get, client, base };
+    }),
+  );
+  assert.equal(
+    new Set(nodes.map(({ base }) => base.historyId)).size,
+    nodes.length,
+  );
+  const [first, second, third] = nodes;
+  appendFileSync(
+    first.p.current,
+    eventRow(3, "stage.proposed", { taskId: "1", stageId: "design" }, "arch"),
+  );
+  await until(
+    () => payloads(first.client, "ledger").length === 1,
+    "only first endpoint updated",
+  );
+  assert.equal(
+    (await first.get(statusPath("shared"))).body.needUserItems.length,
+    1,
+  );
+  await second.server.close();
+  await assert.rejects(second.get("/api/health"), { code: "ECONNREFUSED" });
+  assert.deepEqual((await third.get(statusPath("shared"))).body, third.base);
+  assert.deepEqual(payloads(third.client, "ledger"), []);
+  appendFileSync(third.p.current, eventRow(3, "runner.paused"));
+  await until(
+    () => payloads(third.client, "ledger").length === 1,
+    "surviving endpoint remained live",
+  );
+  assert.equal(
+    (await first.get(statusPath("shared"))).body.runner.paused,
+    false,
+  );
+});
+
+test("bundled v2 serve passes a mutation/child-process audit and records local publication timings", async (t) => {
+  const f = fixture(t, "custom-storage");
+  const p = await f.project("audit");
+  await f.project("readonly");
+  const readonlyDir = join(f.projectsDir, "readonly");
+  const windows = process.platform === "win32";
+  const sid = windows
+    ? (await run("whoami.exe", ["/user", "/fo", "csv", "/nh"])).stdout.match(
+        /S-1-[0-9-]+/u,
+      )[0]
+    : null;
+  if (windows) {
+    await run("icacls.exe", [
+      readonlyDir,
+      "/deny",
+      `*${sid}:(OI)(CI)(WD,AD,WEA,WA,DC)`,
+    ]);
+  } else {
+    chmodSync(readonlyDir, 0o555);
+  }
+  try {
+    assert.throws(
+      () =>
+        writeFileSync(join(readonlyDir, "permission-probe"), "", {
+          flag: "wx",
+        }),
+      { code: windows ? /EACCES|EPERM/ : "EACCES" },
+    );
+    const held = await reservePort();
+    const { port } = held.address();
+    held.close();
+    await once(held, "close");
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        new URL("./serve-readonly-audit.mjs", import.meta.url).href,
+        cli,
+        "serve",
+        "--port",
+        String(port),
+      ],
+      { env: f.env },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    });
+    let output = "";
+    let audit = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      audit += chunk;
+    });
+    await until(
+      () =>
+        output.includes("listening") &&
+        audit.includes("readonly audit enabled"),
+      "audited CLI ready",
+    );
+    const address = { address: "127.0.0.1", port };
+    const get = (path) => query(address, path);
+    const before = entries(f.home);
+    assert.equal((await get(statusPath("readonly"))).status, 200);
+    assert.equal((await get(historyPath("readonly") + "?limit=1")).status, 200);
+    assert.equal(
+      (await get(historyPath("readonly") + "?limit=-1")).status,
+      400,
+    );
+    const cold = await stream(t, address);
+    cold.close();
+    assert.deepEqual(entries(f.home), before);
+
+    const streamClient = await stream(t, address);
+    const baseline = (await get(statusPath("audit"))).body;
+    const measurements = { ledger: [], runner: [] };
+    const expectedCurrent = [readFileSync(p.current, "utf8")];
+    const clock = () => Number(process.hrtime.bigint()) / 1e6;
+    async function observe(type, seq, written, expectedStatus) {
+      const prefix = `event: ${type}\ndata: `;
+      const frameIndex = () =>
+        streamClient.frames.findLastIndex((frame) => frame.startsWith(prefix));
+      const notices = () =>
+        audit
+          .split("\n")
+          .slice(0, -1)
+          .filter((line) => line.startsWith("{"))
+          .map((line) => JSON.parse(line))
+          .filter((item) => item.type === type);
+      const count = measurements[type].length + 1;
+      await until(
+        () =>
+          payloads(streamClient, type).length === count &&
+          notices().length === count,
+        `${type} published and received`,
+      );
+      const received = streamClient.receivedAt[frameIndex()];
+      const result = (await get(statusPath("audit"))).body;
+      const reread = clock();
+      assert.equal(result.latestSeq, seq);
+      if (type === "ledger") assert.equal(result.recentEvents.at(-1).seq, seq);
+      else assert.equal(result.runner.status, expectedStatus);
+      const { discovered, published } = notices().at(-1);
+      assert.equal(notices().at(-1).seq, seq);
+      measurements[type].push([
+        discovered - written,
+        received - published,
+        reread - received,
+      ]);
+    }
+    for (let i = 0; i < 5; i++) {
+      const seq = i + 2;
+      const row = eventRow(seq, "runner.resumed");
+      expectedCurrent.push(row);
+      appendFileSync(p.current, row);
+      await observe("ledger", seq, clock());
+
+      const now = new Date().toISOString();
+      const running = i % 2 === 0;
+      if (running) {
+        writeFileSync(
+          p.lock,
+          JSON.stringify({
+            ownerToken: "PRIVATE-OWNER",
+            pid: process.pid,
+            createdAt: now,
+            renewedAt: now,
+            leaseMs: 60_000,
+            adapter: "copilot",
+            concurrency: 1,
+          }),
+        );
+      } else {
+        unlinkSync(p.lock);
+      }
+      await observe("runner", seq, clock(), running ? "running" : "stopped");
+    }
+    unlinkSync(p.lock);
+    const closed = once(streamClient.res, "close");
+    streamClient.close();
+    await closed;
+    const offline = eventRow(7, "runner.resumed");
+    expectedCurrent.push(offline);
+    appendFileSync(p.current, offline);
+    await stream(t, address);
+    const retry = await get(
+      `${historyPath("audit")}?afterSeq=6&historyId=${baseline.historyId}`,
+    );
+    assert.equal(retry.status, 200);
+    assert.deepEqual(
+      retry.body.events.map(({ seq }) => seq),
+      [7],
+    );
+    const after = entries(f.home);
+    const changed = after.filter(
+      (entry) =>
+        !before.some(
+          (previous) =>
+            previous[0] === entry[0] &&
+            previous[1] === entry[1] &&
+            previous[2] === entry[2],
+        ),
+    );
+    const fixturePaths = new Set([
+      join("custom-storage", "projects", "audit"),
+      join("custom-storage", "projects", "audit", "events", "current.jsonl"),
+    ]);
+    assert.ok(
+      changed.some(
+        ([path]) =>
+          path ===
+          join(
+            "custom-storage",
+            "projects",
+            "audit",
+            "events",
+            "current.jsonl",
+          ),
+      ),
+    );
+    assert.ok(changed.every(([path]) => fixturePaths.has(path)));
+    assert.deepEqual(
+      after.map(([path]) => path),
+      before.map(([path]) => path),
+    );
+    assert.equal(readFileSync(p.current, "utf8"), expectedCurrent.join(""));
+
+    const children = windows
+      ? await run("powershell.exe", [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Measure-Object).Count`,
+        ])
+      : await run("ps", ["-e", "-o", "ppid="]);
+    assert.equal(
+      windows
+        ? Number(children.stdout.trim())
+        : children.stdout
+            .trim()
+            .split(/\s+/u)
+            .filter((pid) => Number(pid) === child.pid).length,
+      0,
+    );
+    assert.ok(!audit.includes("audit violation"));
+    assert.ok(!audit.includes("PRIVATE-OWNER"));
+    assert.equal(child.exitCode, null);
+    t.diagnostic(
+      "audit: fs mutation and child-process attempts=0; OS child count=0; only fixture file changes",
+    );
+    const stats = (samples) =>
+      [0, 1, 2].map((column) => {
+        const sorted = samples.map((row) => row[column]).sort((a, b) => a - b);
+        return { median: sorted[2], max: sorted.at(-1) };
+      });
+    for (const [type, samples] of Object.entries(measurements)) {
+      t.diagnostic(
+        `${type} ms [write->publish-ready, publish->receipt, receipt->HTTP]: ${JSON.stringify({ samples, stats: stats(samples) })}`,
+      );
+    }
+    const exit = once(child, "exit");
+    child.kill();
+    await exit;
+  } finally {
+    if (windows) await run("icacls.exe", [readonlyDir, "/remove:d", `*${sid}`]);
+    else chmodSync(readonlyDir, 0o755);
+  }
+});
 test("bundled serve CLI: token sources, strict arguments, bind failure and signal shutdown", async (t) => {
   const f = fixture(t);
   await f.project("中文");

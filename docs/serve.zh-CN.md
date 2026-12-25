@@ -19,26 +19,206 @@ Tailnet IP、配置 Bearer Token，并限制 Tailnet ACL 只允许获准设备�
 等效文件 ACL），也可用 `--token -` 通过 stdin 读到 EOF。凭据最多 4096 字节，
 只能有一个可选的末尾 LF/CRLF；不应放进 URL、日志或命令参数。轮换凭据需重启。
 
-## 四个只读接口
+## v2 只读协议
 
-| GET 路径                     | 成功响应                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `/api/health`                | `{"ok":true}`；只说明 HTTP 进程可达                                                                                      |
-| `/api/projects`              | `{"ok":true,"projects":[{"slug":"demo"}]}`；按 slug 排序，未发现项目时为 `[]`                                            |
-| `/api/projects/:slug/status` | `{"ok":true,"slug":"demo","latestSeq":21,"runner":{"status":"stopped","running":false,"paused":true,"diagnostic":null}}` |
-| `/api/events`                | `text/event-stream`；所有可发现项目的实时通知                                                                            |
+所有接口均为 HTTP/1.1 `GET`，配置 Token 时每个请求（含健康检查和 SSE 握手）
+均须带 `Authorization: Bearer <token>`。仅项目历史接口接受查询参数。
 
-`latestSeq` 是最新**完整**账本记录；未换行的半行不计入。Runner 状态可为
+| 路径                         | 成功响应                                                                |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `/api/health`                | `{"ok":true,"service":"silvermoon","protocolVersion":2}`                |
+| `/api/projects`              | `{"ok":true,"projects":[{"slug":"demo"}]}`；按 slug 排序，无项目为 `[]` |
+| `/api/projects/:slug/status` | 权威快照，见下例；目录有该 slug 不代表快照可读                          |
+| `/api/projects/:slug/events` | 当前代的近期事件或游标补齐分页                                          |
+| `/api/events`                | `text/event-stream`；所有可发现项目的实时刷新提示                       |
+
+v2 客户端必须校验健康响应的服务标识及版本、各接口必需字段及其类型。只有
+`ok: true` 的旧服务、缺数组或类型不符不是空项目；不可达、不可读、不兼容也
+应分别显示。可忽略未知字段；v2 保留旧 `ok`、项目、Runner 和现有 SSE 字段。
+
+### 权威快照
+
+```json
+{
+  "ok": true,
+  "slug": "demo",
+  "historyId": "28c8ecf0-088f-42ea-94b3-d0261730ff86",
+  "latestSeq": 3,
+  "runner": {
+    "status": "stopped",
+    "running": false,
+    "paused": false,
+    "diagnostic": null
+  },
+  "gateScope": { "adapter": null, "modelChecks": "unknown" },
+  "tasks": [
+    {
+      "id": "1",
+      "title": "导出报表",
+      "kind": "task",
+      "status": "active",
+      "tags": ["api"],
+      "parentId": null,
+      "dependsOn": [],
+      "completedAt": null,
+      "completedSeq": null,
+      "currentStageId": "design",
+      "stages": [
+        {
+          "stageId": "design",
+          "label": "设计",
+          "status": "proposed",
+          "skipped": false,
+          "proposer": "arch",
+          "approvers": ["user"],
+          "currentProposalId": 3
+        }
+      ]
+    }
+  ],
+  "tags": ["api"],
+  "needUserItems": [
+    {
+      "id": "[\"user-approval\",\"1\",\"design\",3,\"user\",null,null]",
+      "reason": "user-approval",
+      "message": "等待用户审批",
+      "taskId": "1",
+      "stageId": "design",
+      "proposalId": 3,
+      "role": "user"
+    }
+  ],
+  "recentEvents": [
+    {
+      "seq": 1,
+      "ts": "2026-12-01T09:00:00.000Z",
+      "type": "project.initialized",
+      "actor": "silvermoon",
+      "taskId": null,
+      "stageId": null
+    },
+    {
+      "seq": 2,
+      "ts": "2026-12-01T09:10:00.000Z",
+      "type": "task.created",
+      "actor": "silvermoon",
+      "taskId": "1",
+      "stageId": null
+    },
+    {
+      "seq": 3,
+      "ts": "2026-12-01T10:00:00.000Z",
+      "type": "stage.proposed",
+      "actor": null,
+      "taskId": "1",
+      "stageId": "design"
+    }
+  ]
+}
+```
+
+所有账本字段来自同一个完整记录前缀。未换行半行（含截断 UTF-8）不推进
+`latestSeq`；已结束但损坏的记录使项目不可读，不静默跳过。`tasks` 包含全部
+`backlog`、`active`、`completed`、`closed`；非完成项先按任务 ID 排序，完成项按
+完成时间、完成序号降序，再按任务 ID 升序。关闭不是完成；非完成项的完成时间
+与序号为 `null`。ID 是字符串，空父节点为 `null`，无关联/无塔为 `[]`，当前
+没有 `priority`。项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
+状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
+无有效提案时，对应字段为 `null`。阶段进度只计有效 `approved`，分母排除跳过项，
+零分母不显示为已完成。
+
+Runner 状态可为
 `running`、`stopped`、`stale` 或 `unknown`，相应 `running` 为 `true`、`false`、
-`false` 或 `null`。`paused` 独立于进程状态。这是本机采样，不是启动许可，也
-不是跨文件原子快照。
+`false` 或 `null`。`paused` 独立且应优先显示；仅未暂停、运行且诊断为空的
+实例计入确认运行。`diagnostic` 为 `null` 或固定诊断码；异常不是节点离线。
+锁是同次请求的本机观测，不是启动许可，也不是与账本跨文件原子更新。
+
+门禁是项目调度视角，不受 UI 筛选或并发槽限制。仅 `user-approval` 计审批红点；
+`worker-blocked`、`dispatch-stalled`、`child-awaiting-activation`、
+`missing-role-model`、`max-rejections`、`no-active-tasks` 另行展示。空项目
+及全终态无 `no-active-tasks`；暂停仅保留持久派发阻塞。门禁按 `id` 去重排序，
+没有关联时字段为 `null`；`message` 是固定提示，不是私有阻塞原因。可信运行锁
+提供 `gateScope.adapter`，此时 `modelChecks:"evaluated"`；否则为
+`{adapter:null,modelChecks:"unknown"}`，不能据此断言无配置阻塞。
+
+### 历史窗口与 SSE
+
+三处事件摘要完全相同：`seq`、UTC `ts`、`type`、`actor`、`taskId`、`stageId`。
+未登记的 actor 和不适用的归属为 `null`，不省略该事件；快照含最近 20 条，
+均按 seq 升序。可查询最近 1,000 条：
+
+- 无 `afterSeq`：取最后 `limit` 条（新基线）。有 `afterSeq=n`：从 `n+1` 起
+  取至多 `limit` 条。`limit` 默认 20，范围 1–100；`afterSeq` 为非负安全整数，
+  可为 0。不接受负号、前导零、重复或未知参数。
+- 续传同时带上旧 `historyId`（规范 UUID）。只传数字表示查询当前代，使用前
+  仍须核对代号。`firstAvailableSeq` 是窗口底部，`nextAfterSeq` 是本页末尾
+  （空页为原游标），`hasMore` 表示本页水位还没追平。
+- 代号不匹配或游标超前返回 `409 HISTORY_RESET`；游标早于窗口前一条返回
+  `410 HISTORY_EXPIRED`。丢弃旧连续性、标出缺口、重读快照，不能当补齐成功。
+  服务重启、项目移除或更换、有效账本前缀被替换也会换代；正常追加、半行和封段不会。
+
+例如
+`GET /api/projects/demo/events?afterSeq=2&limit=1&historyId=28c8ecf0-088f-42ea-94b3-d0261730ff86`：
+
+```json
+{
+  "ok": true,
+  "slug": "demo",
+  "historyId": "28c8ecf0-088f-42ea-94b3-d0261730ff86",
+  "latestSeq": 3,
+  "firstAvailableSeq": 1,
+  "nextAfterSeq": 3,
+  "hasMore": false,
+  "events": [
+    {
+      "seq": 3,
+      "ts": "2026-12-01T10:00:00.000Z",
+      "type": "stage.proposed",
+      "actor": null,
+      "taskId": "1",
+      "stageId": "design"
+    }
+  ]
+}
+```
+
+```text
+: ready
+
+event: ledger
+data: {"slug":"demo","seq":3,"historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","event":{"seq":3,"ts":"2026-12-01T10:00:00.000Z","type":"stage.proposed","actor":null,"taskId":"1","stageId":"design"}}
+
+event: gates
+data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestSeq":3}
+
+: keepalive
+```
+
+`runner {slug,latestSeq,runner}` 和 `gates {slug,historyId,latestSeq}`
+也可能在账本
+水位不变时发出；重读 `status`，不把 SSE 当任务/门禁补丁。`project {slug,state}`
+有 `added|removed|unavailable|recovered`，换代通知 `removed` 再 `added`；
+`discovery {available}` 通知目录可用性。默认每 15 秒一次 `: keepalive`，不含
+调度或网络延迟；客户端超时建议留两周期以上余量。慢连接可能主动断开，不提供
+`Last-Event-ID` 重播。
+
+每个端点独立订阅。`: ready` 是订阅就绪而非历史边界；此后读目录和各项目状态，
+请求期间有通知就标脏并重读。首次用 `recentEvents` 与 `latestSeq` 建基线；
+重连用前一次的**连续消费**游标分页追到至少新快照水位，不先把游标改成新水位。
+实时帧与补齐页按 `(端点, slug, historyId, seq)` 去重，不能跨缺口推进游标。
+源失败时标记过期、从实时合计排除；成功快照整组替换任务/门禁，不累加计数。
+筛选仅影响展开视图。原生浏览器 `EventSource` 无法自定义鉴权头，带凭据请
+使用 `curl -N` 或能设置该头的 `fetch` 流客户端。
 
 错误是 `{"ok":false,"error":{"code":"…"}}`：`400 INVALID_REQUEST`（路径或
-framing 无效）、`401 UNAUTHORIZED`（凭据缺失或错误）、`403 FORBIDDEN`
+查询参数、framing 无效）、`401 UNAUTHORIZED`（凭据缺失或错误）、`403 FORBIDDEN`
 （Host 或 Origin 不允许）、`404 NOT_FOUND`（项目或入口不存在）、
 `405 METHOD_NOT_ALLOWED`（不是 GET）、`503 PROJECT_UNAVAILABLE`（项目不可读、
 维护中或账本异常）、`503 DISCOVERY_UNAVAILABLE`（项目根不可枚举）、
 `503 BUSY`（SSE 已达 64 个连接）或 `500 INTERNAL_ERROR`（内部错误）。
+服务不返回原事件正文、描述、评审/指令、日志、模型值、路径、锁凭据或请求头。
+标题、标签、阶段 label、种类和标识是对获准设备公开的元数据；不要把秘密写入
+这些字段。客户端应按纯文本渲染。
 
 ## 本机实操
 
@@ -69,24 +249,18 @@ curl -fsS -H "@$header" "$base/api/projects"
 # 使用列表返回的实际 slug；中文必须编码为一个 URL 路径段。
 slug="$(node -p 'encodeURIComponent(process.argv[1])' '中文项目')"
 curl -fsS -H "@$header" "$base/api/projects/$slug/status"
+curl -fsS -H "@$header" "$base/api/projects/$slug/events?limit=3"
 curl -fsS -N -H "@$header" "$base/api/events"
 ```
 
 在两路 SSE 均看到 `: ready` 后，另开终端，在同一临时配置下运行
 `silvermoon create-task --project 中文项目 --title '监控测试活动'`，两路流都应收到
-`ledger`。SSE 每 15 秒发送 `: keepalive`；`ledger` 给出 `{slug,seq}`，
-`runner` 给出 `{slug,latestSeq,runner}`，`project` 通知项目新增、移除、不可用和
-恢复，`discovery` 通知项目根可用性变化。这些通知用于触发刷新，不含历史
-事件正文。原生浏览器 `EventSource` 不能自定义 `Authorization` 头；带凭据时
-用 `curl -N` 或可设置该头的 `fetch` 流客户端。
+`ledger`。断开一路流，在断线期间再追加一个测试任务。重连后**先等 `: ready`**，
+再独立查项目列表和 `status`，按上次已消费的 `historyId`/seq 查询项目 `events`
+并补齐断线活动。再追加一个任务，确认重连流收到新 `ledger` 且快照可重读。
+测试结束后停止服务和客户端，删除临时测试目录及凭据文件。
 
-断开一路流，在断线期间再追加一个测试任务。重连后**先等 `: ready`**，再用
-独立请求重查项目列表和 `status`，确认 `latestSeq` 已追上；刷新期间收到通知
-就再刷新一次。再追加一个测试任务，确认重连流收到新 `ledger`。不补发离线
-事件，也不使用 `Last-Event-ID`。测试结束后停止服务和客户端，删除该临时
-测试目录及凭据文件。
-
-## 获准第二台 Tailnet 设备验证
+## 获准 Tailnet 多设备验证
 
 先确认第二台设备、操作者与 ACL 已获授权。保持主机只绑定回环时，从第二台
 设备向主机 Tailnet IP 请求 `/api/health`，应连接失败；不能把本机请求自身的
@@ -100,6 +274,12 @@ silvermoon serve --host "$TAILNET_IP" --port 8787 \
 通过获准的保密渠道把临时凭据交给第二台设备，存放在权限为 `0600` 的请求头
 文件。将上述 `base` 换为主机的 Tailnet URL（IPv6 用方括号），从第二台设备
 验证：无凭据和错误凭据均返回 `401`；正确凭据可访问 health、项目列表、用
-列表 slug 查询状态，以及接收实时 SSE。按本机步骤复测断线期间的账本推进、
-重连后的状态和新活动。记录地址类型、结果和脱敏证据；缺设备、操作者或
-ACL 授权时，部署验证为 **BLOCKED**，不要用本机测试替代。
+列表 slug 查询状态和历史，以及接收实时 SSE。按本机步骤复测断线期间的账本
+推进、重连后的补齐和新活动。
+
+#20 / #38 部署验收还需由同一客户端同时消费本机回环与两台获准 Tailnet 设备的
+三个独立服务。无 Token 只在可信回环验证；两台远端各用独立 Token 和 ACL。
+构造同 slug、同任务号、同 seq，分别验证来源发现、计数、刷新和故障隔离。
+区分账本追加与锁单变记录发布时延；后者重读同一 `latestSeq` 并核对新 Runner 或
+门禁状态。缺设备、操作者或 ACL 授权时，部署验证为 **BLOCKED**，不要用回环
+三实例替代。

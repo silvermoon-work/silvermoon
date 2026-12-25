@@ -1,13 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP, SocketAddress } from "node:net";
-import {
-  discoverProjects,
-  findStatusProject,
-  sampleStatusProject,
-} from "./status-projects.mjs";
+import { createStatusProjects } from "./status-projects.mjs";
 import { createStatusHub } from "./status-hub.mjs";
 import { assertArchiveSlug } from "./archive-format.mjs";
+import { pageStatusEvents, RECENT_EVENTS } from "./status-view.mjs";
 
 export const MAX_TOKEN_BYTES = 4096;
 const bearerToken = /^[A-Za-z0-9._~+/-]+=*$/;
@@ -86,36 +83,79 @@ function fail(response, status, code, headers) {
   json(response, status, { ok: false, error: { code } }, headers);
 }
 
-function route(target) {
+function historyQuery(raw) {
+  const query = {};
+  if (raw !== undefined) {
+    const seen = new Set();
+    for (const part of raw.split("&")) {
+      const separator = part.indexOf("=");
+      if (separator <= 0) return null;
+      const key = decodeURIComponent(part.slice(0, separator));
+      const value = decodeURIComponent(part.slice(separator + 1));
+      if (seen.has(key)) return null;
+      seen.add(key);
+      if (key === "historyId") {
+        if (
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(
+            value,
+          )?.[0] !== value
+        )
+          return null;
+        query.historyId = value;
+      } else if (key === "afterSeq" || key === "limit") {
+        if (/^(?:0|[1-9][0-9]*)$/.exec(value)?.[0] !== value) return null;
+        const n = Number(value);
+        if (!Number.isSafeInteger(n) || (key === "limit" && (n < 1 || n > 100)))
+          return null;
+        query[key] = n;
+      } else return null;
+    }
+    if (query.historyId !== undefined && query.afterSeq === undefined)
+      return null;
+  }
+  query.limit ??= RECENT_EVENTS;
+  return query;
+}
+
+function route(rawTarget) {
   // Match the raw request target before any URL normalization can remove segments.
+  if (!rawTarget || !/^[!-~]+$/.test(rawTarget) || /[#\\]/.test(rawTarget))
+    return null;
+  const separator = rawTarget.indexOf("?");
+  const target = separator < 0 ? rawTarget : rawTarget.slice(0, separator);
+  const rawQuery = separator < 0 ? undefined : rawTarget.slice(separator + 1);
   if (
-    !target?.startsWith("/") ||
-    !/^[!-~]+$/.test(target) ||
-    /[?#\\]/.test(target) ||
+    !target.startsWith("/") ||
     target.includes("//") ||
     (target !== "/" && target.endsWith("/")) ||
     /(?:^|\/)\.{1,2}(?:\/|$)/.test(target)
   )
     return null;
-  if (target === "/api/health") return { name: "health" };
-  if (target === "/api/projects") return { name: "projects" };
-  if (target === "/api/events") return { name: "events" };
+  if (rawQuery === undefined) {
+    if (target === "/api/health") return { name: "health" };
+    if (target === "/api/projects") return { name: "projects" };
+    if (target === "/api/events") return { name: "events" };
+  }
   if (target.startsWith("/api/projects/")) {
-    const match = /^\/api\/projects\/([^/]+)\/status$/.exec(target);
+    const match = /^\/api\/projects\/([^/]+)\/(status|events)$/.exec(target);
     if (!match)
-      return /^\/api\/projects\/[^/%]+\/[^/%]+$/.test(target)
+      return rawQuery === undefined &&
+        /^\/api\/projects\/[^/%]+\/[^/%]+$/.test(target)
         ? { name: "unknown" }
         : null;
     try {
-      return {
-        name: "status",
-        slug: assertArchiveSlug(decodeURIComponent(match[1])),
-      };
+      const slug = assertArchiveSlug(decodeURIComponent(match[1]));
+      if (match[2] === "status")
+        return rawQuery === undefined ? { name: "status", slug } : null;
+      const query = historyQuery(rawQuery);
+      return query && { name: "history", slug, query };
     } catch {
       return null;
     }
   }
-  return target.includes("%") ? null : { name: "unknown" };
+  return rawQuery !== undefined || target.includes("%")
+    ? null
+    : { name: "unknown" };
 }
 
 export async function startStatusServer({
@@ -126,7 +166,11 @@ export async function startStatusServer({
   observers,
   onError,
 }) {
-  const hub = createStatusHub(projectsDir, observers);
+  const projectsSource = createStatusProjects(
+    projectsDir,
+    observers?.sampleRunner,
+  );
+  const hub = createStatusHub(projectsSource, observers);
   const sockets = new Set();
   const streaming = new Set();
   let closing;
@@ -195,36 +239,63 @@ export async function startStatusServer({
     if (!target) return fail(response, 400, "INVALID_REQUEST");
     switch (target.name) {
       case "health":
-        return json(response, 200, { ok: true });
+        return json(response, 200, {
+          ok: true,
+          service: "silvermoon",
+          protocolVersion: 2,
+        });
       case "events":
         return subscribe(request, response);
       case "projects": {
         let projects;
         try {
-          projects = [...discoverProjects(projectsDir).values()]
-            .filter((project) => project && !project.restoring)
-            .map(({ slug }) => ({ slug }));
+          projects = [...projectsSource.discover()]
+            .filter(([, project]) => !project?.restoring)
+            .map(([slug]) => ({ slug }));
         } catch {
           return fail(response, 503, "DISCOVERY_UNAVAILABLE");
         }
         return json(response, 200, { ok: true, projects });
       }
-      case "status": {
+      case "status":
+      case "history": {
         const { slug } = target;
         let status;
         try {
-          const project = findStatusProject(projectsDir, slug);
-          if (project) {
-            status = sampleStatusProject(project, null, {
-              minimumSeq: hub.knownHead(project),
-            });
-          }
+          const project = projectsSource.find(slug);
+          if (project) status = projectsSource.sample(project);
         } catch {
           return fail(response, 503, "PROJECT_UNAVAILABLE");
         }
         if (!status) return fail(response, 404, "NOT_FOUND");
-        const { latestSeq, runner } = status;
-        return json(response, 200, { ok: true, slug, latestSeq, runner });
+        const { entry, runner } = status;
+        if (target.name === "history") {
+          const result = pageStatusEvents(entry, target.query);
+          return result.page
+            ? json(response, 200, { ok: true, slug, ...result.page })
+            : fail(response, result.status, result.code);
+        }
+        const {
+          historyId,
+          latestSeq,
+          gateScope,
+          tasks,
+          tags,
+          needUserItems,
+          history,
+        } = entry;
+        return json(response, 200, {
+          ok: true,
+          slug,
+          historyId,
+          latestSeq,
+          runner,
+          gateScope,
+          tasks,
+          tags,
+          needUserItems,
+          recentEvents: history.slice(-RECENT_EVENTS),
+        });
       }
       default:
         return fail(response, 404, "NOT_FOUND");

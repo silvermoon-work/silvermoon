@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { assertArchiveSlug } from "./archive-format.mjs";
@@ -14,7 +15,14 @@ import {
 import { guardProjectAccess, RESTORE_MARKER } from "./project-maintenance.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
 import { inspectRunner } from "./runner-status.mjs";
-import { reduceEvents } from "./tower.mjs";
+import {
+  HISTORY_WINDOW,
+  projectStatusGates,
+  projectStatusTasks,
+  replayStatusEvents,
+} from "./status-view.mjs";
+
+const MAX_UNOBSERVED_PROJECTS = 128;
 
 function directoryIdentity(path) {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -63,7 +71,7 @@ function candidate(root, slug) {
 }
 
 // A null entry means a candidate could not be inspected, not that it disappeared.
-export function discoverProjects(projectsDir) {
+function discoverProjects(projectsDir) {
   const root = discoverRoot(projectsDir);
   const projects = new Map();
   for (const slug of root?.names.sort() ?? []) {
@@ -82,7 +90,7 @@ export function discoverProjects(projectsDir) {
   return projects;
 }
 
-export function findStatusProject(projectsDir, slug) {
+function findStatusProject(projectsDir, slug) {
   const root = discoverRoot(projectsDir);
   return root?.names.includes(slug) ? candidate(root, slug) : null;
 }
@@ -114,14 +122,19 @@ function fingerprint({ path, eventsDir }) {
   );
 }
 
-export function sampleStatusProject(
+function runnerAdapter({ status, diagnostic, adapter }) {
+  return status === "running" &&
+    diagnostic === null &&
+    typeof adapter === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.exec(adapter)?.[0] === adapter
+    ? adapter
+    : null;
+}
+
+function sampleStatusProject(
   project,
   previous,
-  {
-    dirty = false,
-    minimumSeq = previous?.latestSeq ?? 0,
-    sampleRunner = inspectRunner,
-  } = {},
+  { dirty, afterSeq, sampleRunner },
 ) {
   const { path, slug, identity } = project;
   function checkIdentity() {
@@ -139,11 +152,24 @@ export function sampleStatusProject(
   checkIdentity();
   const { check } = guardProjectAccess(path);
   const before = fingerprint(project);
-  let ledger = previous?.ledger;
-  let verified = previous?.fingerprint ?? null;
-  if (!ledger || dirty || verified !== before) {
+  let entry = previous;
+  let observation;
+  let delta;
+  if (
+    entry &&
+    !dirty &&
+    entry.fingerprint === before &&
+    (afterSeq === undefined || afterSeq >= entry.latestSeq - HISTORY_WINDOW)
+  ) {
+    observation = sampleRunner(path, entry.pauseState);
+    if (entry.gateScope.adapter !== runnerAdapter(observation))
+      observation = undefined;
+  }
+  if (!observation) {
     const events = readEvents(path, { readSegment: readCompleteSegment });
-    let state = reduceEvents(events);
+    const { raw, completed, summaries, previousDigest, digest } =
+      replayStatusEvents(events, previous?.latestSeq);
+    let state = raw;
     const bytes = readRegularFile(join(path, PROJECT_IDENTITY_FILE), {
       optional: true,
       limit: 4096,
@@ -156,22 +182,40 @@ export function sampleStatusProject(
       );
     if (state.project?.slug !== slug)
       throw new Error("Invalid project identity.");
-    ledger = { latestSeq: state.latestSeq, runner: state.runner };
-    verified = before === fingerprint(project) ? before : null;
+    if (previous && state.latestSeq < previous.latestSeq)
+      throw new Error("Ledger head moved backwards.");
+    const pauseState = { paused: state.runner.paused };
+    observation = sampleRunner(path, pauseState);
+    const gates = projectStatusGates(raw, runnerAdapter(observation));
+    entry = {
+      ...projectStatusTasks(raw, completed),
+      ...gates,
+      gateKey: JSON.stringify(gates),
+      identity,
+      latestSeq: state.latestSeq,
+      pauseState,
+      digest,
+      historyId:
+        previous && previous.digest === previousDigest
+          ? previous.historyId
+          : randomUUID(),
+      history: summaries.slice(-HISTORY_WINDOW),
+      fingerprint: before === fingerprint(project) ? before : null,
+    };
+    if (afterSeq !== undefined) delta = summaries.slice(afterSeq);
   }
-  if (ledger.latestSeq < minimumSeq) {
-    throw new Error("Ledger head moved backwards.");
-  }
-  const { status, running, paused, diagnostic, pid, startedAt } = sampleRunner(
-    path,
-    ledger.runner,
-  );
+  const { status, running, paused, diagnostic, pid, startedAt } = observation;
   check();
   checkIdentity();
   return {
-    ledger,
-    fingerprint: verified,
-    latestSeq: ledger.latestSeq,
+    entry,
+    delta:
+      delta ??
+      (afterSeq === undefined
+        ? []
+        : entry.history.slice(
+            Math.max(0, afterSeq - (entry.latestSeq - entry.history.length)),
+          )),
     runner: { status, running, paused, diagnostic },
     runnerKey: JSON.stringify([
       status,
@@ -180,6 +224,64 @@ export function sampleStatusProject(
       diagnostic,
       pid,
       startedAt,
+      entry.gateScope.adapter,
     ]),
+  };
+}
+
+export function createStatusProjects(
+  projectsDir,
+  sampleRunner = inspectRunner,
+) {
+  const entries = new Map();
+  const pinned = new Set();
+  function trim() {
+    let unpinned = entries.size;
+    for (const slug of pinned) if (entries.has(slug)) unpinned--;
+    if (unpinned <= MAX_UNOBSERVED_PROJECTS) return;
+    for (const slug of entries.keys()) {
+      if (pinned.has(slug)) continue;
+      entries.delete(slug);
+      if (--unpinned <= MAX_UNOBSERVED_PROJECTS) break;
+    }
+  }
+  function forgetChanged(slug, project) {
+    if (
+      project === undefined ||
+      (project && entries.get(slug)?.identity !== project.identity)
+    )
+      entries.delete(slug);
+  }
+  return {
+    discover() {
+      const projects = discoverProjects(projectsDir);
+      for (const slug of entries.keys())
+        forgetChanged(slug, projects.get(slug));
+      return projects;
+    },
+    find(slug) {
+      const project = findStatusProject(projectsDir, slug);
+      forgetChanged(slug, project ?? undefined);
+      return project;
+    },
+    sample(project, { dirty = false, afterSeq } = {}) {
+      const previous = entries.get(project.slug);
+      const sampled = sampleStatusProject(
+        project,
+        previous?.identity === project.identity ? previous : null,
+        { dirty, afterSeq, sampleRunner },
+      );
+      entries.delete(project.slug);
+      entries.set(project.slug, sampled.entry);
+      trim();
+      return sampled;
+    },
+    pin(slug) {
+      pinned.add(slug);
+    },
+    unpin(slug) {
+      pinned.delete(slug);
+      trim();
+    },
   };
 }
