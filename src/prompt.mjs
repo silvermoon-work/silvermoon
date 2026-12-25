@@ -9,7 +9,10 @@ export function composeDispatchPrompt(pkt) {
   const lines = [];
 
   lines.push(
-    `You are acting as role "${pkt.role}" for Silvermoon Task #${pkt.taskId} (${pkt.taskTitle || ""}).`,
+    `[${pkt.role}] ${pkt.action} ${pkt.stageId} #${pkt.taskId}${pkt.taskTitle ? `: ${pkt.taskTitle}` : ""}`,
+  );
+  lines.push(
+    `You are acting as role "${pkt.role}" for Silvermoon Task #${pkt.taskId}${pkt.taskTitle ? ` (${pkt.taskTitle})` : ""}.`,
   );
 
   // --- Task Description (Tier 1) ---

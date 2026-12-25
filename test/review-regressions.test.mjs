@@ -1424,4 +1424,42 @@ await withExclusiveLock(process.argv[2], async () => {
     );
     assert.equal(readFileSync(flockPath, "utf8"), "sentinel-inode");
   });
+
+  it("composeDispatchPrompt emits a compact scannable first-line headline", () => {
+    const withTitle = composeDispatchPrompt({
+      role: "dev",
+      action: "propose",
+      stageId: "impl",
+      taskId: 42,
+      taskTitle: "Add dark mode toggle",
+      cliPath: "/bin/silvermoon.mjs",
+      ledgerDir: "/tmp/ledger",
+    });
+    const withTitleLines = withTitle.split("\n");
+    assert.equal(
+      withTitleLines[0],
+      "[dev] propose impl #42: Add dark mode toggle",
+    );
+    assert.ok(
+      withTitle.includes(
+        'You are acting as role "dev" for Silvermoon Task #42 (Add dark mode toggle).',
+      ),
+    );
+
+    const withoutTitle = composeDispatchPrompt({
+      role: "qa",
+      action: "review",
+      stageId: "verify",
+      taskId: 7,
+      taskTitle: "",
+      cliPath: "/bin/silvermoon.mjs",
+      ledgerDir: "/tmp/ledger",
+    });
+    assert.equal(withoutTitle.split("\n")[0], "[qa] review verify #7");
+    assert.ok(
+      withoutTitle.includes(
+        'You are acting as role "qa" for Silvermoon Task #7.',
+      ),
+    );
+  });
 });
