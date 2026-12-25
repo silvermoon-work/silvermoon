@@ -133,6 +133,13 @@ export function createStatusHub(
     get size() {
       return subscribers.size;
     },
+    knownHead({ slug, identity }) {
+      const observer = observers.get(slug);
+      if (observer?.project.identity === identity) {
+        return observer.previous?.latestSeq;
+      }
+      return undefined;
+    },
     subscribe(subscriber) {
       subscribers.add(subscriber);
       if (subscribers.size === 1) {

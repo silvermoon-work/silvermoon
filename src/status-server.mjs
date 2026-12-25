@@ -214,7 +214,11 @@ export async function startStatusServer({
         let status;
         try {
           const project = findStatusProject(projectsDir, slug);
-          if (project) status = sampleStatusProject(project);
+          if (project) {
+            status = sampleStatusProject(project, null, {
+              minimumSeq: hub.knownHead(project),
+            });
+          }
         } catch {
           return fail(response, 503, "PROJECT_UNAVAILABLE");
         }

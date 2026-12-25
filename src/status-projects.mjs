@@ -117,7 +117,11 @@ function fingerprint({ path, eventsDir }) {
 export function sampleStatusProject(
   project,
   previous,
-  { dirty = false, sampleRunner = inspectRunner } = {},
+  {
+    dirty = false,
+    minimumSeq = previous?.latestSeq ?? 0,
+    sampleRunner = inspectRunner,
+  } = {},
 ) {
   const { path, slug, identity } = project;
   function checkIdentity() {
@@ -152,11 +156,11 @@ export function sampleStatusProject(
       );
     if (state.project?.slug !== slug)
       throw new Error("Invalid project identity.");
-    if (previous && state.latestSeq < previous.latestSeq) {
-      throw new Error("Ledger head moved backwards.");
-    }
     ledger = { latestSeq: state.latestSeq, runner: state.runner };
     verified = before === fingerprint(project) ? before : null;
+  }
+  if (ledger.latestSeq < minimumSeq) {
+    throw new Error("Ledger head moved backwards.");
   }
   const { status, running, paused, diagnostic, pid, startedAt } = sampleRunner(
     path,
