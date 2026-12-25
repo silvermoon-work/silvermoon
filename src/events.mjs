@@ -667,7 +667,7 @@ export async function withExclusiveLock(
   }
 
   try {
-    return await fn({ ownerToken });
+    return await fn({ ownerToken, check: () => osLock.check?.() });
   } finally {
     if (renewTimer) {
       clearInterval(renewTimer);

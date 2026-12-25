@@ -39,9 +39,11 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     ]),
     "set-soul": Object.freeze([
       Object.freeze({ key: "from", required: false }),
+      Object.freeze({ key: "patch", required: false }),
     ]),
     "set-preferences": Object.freeze([
       Object.freeze({ key: "from", required: false }),
+      Object.freeze({ key: "patch", required: false }),
     ]),
   }),
   worker: Object.freeze({
@@ -65,6 +67,7 @@ const TEXT_INPUT_CANDIDATE_KEYS = new Set([
   "comment",
   "reason",
   "from",
+  "patch",
 ]);
 
 function isTextCandidateKey(key) {

@@ -43,12 +43,13 @@ import {
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
   parseArgs as parseArgs3,
+  parseInteractionExpectedCid,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
   planTextInputs as planTextInputs2,
   preferencesError,
-  preparePreferencesUpdate,
+  prepareInteractionDocumentUpdate,
   prepareWikiDraft as prepareWikiDraft2,
   printOutput as printOutput3,
   pruneTaskWorktree,
@@ -61,8 +62,6 @@ import {
   resolveLedgerDir as resolveLedgerDir2,
   resolveObject,
   requireLedger as requireLedger2,
-  resolvePreferences,
-  resolveSoul,
   resolveStorage as resolveStorage2,
   restoreProject,
   resumeRunner,
@@ -70,10 +69,10 @@ import {
   runDoctor as runDoctor2,
   selectListedTasks as selectListedTasks2,
   setRoleModel,
-  setSoul,
   setStageApprovers as setStageApprovers2,
   setTower,
   setWorkspace,
+  showInteractionDocument,
   slugifyProjectName,
   storageError,
   syncRoleModels,
@@ -707,12 +706,15 @@ Commands:
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
+                    For rework verify the prior proposalId/CID and feedback. Edit only the
+                    affected parts in the isolated draft; explain any full rewrite in the summary.
     read-context    --task <id>
     commit-context  --task <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]
     cleanup-draft   --from <draftDir>
 
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
+                       Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
@@ -1092,11 +1094,9 @@ Master Commands:
 
   Soul (Spirit Persona \u2014 interaction-only, zero ledger events, never injected into Worker prompts):
     show-soul           [--json]
-    set-soul            (--from <file|-> | --clear) [--json]
+    set-soul            (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
-      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --from -
-                 node bin/silvermoon.mjs set-soul --clear
+      Whitespace-only --from clears Soul and is also subject to --expected-cid.
 
   Templates:
     define-template     --from <dir> [--id <id>]
@@ -1105,9 +1105,18 @@ Master Commands:
 
   Preferences (Spirit collaboration only \u2014 not tone, Wiki, or workflow configuration):
     show-preferences    [--json]
-    set-preferences     (--from <file|-> | --clear) [--json]
+    set-preferences     (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
       Use templates for formal workflow rules. Workers cannot use these commands.
+
+    For both documents: show-soul --json and show-preferences --json return the
+      raw file's cid (null only if missing; an empty file still has a CID).
+      Pass that CID to --expected-cid for conditional --from, --patch, or --clear.
+      Lowercase none requires a missing file, not an empty file or a skipped check.
+      On INTERACTION_CAS_CONFLICT, re-read with the matching show command and --json,
+      reconcile the edit, and retry with the new CID (none if missing), not unconditionally.
+      --patch takes one JSON operation: append (text), replace (match, text), or
+      delete (match). Match must occur exactly once; append does not create a file.
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
@@ -1136,7 +1145,10 @@ Master Commands:
 
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
+                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
+    For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
+    feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
@@ -1244,9 +1256,9 @@ function getWaitOptions(flags, args) {
     throw Object.assign(error, { code: "INVALID_ARGUMENT" });
   }
 }
-async function runPreferencesCli(command, args) {
-  let flags;
-  const writing = command === "set-preferences";
+async function runInteractionCli(command, args, flags) {
+  const soul = command.endsWith("-soul");
+  const writing = command.startsWith("set-");
   try {
     if (process.env.SILVERMOON_ROLE !== void 0) {
       throw preferencesError(
@@ -1256,61 +1268,60 @@ async function runPreferencesCli(command, args) {
       );
     }
     let plan;
+    let expectedCid;
     try {
-      const { values, tokens } = parseStrictArgs({
-        args,
-        tokens: true,
-        options: {
-          json: { type: "boolean" },
-          ...writing ? {
-            from: { type: "string" },
-            clear: { type: "boolean" }
-          } : {}
-        }
-      });
-      flags = values;
-      const keys = /* @__PURE__ */ new Set();
-      for (const token of tokens) {
-        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
-        keys.add(token.name);
-      }
+      if (writing)
+        expectedCid = parseInteractionExpectedCid(flags["expected-cid"]);
       plan = planTextInputs2("master", command, flags);
-      if (writing && Boolean(flags.clear) === plan.length > 0)
-        throw new Error();
-    } catch {
+      const allowed = writing ? ["json", "from", "patch", "clear", "expected-cid"] : ["json"];
+      for (const key of Object.keys(flags)) {
+        if (!allowed.includes(key)) {
+          throw new Error(`${command}: unsupported option --${key}.`);
+        }
+      }
+      if (args.length > 0) throw new Error(`${command}: unexpected argument.`);
+      getStrictBoolFlag(flags, "json");
+      if (writing && Number(getStrictBoolFlag(flags, "clear")) + plan.length !== 1) {
+        throw new Error(
+          `${command}: specify exactly one of --from <file|->, --patch <file|->, or --clear.`
+        );
+      }
+    } catch (error) {
+      if (soul || error?.code === "INVALID_EXPECTED_CID") throw error;
       throw preferencesError(
         command,
         "INVALID_OPTIONS",
-        writing ? "Specify either --from <file|-> or --clear, optionally with --json." : "Only --json is supported."
+        writing ? "Specify exactly one of --from <file|->, --patch <file|->, or --clear." : "Only --json is supported."
       );
     }
     if (!writing) {
-      const result = resolvePreferences();
+      const result = await showInteractionDocument(command, flags.json);
       printOutput3(
         flags,
         { ok: true, ...result },
-        ({ present, active, effective }) => `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${active ? `
+        soul ? formatSoulHuman : ({ present, active, effective }) => `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${active ? `
 
 ${effective}` : ""}`
       );
       return;
     }
-    const update = preparePreferencesUpdate({ clear: flags.clear });
-    let text;
+    const update = prepareInteractionDocumentUpdate(command, expectedCid);
+    let input;
     try {
-      text = (await readTextInputs2(plan)).from;
+      input = await readTextInputs2(plan);
     } catch (error) {
+      if (soul && plan[0]?.key === "from") throw error;
       const code = error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
       throw preferencesError(
         command,
         code,
-        "Supply readable UTF-8 from a regular file or stdin via --from."
+        `Supply readable UTF-8 from a regular file or stdin via --${plan[0].key}.`
       );
     }
     printOutput3(
       flags,
-      { ok: true, ...update(text) },
-      ({ cleared }) => cleared ? "Preferences cleared." : "Preferences saved."
+      { ok: true, ...await update(input) },
+      soul ? void 0 : ({ cleared }) => cleared ? "Preferences cleared." : "Preferences saved."
     );
   } catch (error) {
     handleCliError3(flags, error);
@@ -1360,27 +1371,6 @@ function formatTaskSummary(task) {
       reviews: s.reviews
     })) : []
   };
-}
-function validateSoulOptions(command, args, flags, textPlan) {
-  const isSet = command === "set-soul";
-  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
-  for (const key of Object.keys(flags)) {
-    if (!allowed.includes(key)) {
-      throw new Error(`${command}: unsupported option --${key}.`);
-    }
-  }
-  if (args.length > 0) {
-    throw new Error(`${command}: unexpected argument "${args[0]}".`);
-  }
-  getStrictBoolFlag(flags, "json");
-  if (!isSet) return false;
-  const clear = getStrictBoolFlag(flags, "clear");
-  if (clear === textPlan.some(({ key }) => key === "from")) {
-    throw new Error(
-      "set-soul: specify exactly one of --from <file|-> or --clear."
-    );
-  }
-  return clear;
 }
 function validateCloseTaskOptions(flags, args) {
   if (args.length)
@@ -1525,11 +1515,17 @@ async function main() {
     await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
-  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
-    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
+  const { command, args, flags } = parseArgs3(rawArgv);
+  if (["show-soul", "set-soul", "show-preferences", "set-preferences"].includes(
+    command
+  )) {
+    if (command.endsWith("-soul") && rawArgv.length === 2 && ["--help", "-h"].includes(rawArgv[1])) {
+      printHelp3();
+      return;
+    }
+    await runInteractionCli(command, args, flags);
     return;
   }
-  const { command, args, flags } = parseArgs3(rawArgv);
   if (command === "prune-worktrees" && flags.help) {
     console.log(
       "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible."
@@ -1543,7 +1539,6 @@ async function main() {
   try {
     const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs2("master", command, flags);
-    const clearSoul = (command === "show-soul" || command === "set-soul") && validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
@@ -1628,18 +1623,6 @@ async function main() {
           defaultTemplate: getFlagString3(flags, "default-template"),
           defaultTaskKind: getFlagString3(flags, "default-task-kind", "task")
         });
-        printOutput3(flags, { ok: true, ...res });
-        break;
-      }
-      case "show-soul": {
-        const res = resolveSoul();
-        printOutput3(flags, { ok: true, ...res }, formatSoulHuman);
-        break;
-      }
-      case "set-soul": {
-        const res = setSoul(
-          clearSoul ? { clear: true } : { text: textInputs.from }
-        );
         printOutput3(flags, { ok: true, ...res });
         break;
       }

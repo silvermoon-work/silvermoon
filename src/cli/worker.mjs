@@ -53,12 +53,15 @@ Commands:
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
+                    For rework verify the prior proposalId/CID and feedback. Edit only the
+                    affected parts in the isolated draft; explain any full rewrite in the summary.
     read-context    --task <id>
     commit-context  --task <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]
     cleanup-draft   --from <draftDir>
 
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
+                       Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
