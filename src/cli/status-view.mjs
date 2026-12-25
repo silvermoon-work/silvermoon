@@ -32,6 +32,9 @@ export function statusTaskView(next, tasks, focused) {
     latestSeq: next.latestSeq,
     parallelizable: next.parallelizable.filter((item) => ids.has(item.taskId)),
     needUserItems: next.needUserItems.filter((item) => ids.has(item.taskId)),
+    dependencyBlocks: next.dependencyBlocks.filter((item) =>
+      ids.has(item.taskId),
+    ),
   };
   let action;
   if (!tasks.length) {

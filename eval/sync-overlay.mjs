@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +16,24 @@ const overlayRoot = join(__dirname, "overlay-silvermoon");
 const legacyDir = join(overlayRoot, "silvermoon");
 const skillTargetDir = join(overlayRoot, "skill");
 const runtimeTargetDir = join(overlayRoot, "runtime");
+
+const graders = join(__dirname, "graders");
+const usage = readFileSync(join(repoRoot, "src", "usage.mjs"), "utf8");
+const report = readFileSync(
+  join(__dirname, "usage-report.mjs"),
+  "utf8",
+).replace('"../src/usage.mjs"', '"./usage.mjs"');
+for (const grader of readdirSync(graders, { withFileTypes: true })) {
+  if (!grader.isDirectory()) continue;
+  for (const [name, contents] of [
+    ["usage.mjs", usage],
+    ["usage-report.mjs", report],
+  ]) {
+    const path = join(graders, grader.name, name);
+    if (!existsSync(path) || readFileSync(path, "utf8") !== contents)
+      writeFileSync(path, contents, "utf8");
+  }
+}
 
 const SKILL_PATHS = [
   "SKILL.md",

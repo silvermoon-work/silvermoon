@@ -395,6 +395,7 @@ writeFileSync(join(draft.deliverableDir, "index.md"), "# Controlled dispatch\\n"
 worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir);
 writeFileSync(file(pkt.stageId + "-submitted"), "submitted");
 await wait("exit");
+console.log(JSON.stringify({ dispatchId: pkt.dispatchId, usage: { input_tokens: Number(pkt.taskId) } }));
 writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
 `,
   );
@@ -720,7 +721,7 @@ test("Built Runner hot-scales a full non-watch run and cools without replacing i
   for (const { pid } of original)
     assert.doesNotThrow(() => process.kill(pid, 0));
 
-  s.finish(a);
+  s.finish(c);
   await s.observe(runner, 2, 2);
   assert.equal(s.seen(d), false);
   s.release(b, "submit");
@@ -734,7 +735,7 @@ test("Built Runner hot-scales a full non-watch run and cools without replacing i
   await s.started(d);
   await s.observe(runner, 2, 2);
   assert.equal(s.seen(e), false);
-  for (const id of [c, d, e]) s.finish(id);
+  for (const id of [a, d, e]) s.finish(id);
   const result = await s.summary(runner);
   assert.equal(result.stopReason, "done");
   assert.deepEqual(
@@ -747,6 +748,24 @@ test("Built Runner hot-scales a full non-watch run and cools without replacing i
   );
   for (const id of [a, b, c, d, e])
     assert.equal(s.seen(id, "work-exited"), true);
+  const usageDir = join(f.ledger, "telemetry", "runner", result.runnerRunId);
+  const manifest = JSON.parse(readFileSync(join(usageDir, "run.json"), "utf8"));
+  assert.equal(manifest.closed, true);
+  assert.equal(manifest.attemptCount, 5);
+  assert.equal(manifest.usageSummary.values.input_tokens, 15);
+  for (const [index, dispatch] of result.dispatches.entries()) {
+    const attempt = JSON.parse(
+      readFileSync(join(usageDir, `${index}.json`), "utf8"),
+    );
+    assert.equal(attempt.dispatchId, dispatch.dispatchId);
+    assert.equal(attempt.usage.input_tokens, Number(dispatch.taskId));
+    assert.equal(
+      existsSync(
+        join(f.ledger, "tasks", dispatch.taskId, ".active-dispatch.json"),
+      ),
+      false,
+    );
+  }
 });
 
 test("Increasing the target during cooldown refills immediately, but not past max-steps", async (t) => {
@@ -872,6 +891,13 @@ test("A resize neither retries failed dispatches by itself nor resumes paused ad
   await s.observe(runner, 2, 1);
   setConcurrency(f, 4);
   await s.observe(runner, 4, 1);
+  const failures = readEvents(f.ledger).filter(
+    (event) => event.type === "stage.dispatch.failed",
+  );
+  assert.deepEqual(
+    failures.map(({ payload }) => [payload.dispatchId, payload.exitCode]),
+    [[failed.dispatchId, 17]],
+  );
   // A new task becomes Ready while paused. Increase capacity again without resuming.
   await pauseRunner({ ledgerDir: f.ledger, reason: "pause admission" });
   const pending = await s.task();
@@ -1517,7 +1543,7 @@ fs.watch = (...args) => {
 syncBuiltinESMExports();
 `,
   );
-  const wait = (on, timeout) =>
+  const wait = (on, timeout, ...otherEvents) =>
     launchCli(
       f,
       [
@@ -1526,6 +1552,7 @@ syncBuiltinESMExports();
         "999",
         "--on",
         on,
+        ...otherEvents.flatMap((event) => ["--on", event]),
         "--timeout-ms",
         String(timeout),
         "--json",
@@ -1537,7 +1564,7 @@ syncBuiltinESMExports();
   await withExclusiveLock(
     f.lock,
     async () => {
-      stopping = wait("runner-stopped", 5_000);
+      stopping = wait("runner-stopped", 5_000, "need-user", "task-terminal");
       await until(
         () => observedInitialSample(stopping.child),
         "waiter armed against live lock",

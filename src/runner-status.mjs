@@ -121,6 +121,7 @@ export function inspectRunner(
     now = Date.now(),
     probePid = (pid) => process.kill(pid, 0),
     readLockBytes = readRunnerLockBytes,
+    expectedOwnerToken,
   } = {},
 ) {
   if (typeof paused !== "boolean") {
@@ -168,6 +169,12 @@ export function inspectRunner(
       current.pid !== meta.pid
     ) {
       continue;
+    }
+    if (
+      expectedOwnerToken !== undefined &&
+      current.ownerToken !== expectedOwnerToken
+    ) {
+      return report("unknown", { diagnostic: "lock-owner-changed" });
     }
     if (probeFailure === "ESRCH") {
       return report("stale", { pid: meta.pid, diagnostic: "stale-lock" });

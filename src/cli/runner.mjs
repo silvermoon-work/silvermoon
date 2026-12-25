@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { collectUsage } from "../adapter-usage.mjs";
+import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
@@ -26,6 +28,9 @@ import {
   parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
+  registerActiveDispatch,
+  clearActiveDispatch,
+  settleWorkerDispatch,
   resolveAdapter,
   requireLedger,
   resolveStorage,
@@ -76,8 +81,9 @@ ${RUNNER_CONCURRENCY_HELP}
 `);
 }
 
-function buildChildEnv(pkt, storage) {
-  const preconditions = {
+function dispatchPreconditions(pkt, dispatchStartSeq) {
+  return {
+    dispatchStartSeq,
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
@@ -93,6 +99,9 @@ function buildChildEnv(pkt, storage) {
     workspaceRevision: pkt.workspaceRevision,
     directiveWatermarkSeq: pkt.directiveWatermarkSeq,
   };
+}
+
+function buildChildEnv(pkt, storage, preconditions) {
   return {
     ...process.env,
     SILVERMOON_HOME: storage.paths.configHome.path,
@@ -188,44 +197,6 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
       // ignore EPIPE
     }
   });
-}
-
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
-  const expectedTypes =
-    pkt.action === "propose"
-      ? new Set(["stage.proposed"])
-      : new Set(["stage.approved", "stage.rejected"]);
-
-  const matched = eventsAfter.find(
-    (ev) =>
-      expectedTypes.has(ev.type) &&
-      ev.payload?.dispatchId === pkt.dispatchId &&
-      String(ev.payload?.taskId) === String(pkt.taskId) &&
-      ev.payload?.stageId === pkt.stageId,
-  );
-  if (matched) {
-    return {
-      outcome: "completed",
-      matchedEvent: { seq: matched.seq, type: matched.type },
-    };
-  }
-
-  const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
-  if (
-    combinedErr.includes("STALE_DISPATCH") ||
-    eventsAfter.some(
-      (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId,
-    )
-  ) {
-    return { outcome: "stale", matchedEvent: null };
-  }
-  if (
-    combinedErr.includes("CHILDREN_INCOMPLETE") ||
-    combinedErr.includes("CONFLICT")
-  ) {
-    return { outcome: "blocked", matchedEvent: null };
-  }
-  return { outcome: "failed", matchedEvent: null };
 }
 
 function runnerBlocked(runner, diagnostic) {
@@ -390,9 +361,15 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     let seenSettingSeq;
     const summary = await withExclusiveLock(
       runnerLockPath,
-      async ({ publishRunnerMetrics }) => {
+      async ({ ownerToken, publishRunnerMetrics }) => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID,
+        );
         const dispatches = [];
         const reportedNeedUserKeys = new Set();
+        let needUserItems = [];
         const failures = new Map();
         const launchedIds = new Set();
         const inFlight = new Map();
@@ -437,37 +414,58 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
 
         while (true) {
           for (const { dispatchId, runRes, error } of completed.splice(0)) {
-            const { pkt, launchSeq, ordinal } = inFlight.get(dispatchId);
+            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
             try {
               if (error) throw error;
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
-                  clearWorktreeInUse(ledgerDir, pkt),
-                );
-              }
-              const eventsAfter = readEventsAfter(ledgerDir, launchSeq);
-              const { outcome, matchedEvent } = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes,
-              );
-              dispatches[ordinal] = {
+              const { diagnostic, ...usage } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
                 dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
+                runRes.signal !== null ||
+                  runRes.status !== 0 ||
+                  runRes.error !== null,
+                adapterInfo.source === "builtin",
+              );
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                classification = await settleWorkerDispatch({
+                  ledgerDir,
+                  preconditions,
+                  ownerToken,
+                  diagnostic,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  onExit: () => {
+                    if (pkt.workspace.mode === "git-worktree" && runRes.exited)
+                      clearWorktreeInUse(ledgerDir, pkt);
+                  },
+                });
+              } finally {
+                record = telemetry.record(ordinal, {
+                  dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage,
+                });
+              }
+              dispatches[ordinal] = {
+                ...record,
                 model: pkt.model,
-                outcome,
-                matchedEvent,
-                exitCode: runRes.status,
+                matchedEvent: classification.matchedEvent,
                 error: runRes.error ? runRes.error.message : null,
               };
-              if (outcome === "failed" || outcome === "blocked") {
-                failures.set(
-                  failureKey(pkt),
-                  eventsAfter.at(-1)?.seq ?? launchSeq,
-                );
+              if (
+                classification.outcome === "failed" ||
+                classification.outcome === "blocked"
+              ) {
+                failures.set(failureKey(pkt), getLatestSeq(ledgerDir));
               }
             } catch (error) {
               fatalError ??= error;
@@ -477,7 +475,10 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             }
           }
           if (fatalError) {
-            if (!inFlight.size) throw fatalError;
+            if (!inFlight.size) {
+              telemetry.close();
+              throw fatalError;
+            }
             await wait();
             continue;
           }
@@ -526,12 +527,14 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             }
             const next = await computeNextAction(state, planOptions);
 
-            // Report new deduped need-user items
-            for (const item of next.needUserItems || []) {
+            needUserItems = next.needUserItems;
+            for (const item of needUserItems) {
               if (!reportedNeedUserKeys.has(item.dedupKey)) {
                 reportedNeedUserKeys.add(item.dedupKey);
                 if (!flags.json) {
-                  console.log(`[need-user:${item.reason}] ${item.message}`);
+                  console.log(
+                    `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`,
+                  );
                 }
               }
             }
@@ -547,7 +550,9 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
 
             for (const pkt of next.parallelizable || []) {
               if (batch.length >= free) break;
-              if (failures.has(failureKey(pkt))) continue;
+              // Preserve the stall retry after the active work drains, without
+              // consuming it just because a resize opened a slot mid-flight.
+              if (inFlight.size && failures.has(failureKey(pkt))) continue;
               if (usedTasks.has(pkt.taskId)) continue;
               const resKey = pkt.workspace?.resourceLockKey || null;
               if (resKey && usedResourceKeys.has(resKey)) continue;
@@ -574,6 +579,9 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             }
 
             // Serialize the freshness check and process start, not the workers' execution.
+            const preconditions = batch.map((pkt) =>
+              dispatchPreconditions(pkt, next.latestSeq),
+            );
             await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
               if (
                 getLatestSeq(ledgerDir) !== next.latestSeq ||
@@ -609,15 +617,37 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 pkt.workspace = workspace;
               }
               if (completed.length) return;
-              const childEnvs = batch.map((pkt) => buildChildEnv(pkt, storage));
+              const childEnvs = batch.map((pkt, index) =>
+                buildChildEnv(pkt, storage, preconditions[index]),
+              );
               const marked = [];
+              const registered = [];
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
+                for (const pre of preconditions) {
+                  registerActiveDispatch(ledgerDir, pre, ownerToken);
+                  registered.push(pre);
+                }
+                telemetry.reserve(batch.length);
               } catch (err) {
+                for (const pre of registered) {
+                  try {
+                    clearActiveDispatch(
+                      ledgerDir,
+                      pre.taskId,
+                      pre.dispatchId,
+                      ownerToken,
+                    );
+                  } catch (cleanupError) {
+                    console.error(
+                      `Failed to clear active dispatch for task ${pre.taskId}: ${cleanupError.message}`,
+                    );
+                  }
+                }
                 for (const pkt of marked) {
                   try {
                     clearWorktreeInUse(ledgerDir, pkt);
@@ -633,7 +663,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 const { dispatchId } = pkt;
                 inFlight.set(dispatchId, {
                   pkt,
-                  launchSeq: next.latestSeq,
+                  preconditions: preconditions[index],
                   ordinal: steps++,
                 });
                 launchedIds.add(dispatchId);
@@ -656,6 +686,8 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          needUserItems,
+          ...telemetry.close(),
           ...(storageWarnings.length > 0 && { storageWarnings }),
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };

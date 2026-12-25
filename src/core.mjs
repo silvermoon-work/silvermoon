@@ -2,8 +2,24 @@ export * from "./cid.mjs";
 export * from "./objects.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
-export * from "./soul.mjs";
-export * from "./preferences.mjs";
+export {
+  SOUL_FILENAME,
+  getUserSoulPath,
+  readUserSoulFile,
+  resolveSoul,
+  setSoul,
+} from "./soul.mjs";
+export {
+  preferencesError,
+  preparePreferencesUpdate,
+  resolvePreferences,
+  setPreferences,
+} from "./preferences.mjs";
+export {
+  parseInteractionExpectedCid,
+  prepareInteractionDocumentUpdate,
+  showInteractionDocument,
+} from "./interaction-documents.mjs";
 export * from "./doctor.mjs";
 export * from "./validate.mjs";
 export * from "./tower.mjs";
@@ -29,7 +45,19 @@ export {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
+export {
+  registerActiveDispatch,
+  clearActiveDispatch,
+} from "./active-dispatch.mjs";
 export * from "./dual-loop.mjs";
 export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";
+export { readRegularFile } from "./read-regular-file.mjs";
+export {
+  digestToken,
+  isLoopback,
+  MAX_TOKEN_BYTES,
+  startStatusServer,
+  validBearerToken,
+} from "./status-server.mjs";
