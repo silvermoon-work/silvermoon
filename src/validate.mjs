@@ -146,7 +146,55 @@ function assertStrictBoolean(value, fieldName, stageId, defaultValue = false) {
   return value;
 }
 
-export function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
+function normalizeReviewByRole(raw, stageId, roleRenameMap) {
+  const field = `Stage "${stageId}" field "review.byRole"`;
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(raw))
+  ) {
+    throw new Error(`${field} must be an object.`);
+  }
+  const checkKey = (key) => {
+    try {
+      if (validateRoleId(key) === key) return;
+    } catch (error) {
+      throw new Error(
+        `${field} has invalid key ${JSON.stringify(key)}: ${error.message}`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      `${field} key ${JSON.stringify(key)} must be a worker role ID without surrounding whitespace.`,
+    );
+  };
+  const entries = Object.entries(raw);
+  for (const [key, text] of entries) {
+    checkKey(key);
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(
+        `${field} value for ${JSON.stringify(key)} must be a non-blank string.`,
+      );
+    }
+  }
+  const normalized = new Map();
+  for (const [key, text] of entries) {
+    const target = roleRenameMap?.get(key) ?? key;
+    if (target !== key) checkKey(target);
+    if (normalized.has(target)) {
+      throw new Error(
+        `${field} role rename collision on ${JSON.stringify(target)}.`,
+      );
+    }
+    normalized.set(target, text.trim());
+  }
+  return Object.fromEntries(normalized);
+}
+
+export function normalizeStageSpec(
+  rawStage,
+  { templateCid = null, roleRenameMap = null } = {},
+) {
   if (!rawStage || typeof rawStage !== "object") {
     throw new Error("Each stage in TowerSpec must be an object.");
   }
@@ -216,6 +264,9 @@ export function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
     review: {
       instructions: String(rawReview.instructions || "").trim(),
       attachments: normalizeAttachments(rawReview.attachments, templateCid),
+      ...(Object.hasOwn(rawReview, "byRole")
+        ? { byRole: normalizeReviewByRole(rawReview.byRole, id, roleRenameMap) }
+        : {}),
     },
   };
 }
@@ -224,7 +275,10 @@ export function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
  * Normalize a raw TowerSpec (or Template JSON) into canonical deterministic form.
  * Freezes attachment references to `{ path, sourceCid }`.
  */
-export function normalizeTowerSpec(rawSpec, { templateCid = null } = {}) {
+export function normalizeTowerSpec(
+  rawSpec,
+  { templateCid = null, roleRenameMap = null } = {},
+) {
   if (!rawSpec || typeof rawSpec !== "object") {
     throw new Error("TowerSpec must be an object with a stages array.");
   }
@@ -232,7 +286,7 @@ export function normalizeTowerSpec(rawSpec, { templateCid = null } = {}) {
     throw new Error("TowerSpec.stages must be an array.");
   }
   const stages = rawSpec.stages.map((s) =>
-    normalizeStageSpec(s, { templateCid }),
+    normalizeStageSpec(s, { templateCid, roleRenameMap }),
   );
   return { stages };
 }
