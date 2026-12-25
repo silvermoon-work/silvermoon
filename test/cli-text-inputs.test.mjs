@@ -187,6 +187,113 @@ function findLastEvent(ledgerDir, type) {
   return null;
 }
 
+describe("stage recovery CLI and documentation", () => {
+  const masterUsage =
+    /reopen-stage\s+--task <id> --stage <stage> --reason <file\|->/;
+  const workerUsage =
+    /block-stage\s+--task <id> --stage <stage> --reason <file\|-> \[--target-stage <stage>\] \(live dispatch only\)/;
+  const utf8Example =
+    /^\$OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)\r?\n@'\r?\n(?:[^\r\n]+\r?\n)+'@ \| ([^\r\n]+ --reason -)\r?$/gm;
+
+  it("TC-L04: keeps permissions, input conventions and recovery evidence consistent", () => {
+    const master = runBin(silvermoonBin, ["reopen-stage", "--help"]);
+    const worker = runBin(silvermoonBin, ["worker", "block-stage", "--help"]);
+    for (const [result, usage, forbidden] of [
+      [master, masterUsage, /block-stage\s+--task/],
+      [worker, workerUsage, /reopen-stage\s+--task/],
+    ]) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, usage);
+      assert.doesNotMatch(result.stdout, forbidden);
+      assert.match(result.stdout, /strict UTF-8.*inline text is not accepted/);
+      assert.match(result.stdout, /single-quoted here-string/);
+    }
+
+    const read = (file) => readFileSync(join(skillRoot, file), "utf8");
+    const skill = read("skills/silvermoon/SKILL.md");
+    const protocol = read("skills/silvermoon/WORKER_PROTOCOL.md");
+    const guide = read("docs/stage-recovery.zh-CN.md");
+    assert.match(skill, masterUsage);
+    assert.match(skill, /fresh consensus without rewriting the audit history/);
+    assert.match(skill, /`block-stage --reason`/);
+    assert.match(
+      protocol,
+      /silvermoon worker .* block-stage --task .* --reason blocker\.md/,
+    );
+    assert.match(protocol, /Only the Master can use `reopen-stage`/);
+    assert.match(
+      protocol,
+      /do not submit a proposal or review from the same dispatch/,
+    );
+    assert.match(protocol, /non-blank UTF-8 text up to 4096 bytes/);
+    for (const doc of [skill, protocol, guide]) {
+      assert.match(doc, /wait-event --on need-user|wait-event.*--on need-user/);
+      assert.doesNotMatch(doc, /(?:block|reopen)-stage[^\r\n]*--reason-file/);
+    }
+    for (const field of [
+      "nextAction.needUserItems",
+      "gates",
+      "taskId",
+      "stageId",
+      "action",
+      "reason",
+      "role",
+      "proposalId",
+      "harness",
+      "blockSeq",
+      "targetStageId",
+      "message",
+      "nextStep",
+      "attempts",
+      "threshold",
+      "lastOutcome",
+    ])
+      assert.ok(
+        guide.includes("`" + field + "`"),
+        `missing documented field ${field}`,
+      );
+    for (const limit of [
+      /严格 UTF-8[\s\S]+不超过 4096 字节/,
+      /不能重开已关闭、待激活的任务或跳过、未来、尚未开始且未阻塞的阶段/,
+      /不会删除历史提案、审核、制品或账本事件/,
+      /旧派发失效；相同制品重新提出也要重新审批/,
+      /先 fetch 核实远端是否已包含候选/,
+      /不.+绕过分支保护/,
+      /取得 `arch`\s+对新实现的审批/,
+      /包含实际合入的完整 SHA，并在干净检出上验证该 SHA/,
+      /勿重复合并或推送/,
+      /人工验收仍需用户明确批准/,
+    ])
+      assert.match(guide, limit);
+    assert.deepEqual(
+      [...guide.matchAll(utf8Example)].map(([, command]) => command),
+      [
+        "silvermoon worker --as dev --ledger ./ledger block-stage --task 42 --stage landing --target-stage implementation --reason -",
+        "silvermoon reopen-stage --ledger ./ledger --task 42 --stage implementation --reason -",
+      ],
+    );
+  });
+
+  it("TC-C05: Master recovery refuses a Worker environment before reading stdin", async () => {
+    const result = await runWithOpenStdin(
+      silvermoonBin,
+      [
+        "reopen-stage",
+        "--task",
+        "1",
+        "--stage",
+        "work",
+        "--reason",
+        "-",
+        "--json",
+      ],
+      { envExtra: { SILVERMOON_ROLE: "dev" } },
+    );
+    assert.notEqual(result.status, 0);
+    assert.equal(parseStderrJson(result.stderr).code, "FORBIDDEN");
+  });
+});
+
 describe("close-task CLI", () => {
   it("TC-A1/A2/A5: preserves UTF-8 reasons, supports all resolutions and separates terminal statuses in both CLIs", async () => {
     const dir = makeSubTmp("close-cli");

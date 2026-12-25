@@ -37,7 +37,16 @@ PowerShell 可用单引号 here-string，以 UTF-8 将多行理由传至标准�
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 @'
+`landing` 遇到冲突，建议重开 `implementation`。
+需要基于最新 main 消解并重新评审。
+'@ | silvermoon worker --as dev --ledger ./ledger block-stage --task 42 --stage landing --target-stage implementation --reason -
+```
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
 已核实冲突，重开 `implementation`，基于最新 main 消解并重新评审。
+旧派发与审批不得复用。
 '@ | silvermoon reopen-stage --ledger ./ledger --task 42 --stage implementation --reason -
 ```
 
@@ -45,12 +54,13 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 ## Landing 冲突
 
-先核实候选是否已合入，避免把验证失败当作尚未合入。确有冲突时，在 `landing`
+先 fetch 核实远端是否已包含候选，避免把推送后验证中断当作尚未合入。确有冲突时，在
+`landing`
 上报并建议重开
 `implementation`；不要宣称已合入，也不要让 Runner 自动回退分支、绕过分支保护或撤销审批。Master 核实后重开；在最新
 `origin/main` 基础上消解冲突、重跑检查，并取得 `arch`
 对新实现的审批。再按仓库策略真实合入和推送，fetch 核对 `origin/main`
-包含实际合入的完整 SHA，并在干净检出上验证该 SHA。若已经真实合入，只核对并补齐验证证据，勿重复合并。后续人工验收仍需用户明确批准。
+包含实际合入的完整 SHA，并在干净检出上验证该 SHA。若已经真实合入，只核对并补齐验证证据，勿重复合并或推送。后续人工验收仍需用户明确批准。
 
 ## 升级
 
