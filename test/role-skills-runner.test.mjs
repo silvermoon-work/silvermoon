@@ -707,7 +707,7 @@ function writeHarnessShim(shims, name, source) {
   else
     writeFileSync(
       join(shims, name),
-      '#!/bin/sh\nexec node "$(dirname "$0")/harness.mjs" "$@"\n',
+      '#!/bin/sh\nexec node "${0%/*}/harness.mjs" "$@"\n',
       { mode: 0o755 },
     );
 }
