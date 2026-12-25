@@ -45,7 +45,19 @@ export {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
+export {
+  registerActiveDispatch,
+  clearActiveDispatch,
+} from "./active-dispatch.mjs";
 export * from "./dual-loop.mjs";
 export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";
+export { readRegularFile } from "./read-regular-file.mjs";
+export {
+  digestToken,
+  isLoopback,
+  MAX_TOKEN_BYTES,
+  startStatusServer,
+  validBearerToken,
+} from "./status-server.mjs";

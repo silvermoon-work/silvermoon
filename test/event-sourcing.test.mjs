@@ -30,7 +30,9 @@ import {
   serializeRawState,
   setRoleModel,
   setStageApprovers,
+  setTaskDeps,
   tagTask,
+  transact,
   updateStage,
   validateRoleId,
   validateTowerSpec,
@@ -50,6 +52,144 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+describe("task.dependencies.updated persistence and replay", () => {
+  it("appends only changed after-images and preserves legacy replay and snapshot equivalence", async () => {
+    const ledgerDir = join(tmpRoot, "dependency-replay");
+    await initProject({ ledgerDir, slug: "dependency-replay", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const old = await create("Historical dependency");
+    const added = await create("New dependency");
+    const task = await create("Scheduled task", {
+      dependsOn: [old.id, old.id],
+      activate: true,
+      towerJson: {
+        stages: [
+          { id: "work", deliverable: "work", proposer: "pm", approvers: [] },
+        ],
+      },
+    });
+    const prefix = readEvents(ledgerDir);
+    const legacy = reduceEvents(prefix);
+    assert.deepEqual(legacy.tasks.get(task.id).dependsOn, [old.id, old.id]);
+    const edit = (options) =>
+      setTaskDeps({ ledgerDir, taskId: task.id, ...options });
+    assert.deepEqual(await edit({ add: [old.id] }), {
+      ok: true,
+      taskId: task.id,
+      dependsOn: [old.id, old.id],
+      changed: false,
+      seq: null,
+    });
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(task.id),
+      legacy.tasks.get(task.id),
+    );
+    assert.deepEqual(readEvents(ledgerDir), prefix);
+    const change = await edit({ add: [added.id] });
+    const clear = await edit({ clear: true });
+    const events = readEvents(ledgerDir);
+    assert.deepEqual(events.slice(0, prefix.length), prefix);
+    assert.deepEqual(
+      events
+        .slice(prefix.length)
+        .map(({ type, actor, payload, seq }) => [type, actor, payload, seq]),
+      [
+        [
+          "task.dependencies.updated",
+          "silvermoon",
+          { taskId: task.id, dependsOn: [old.id, added.id] },
+          change.seq,
+        ],
+        [
+          "task.dependencies.updated",
+          "silvermoon",
+          { taskId: task.id, dependsOn: [] },
+          clear.seq,
+        ],
+      ],
+    );
+    const full = reduceEvents(events);
+    assert.deepEqual(full.tasks.get(task.id), {
+      ...legacy.tasks.get(task.id),
+      dependsOn: [],
+      updatedAt: events.at(-1).ts,
+    });
+    const plan = (state) => computeNextAction(state, { ledgerDir });
+    assert.deepEqual((await plan(legacy)).parallelizable, []);
+    assert.deepEqual(
+      (await plan(reduceEvents(events.slice(0, -1)))).dependencyBlocks,
+      [{ taskId: task.id, incompleteDeps: [old.id, added.id] }],
+    );
+    assert.deepEqual(
+      (await plan(full)).parallelizable.map((p) => p.taskId),
+      [task.id],
+    );
+    for (let n = 0; n <= events.length; ++n) {
+      const snapshot = serializeRawState(reduceEvents(events.slice(0, n))._raw);
+      const tail = reduceEvents(events.slice(n), snapshot);
+      assert.deepEqual(
+        serializeRawState(tail._raw),
+        serializeRawState(full._raw),
+      );
+      assert.deepEqual(
+        (await plan(tail)).parallelizable.map((p) => p.taskId),
+        [task.id],
+      );
+    }
+  });
+
+  it("rejects malformed or cyclic dependency events both before append and on replay", async () => {
+    const ledgerDir = join(tmpRoot, "dependency-invalid-event");
+    await initProject({
+      ledgerDir,
+      slug: "dependency-invalid-event",
+      goal: "test",
+    });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const a = await create("Open task");
+    const b = await create("Waiting on open task", { dependsOn: [a.id] });
+    const closed = await create("Closed");
+    await closeTask({
+      ledgerDir,
+      taskId: closed.id,
+      resolution: "obsolete",
+      reason: "Test",
+    });
+    const events = readEvents(ledgerDir);
+    for (const [actor, taskId, dependsOn, error] of [
+      ["dev", a.id, [], /silvermoon actor/],
+      ["silvermoon", 1, [], /positive decimal/],
+      ["silvermoon", "999", [], /Unknown task/],
+      ["silvermoon", closed.id, [], /terminal/],
+      ["silvermoon", a.id, null, /unique canonical/],
+      ["silvermoon", a.id, [b.id, b.id], /unique canonical/],
+      ["silvermoon", a.id, [1], /unique canonical/],
+      ["silvermoon", a.id, ["01"], /unique canonical/],
+      ["silvermoon", a.id, ["999"], /Unknown dependency/],
+      ["silvermoon", a.id, [a.id], { code: "DEPENDENCY_CYCLE" }],
+      ["silvermoon", a.id, [b.id], { code: "DEPENDENCY_CYCLE" }],
+    ]) {
+      const update = {
+        type: "task.dependencies.updated",
+        actor,
+        payload: { taskId, dependsOn },
+      };
+      await assert.rejects(
+        transact(ledgerDir, () => ({ events: [update] })),
+        error,
+      );
+      assert.throws(
+        () => reduceEvents([...events, { ...update, seq: events.length + 1 }]),
+        error,
+      );
+      assert.deepEqual(readEvents(ledgerDir), events);
+    }
+  });
+});
 
 describe("task.closed persistence and replay", () => {
   it("TC-B1–B5: appends single audited events, preserves history, and replays snapshots across closure", async () => {

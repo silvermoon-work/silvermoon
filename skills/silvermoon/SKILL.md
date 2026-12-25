@@ -5,7 +5,7 @@ description: >-
   with an IPAB artifact bundle ledger, immutable object store, composable Roles
   and Consensus Towers, and a deterministic dual-loop Runner.
 metadata:
-  version: "1.0.0-rc.1"
+  version: "1.0.0-rc.2"
   cli-version: ">=1.0.0-rc.0 <2.0.0"
 ---
 
@@ -96,6 +96,10 @@ dual-loop Runner (`silvermoon run`).
      `activate-task`.
    - `missing-role-model`: bind the missing `(harness, role)` via
      `set-role-model`.
+   - `worker-blocked` / `dispatch-stalled`: inspect the blocker in `show-status`
+     or `wait-event --on need-user`. After verifying the target, use
+     `reopen-stage --task <id> --stage <stage> --reason <file|->`. Reopening
+     requires fresh consensus without rewriting the audit history.
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
    - Promote durable cross-task knowledge via isolated Wiki drafts: run
@@ -169,7 +173,7 @@ your session's tasks and pending gates:
 ```sh
 silvermoon list-tasks --project demo --workspace . --tag api
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
-silvermoon create-task --project demo --title "Update API docs" --tags api,docs
+silvermoon create-task --project demo --title "Update API docs" --tags api --tags docs
 silvermoon tag-task --project demo --task 1 --add review --remove docs
 ```
 
@@ -177,9 +181,14 @@ silvermoon tag-task --project demo --task 1 --add review --remove docs
 not a prefix or the temporary task worktree. Relative paths start at the
 invoking shell's working directory; matching is lexical, with case folding on
 Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with a
-letter or digit, then use letters, digits, `.`, `_` or `-`. Comma-separated tag
-lists trim surrounding whitespace, lowercase and deduplicate entries; `--tag`
-matches one whole tag. Both filters together require both matches.
+letter or digit, then use letters, digits, `.`, `_` or `-`. Tag lists trim
+surrounding whitespace, lowercase and deduplicate entries; `--tag` matches one
+whole tag. Both filters together require both matches.
+
+在 Windows PowerShell 或其他 Shell 中，可重复选项每次只接收一个值。
+请重复写出选项名（如 `--tags api --tags docs` 或
+`--on need-user --on task-terminal`），不要使用逗号拼接，即使加引号也不支持。
+`--help` 用 `...` 标识可重复选项；`--tag` 等单值选项和 JSON/文件输入不变。
 
 Each topic session listens to its own scope. Combine workspace, tag and exact
 task ID to intersect them, or omit any filter to broaden the view. For example
@@ -187,10 +196,10 @@ from the `api` repository (replace task, proposal and cursor with actual
 values):
 
 ```sh
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --timeout-ms 60000 --json
 silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
 silvermoon run --project demo --adapter copilot --if-not-running --json
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --after-seq 48 --timeout-ms 60000 --json
 ```
 
 These are conditional steps, not a script: inspect `reasons`, `tasks`, and
@@ -325,12 +334,12 @@ arguments are **not** accepted (and `--*-file` suffixes are not used).
 - **Master CLI `<file|->` options**: `init-project --goal`,
   `export-preset --description`, `create-task --description`,
   `add-directive --text`, `approve-stage --confirmation` / `--comment`,
-  `reject-stage --reason` / `--confirmation`, `deactivate-task --reason`,
-  `close-task --reason`, `pause-runner --reason`, `set-role-model --reason`,
-  `set-soul --from` (`set-soul --text` was removed), `set-preferences --from`,
-  and `--patch` on both commands.
+  `reject-stage --reason` / `--confirmation`, `reopen-stage --reason`,
+  `deactivate-task --reason`, `close-task --reason`, `pause-runner --reason`,
+  `set-role-model --reason`, `set-soul --from` (`set-soul --text` was removed),
+  `set-preferences --from`, and `--patch` on both commands.
 - **Worker CLI `<file|->` options**: `create-task --description`,
-  `approve-stage --comment`, `reject-stage --reason`.
+  `approve-stage --comment`, `reject-stage --reason`, `block-stage --reason`.
 - **Single-stdin invariant**: At most **one** parameter per command invocation
   may use `-` (stdin). Passing `-` to two parameters in the same command (e.g.
   `reject-stage --reason - --confirmation -` or
