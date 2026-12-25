@@ -105,6 +105,7 @@ import {
   getLatestSeq,
   handleCliError,
   inspectRunner,
+  isConfirmedRunner,
   loadLedgerState,
   markWorktreeInUse,
   parseArgs,
@@ -285,6 +286,9 @@ async function observeContendedRunner(observe) {
     const runner = observe();
     if (runner.paused || runner.status === "stale") throw runnerBlocked(runner);
     if (runner.status === "running") {
+      if (!isConfirmedRunner(runner)) {
+        throw runnerBlocked(runner, "runner-identity-unconfirmed");
+      }
       return {
         ok: true,
         outcome: "already-running",

@@ -15,6 +15,7 @@ export {
 export {
   formatRunnerStatus,
   inspectRunner,
+  isConfirmedRunner,
   RUNNER_LOCK_FILENAME,
 } from "./runner-status.mjs";
 export * from "./context.mjs";

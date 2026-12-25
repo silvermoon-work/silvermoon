@@ -153,9 +153,11 @@ not matter which session starts it: use `run --if-not-running` when work needs
 advancing, including after resolving a gate. The OS mutex decides who runs;
 `already-running` is a successful no-op and does not change the owner's
 configuration. The winner runs in the foreground; listen in a separate terminal
-if needed. If paused, stale, or unknown, coordinate with the operator; never
-delete a lock or implicitly resume. `silvermoon runner-status --project demo` is
-a local observation, not permission to start.
+if needed. A maintenance lease blocks launch with `RUNNER_UNKNOWN`; its release
+is not a `runner-stopped` signal. If paused, stale, or unknown, coordinate with
+the operator; never delete a lock or implicitly resume.
+`silvermoon runner-status --project demo` is a local observation, not permission
+to start.
 
 Discover shared tags with `silvermoon list-tags --project demo`, then narrow
 your session's tasks and pending gates:

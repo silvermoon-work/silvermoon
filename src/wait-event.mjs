@@ -2,7 +2,7 @@ import { watch } from "node:fs";
 import { projectTaskGates } from "./dual-loop.mjs";
 import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
-import { inspectRunner } from "./runner-status.mjs";
+import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
 import { matchesTaskFocus } from "./task-focus.mjs";
 import {
   applyEventToRawState,
@@ -210,7 +210,7 @@ export async function waitForSelection(
       armed &&
       !runner.paused &&
       runner.status === "stopped";
-    armed = !runner.paused && runner.status === "running";
+    armed = isConfirmedRunner(runner);
     const gates = [...pendingGates]
       .map((key) => previous.gates.get(key))
       .sort(compareGates);

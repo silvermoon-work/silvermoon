@@ -666,6 +666,7 @@ test("Runner-stopped is opt-in and project-wide, with no ledger writes or unsafe
     { paused: true, status: "running" },
     { status: "stale" },
     { status: "unknown" },
+    { status: "running", diagnostic: "legacy-config-unavailable" },
   ]) {
     const samples = [{ status: "running" }, unsafe, { status: "stopped" }];
     const outcome = await waitForSelection(
@@ -674,6 +675,7 @@ test("Runner-stopped is opt-in and project-wide, with no ledger writes or unsafe
       {
         sampleRunner: () => ({
           paused: false,
+          diagnostic: null,
           ...(samples.shift() ?? { status: "stopped" }),
         }),
         watchEvents: () => {
@@ -694,6 +696,7 @@ test("Runner-stopped is opt-in and project-wide, with no ledger writes or unsafe
     {
       sampleRunner: () => ({
         paused: false,
+        diagnostic: null,
         ...(samples.shift() ?? { status: "stopped" }),
       }),
     },

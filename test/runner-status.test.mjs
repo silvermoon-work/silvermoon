@@ -16,6 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
   createTask,
+  guardProjectAccess,
   importPreset,
   initProject,
   inspectRunner,
@@ -717,6 +718,31 @@ function expectBlocked(result, code) {
   return error.details?.runner;
 }
 
+test("A live worktree-maintenance lease blocks idempotent launch without dispatch or takeover", async (t) => {
+  const f = fixture(t);
+  const setup = await setupRunner(f);
+  const seq = loadLedgerState(f.ledger).latestSeq;
+  await withExclusiveLock(
+    f.lock,
+    () => {
+      const bytes = readFileSync(f.lock);
+      const status = output(cli(f, "runner-status", "--json")).runner;
+      assert.equal(status.status, "running");
+      assert.equal(status.diagnostic, "legacy-config-unavailable");
+      const blocked = expectBlocked(
+        cli(f, ...setup.args(), "--if-not-running"),
+        "RUNNER_UNKNOWN",
+      );
+      assert.equal(blocked.diagnostic, "runner-identity-unconfirmed");
+      assert.deepEqual(readFileSync(f.lock), bytes);
+      assert.equal(loadLedgerState(f.ledger).latestSeq, seq);
+      assert.equal(existsSync(setup.dispatchLog), false);
+    },
+    { timeoutMs: 200, validate: guardProjectAccess(f.ledger).check },
+  );
+  assert.equal(existsSync(f.lock), false);
+});
+
 test("Idempotent launch preserves paused, stale, corrupt, expired, and contradictory records", async (t) => {
   const f = fixture(t);
   const setup = await setupRunner(f);
@@ -837,7 +863,7 @@ test("A busy inner ledger lock remains a launch failure, not already-running", a
   });
 });
 
-test("Built CLI detects a no-event stop and times out under unrelated writes", async (t) => {
+test("Built CLI detects a no-event Runner stop, but ignores maintenance release and unrelated writes", async (t) => {
   const f = fixture(t);
   await initProject({ ledgerDir: f.ledger, slug: "demo" });
   const latestSeq = loadLedgerState(f.ledger).latestSeq;
@@ -891,6 +917,29 @@ syncBuiltinESMExports();
   assert.equal(stopped.runner.status, "stopped");
   assert.equal(stopped.latestSeq, latestSeq);
   assert.deepEqual(stopped.tasks, []);
+
+  let maintenance;
+  await withExclusiveLock(
+    f.lock,
+    async () => {
+      maintenance = wait("runner-stopped", 1_200);
+      await until(
+        () => observedInitialSample(maintenance.child),
+        "waiter sampled the maintenance lease",
+      );
+      assert.equal(maintenance.isClosed(), false);
+    },
+    { timeoutMs: 200, validate: guardProjectAccess(f.ledger).check },
+  );
+  await until(
+    maintenance.isClosed,
+    "waiter timed out after maintenance release",
+  );
+  const maintained = output(await maintenance.exited);
+  assert.equal(maintained.outcome, "timeout");
+  assert.deepEqual(maintained.reasons, []);
+  assert.equal(maintained.latestSeq, latestSeq);
+  assert.equal(maintained.runner.status, "stopped");
 
   const scoped = wait("task-change", 800);
   await until(

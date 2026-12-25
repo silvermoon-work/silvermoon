@@ -104,8 +104,10 @@ silvermoon wait-event --project demo --adapter copilot --workspace . --tag api -
 
 Invoke `run` when work needs advancing. The winner runs in the foreground (you
 can listen in another terminal); `already-running` is successful and does not
-change the owner's configuration. For paused, stale, or unknown states, ask the
-operator to verify the Runner; do not delete locks or resume implicitly.
+change the owner's configuration. A maintenance lease using the same mutex is
+not a Runner: it blocks launch with `RUNNER_UNKNOWN` and its release does not
+emit `runner-stopped`. For paused, stale, or unknown states, ask the operator to
+verify the Runner; do not delete locks or resume implicitly.
 
 Continue with the last wait's `latestSeq`, including after `outcome:"timeout"`;
 check `runner` before waiting again. `outcome:"matched"` lists selected

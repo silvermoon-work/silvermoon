@@ -193,6 +193,12 @@ export function inspectRunner(
   return report("unknown", { diagnostic: "lock-changing" });
 }
 
+export function isConfirmedRunner({ paused, status, diagnostic }) {
+  // A live generic lease is "running" for legacy status, but only Runner leases
+  // publish both adapter and concurrency (and have no diagnostic).
+  return !paused && status === "running" && diagnostic === null;
+}
+
 function formatUptime(ms) {
   if (ms === null) return "unknown";
   const seconds = Math.floor(ms / 1000);
