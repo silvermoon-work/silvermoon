@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   activateTask,
   addDirective,
@@ -38,6 +38,7 @@ import {
   resolveStorage,
   setRoleModel,
   setStageApprovers,
+  setTaskDeps,
   setTower,
   setWorkspace,
   storeObject,
@@ -92,6 +93,272 @@ function initGitRepo(repoDir) {
   spawnSync("git", ["add", "."], { cwd: repoDir });
   spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 }
+
+describe("Runner dependency updates", () => {
+  const stage = (id, approvers = []) => ({
+    id,
+    deliverable: id,
+    proposer: "pm",
+    approvers,
+  });
+
+  it("blocks all three in-flight transitions without invalidating existing consensus or a restored dispatch", async () => {
+    const ledgerDir = join(tmpRoot, "deps-in-flight");
+    await initProject({ ledgerDir, slug: "deps-in-flight", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const next = () =>
+      computeNextAction(loadLedgerState(ledgerDir), { ledgerDir });
+    const fromDir = makeDraft(join(tmpRoot, "deps-evidence"), "Evidence");
+    const completed = await create("Already shipped", {
+      towerJson: { stages: [stage("prior")] },
+      activate: true,
+    });
+    await proposeStage({
+      ledgerDir,
+      taskId: completed.id,
+      stageId: "prior",
+      role: "pm",
+      fromDir,
+    });
+    const active = await create("Unfinished active task", {
+      towerJson: { stages: [stage("prior")] },
+      activate: true,
+    });
+    const backlog = await create("Unfinished backlog task");
+    for (const action of ["propose", "approve", "reject"]) {
+      const { id: taskId } = await create(action, {
+        towerJson: { stages: [stage("prior"), stage("work", ["arch"])] },
+        activate: true,
+      });
+      const accepted = await proposeStage({
+        ledgerDir,
+        taskId,
+        stageId: "prior",
+        role: "pm",
+        fromDir,
+      });
+      const options = { ledgerDir, taskId, stageId: "work" };
+      const propose = (dispatchPreconditions) =>
+        proposeStage({
+          ...options,
+          role: "pm",
+          fromDir,
+          dispatchPreconditions,
+        });
+      const proposal = action === "propose" ? null : await propose();
+      const dispatch = (await next()).parallelizable.find(
+        (pkt) => pkt.taskId === taskId,
+      );
+      assert.ok(dispatch);
+      const review = {
+        ...options,
+        actor: "arch",
+        approver: "arch",
+        proposalId: proposal?.proposalId,
+      };
+      const submit =
+        action === "propose"
+          ? propose
+          : action === "approve"
+            ? (dispatchPreconditions) =>
+                approveStage({ ...review, dispatchPreconditions })
+            : (dispatchPreconditions) =>
+                rejectStage({
+                  ...review,
+                  reason: "Needs revision",
+                  dispatchPreconditions,
+                });
+      const update = (changes) =>
+        setTaskDeps({ ledgerDir, taskId, ...changes });
+      await update({ add: [backlog.id, active.id] });
+      await update({ remove: [backlog.id] });
+      const plan = await next();
+      assert.ok(!plan.parallelizable.some((pkt) => pkt.taskId === taskId));
+      assert.ok(plan.parallelizable.some((pkt) => pkt.taskId === active.id));
+      assert.deepEqual(plan.dependencyBlocks, [
+        { taskId, incompleteDeps: [active.id] },
+      ]);
+      const before = loadLedgerState(ledgerDir);
+      const blocked = before.tasks.get(taskId);
+      assert.equal(blocked.dispatchEpoch, dispatch.dispatchEpoch);
+      assert.equal(
+        blocked.tower.stages[0].currentConsensusId,
+        accepted.currentConsensusId,
+      );
+      await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
+      await assert.rejects(submit(), { code: "DEPENDENCIES_INCOMPLETE" });
+      const after = loadLedgerState(ledgerDir);
+      assert.equal(after.latestSeq, before.latestSeq);
+      assert.deepEqual(after.tasks.get(taskId), blocked);
+
+      await update({ remove: [active.id] });
+      await update({ add: [completed.id] });
+      assert.ok(
+        (await next()).parallelizable.some((pkt) => pkt.taskId === taskId),
+      );
+      await submit(dispatch);
+    }
+  });
+
+  for (const unlock of ["remove", "clear", "complete", "close"]) {
+    it(`watch replans from its observed sequence when ${unlock} lands before waiting`, async () => {
+      const ledgerDir = join(tmpRoot, `deps-watch-${unlock}`);
+      const home = join(tmpRoot, `deps-home-${unlock}`);
+      mkdirSync(home);
+      await initProject({
+        ledgerDir,
+        slug: `deps-watch-${unlock}`,
+        goal: "test",
+      });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      const fromDir = makeDraft(join(home, "evidence"), "Evidence");
+      const adapter = join(home, "adapter.mjs");
+      const launched = join(home, "launched");
+      writeFileSync(
+        adapter,
+        `
+import { appendFileSync } from "node:fs";
+if (process.env.SILVERMOON_DISPATCH_ID) {
+  appendFileSync(${JSON.stringify(launched)}, process.env.SILVERMOON_DISPATCH_ID + "\\n");
+  for await (const chunk of process.stdin) { if (!chunk.length) break; }
+}
+`,
+      );
+      writeFileSync(
+        join(home, "config.json"),
+        JSON.stringify({
+          adapters: { mock: { executable: process.execPath, args: [adapter] } },
+        }),
+      );
+      await setRoleModel({
+        ledgerDir,
+        harness: "mock",
+        role: "pm",
+        model: "test",
+      });
+      const towerJson = { stages: [stage("work")] };
+      const dep = await createTask({
+        ledgerDir,
+        title: "Prerequisite",
+        towerJson,
+      });
+      const source = await createTask({
+        ledgerDir,
+        title: "Source",
+        towerJson,
+        activate: true,
+      });
+      if (unlock !== "remove") {
+        await setTaskDeps({ ledgerDir, taskId: source.id, add: [dep.id] });
+      }
+
+      const core = pathToFileURL(join(skillRoot, "lib", "core.mjs")).href;
+      const boundary = join(home, "boundary.mjs");
+      const observation = join(home, "observation.json");
+      const taskAndDep = {
+        ledgerDir,
+        taskId: source.id,
+        depId: dep.id,
+        unlock,
+        fromDir,
+      };
+      // Commit inside the planner return boundary, before Runner can read or wait on the ledger.
+      writeFileSync(
+        boundary,
+        `
+import { writeFileSync } from "node:fs";
+import { activateTask, closeTask, computeNextAction as plan, proposeStage, setTaskDeps } from ${JSON.stringify(core)};
+export * from ${JSON.stringify(core)};
+const { ledgerDir, taskId, depId, unlock, fromDir } = ${JSON.stringify(taskAndDep)};
+let discardedDispatch = null;
+let changed = false;
+export async function computeNextAction(...args) {
+  const result = await plan(...args);
+  if (unlock === "remove" && !discardedDispatch && result.parallelizable.length) {
+    discardedDispatch = result.parallelizable[0].dispatchId;
+    await setTaskDeps({ ledgerDir, taskId, add: [depId] });
+    return result;
+  }
+  if (!changed && result.dependencyBlocks.some((block) => block.taskId === taskId)) {
+    changed = true;
+    writeFileSync(${JSON.stringify(observation)}, JSON.stringify({ discardedDispatch, latestSeq: result.latestSeq, blocks: result.dependencyBlocks }));
+    if (unlock === "remove") await setTaskDeps({ ledgerDir, taskId, remove: [depId] });
+    if (unlock === "clear") await setTaskDeps({ ledgerDir, taskId, clear: true });
+    if (unlock === "close") await closeTask({ ledgerDir, taskId: depId, resolution: "obsolete", reason: "Test" });
+    if (unlock === "complete") {
+      await activateTask({ ledgerDir, taskId: depId });
+      await proposeStage({ ledgerDir, taskId: depId, stageId: "work", role: "pm", fromDir });
+    }
+  }
+  return result;
+}
+`,
+      );
+      const preload = join(home, "preload.mjs");
+      writeFileSync(
+        preload,
+        `
+import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "../lib/core.mjs" && context.parentURL === ${JSON.stringify(pathToFileURL(silvermoonBin).href)}) {
+      return { url: ${JSON.stringify(pathToFileURL(boundary).href)}, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+});
+`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(preload).href,
+          silvermoonBin,
+          "run",
+          "--ledger",
+          ledgerDir,
+          "--adapter",
+          "mock",
+          "--watch",
+          "--max-steps",
+          "1",
+          "--json",
+        ],
+        {
+          env: cliEnv({ SILVERMOON_HOME: home }),
+          encoding: "utf8",
+          timeout: 10_000,
+        },
+      );
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      const saw = JSON.parse(readFileSync(observation, "utf8"));
+      assert.deepEqual(saw.blocks, [
+        { taskId: source.id, incompleteDeps: [dep.id] },
+      ]);
+      const { dispatches, stepsExecuted } = JSON.parse(result.stdout);
+      assert.equal(stepsExecuted, 1);
+      assert.equal(dispatches[0].taskId, source.id);
+      assert.equal(
+        readFileSync(launched, "utf8").trim(),
+        dispatches[0].dispatchId,
+      );
+      if (unlock === "remove") {
+        assert.ok(saw.discardedDispatch);
+        assert.notEqual(dispatches[0].dispatchId, saw.discardedDispatch);
+      }
+      const state = loadLedgerState(ledgerDir);
+      if (unlock === "complete")
+        assert.equal(state.tasks.get(dep.id).status, "completed");
+      if (unlock === "close")
+        assert.equal(state.tasks.get(dep.id).status, "closed");
+      assert.ok(state.latestSeq > saw.latestSeq);
+    });
+  }
+});
 
 describe("closure source, reference, and terminal-state guards", () => {
   it("TC-C1–C3: leaves an effective dispatch unchanged on failure and disallows every reopening path only for closed", async () => {

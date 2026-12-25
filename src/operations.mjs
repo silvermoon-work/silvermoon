@@ -28,13 +28,17 @@ import {
 } from "./objects.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
+  assertDependencyTargets,
   assertTaskNotClosed,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
+  getIncompleteDependencies,
   getNearestActiveUpstreamConsensusId,
+  isCanonicalTaskId,
   isStageConsensusValid,
   isTerminalStatus,
   parseTaskResolution,
+  requireEditableDependencyTask,
 } from "./tower.mjs";
 import {
   detectJointDependencyCycle,
@@ -154,13 +158,9 @@ function resolveValidatedAckDirectiveSeq(
 }
 
 function assertDependenciesSettled(state, task, isDispatch = false) {
-  const incomplete = [];
-  for (const depId of task.dependsOn || []) {
-    const dep = state.tasks.get(String(depId));
-    if (!isTerminalStatus(dep?.status)) {
-      incomplete.push(`${depId}(${dep ? dep.status : "missing"})`);
-    }
-  }
+  const incomplete = getIncompleteDependencies(state, task).map(
+    (id) => `${id}(${state.tasks.get(id)?.status ?? "missing"})`,
+  );
   if (incomplete.length > 0) {
     throw makeError(
       isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
@@ -1223,6 +1223,72 @@ export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
     ok: true,
     taskId: id,
     tags: state.tasks.get(id).tags,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
+}
+
+export async function setTaskDeps({
+  ledgerDir,
+  taskId,
+  add = [],
+  remove = [],
+  clear = false,
+}) {
+  for (const [option, ids] of [
+    ["--add", add],
+    ["--remove", remove],
+  ]) {
+    if (!Array.isArray(ids) || ![...ids].every(isCanonicalTaskId)) {
+      throw new Error(
+        `${option} requires one positive decimal task ID per occurrence.`,
+      );
+    }
+  }
+  if (typeof clear !== "boolean") throw new Error("--clear must be a boolean.");
+  if (clear && (add.length || remove.length)) {
+    throw new Error("--clear cannot be combined with --add or --remove.");
+  }
+  if (!clear && !add.length && !remove.length) {
+    throw new Error("set-task-deps requires --add, --remove, or --clear.");
+  }
+  const removals = new Set(remove);
+  const conflict = add.find((id) => removals.has(id));
+  if (conflict)
+    throw new Error(`Cannot add and remove dependency "${conflict}".`);
+
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = requireEditableDependencyTask(current, taskId);
+    assertDependencyTargets(current, taskId, new Set([...add, ...remove]));
+    const existing = new Set(task.dependsOn);
+    const dependsOn = clear
+      ? []
+      : [
+          ...new Set([
+            ...task.dependsOn.filter((id) => !removals.has(id)),
+            ...add,
+          ]),
+        ];
+    if (
+      existing.size === dependsOn.length &&
+      dependsOn.every((id) => existing.has(id))
+    ) {
+      return { events: [] };
+    }
+    return {
+      events: [
+        {
+          type: "task.dependencies.updated",
+          actor: "silvermoon",
+          payload: { taskId, dependsOn },
+        },
+      ],
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    dependsOn: state.tasks.get(taskId).dependsOn,
     changed: events.length > 0,
     seq: events[0]?.seq ?? null,
   };

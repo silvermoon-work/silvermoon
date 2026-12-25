@@ -1,3 +1,4 @@
+import { detectJointDependencyCycle } from "./dependency-graph.mjs";
 import { makeError } from "./errors.mjs";
 import { normalizeTaskTags } from "./task-tags.mjs";
 
@@ -14,6 +15,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "wiki.updated",
   "task.created",
   "task.tags.updated",
+  "task.dependencies.updated",
   "task.tower.set",
   "task.workspace.set",
   "task.activated",
@@ -46,6 +48,74 @@ export function assertTaskNotClosed(task) {
 
 export function isCanonicalTaskId(value) {
   return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+
+export function getIncompleteDependencies(state, task) {
+  return (task.dependsOn ?? [])
+    .map(String)
+    .filter((id) => !isTerminalStatus(state.tasks.get(id)?.status));
+}
+
+export function requireEditableDependencyTask(state, taskId) {
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error("Expected --task <id> with a positive decimal task ID.");
+  }
+  const task = state.tasks.get(taskId);
+  if (!task) throw new Error(`Unknown task "${taskId}".`);
+  if (task.status !== "backlog" && task.status !== "active") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${taskId} is ${task.status}; terminal task dependencies cannot be changed.`,
+    );
+  }
+  return task;
+}
+
+function dependencyCycleError(cycle) {
+  return makeError(
+    "DEPENDENCY_CYCLE",
+    `Joint dependency cycle detected: ${cycle.join(" -> ")}`,
+    { cycle },
+  );
+}
+
+export function assertDependencyTargets(state, taskId, ids) {
+  for (const id of ids) {
+    if (id === taskId) throw dependencyCycleError([taskId, taskId]);
+    if (!state.tasks.has(id))
+      throw new Error(`Unknown dependency task "${id}".`);
+  }
+}
+
+function validateDependencyUpdate(state, actor, { taskId, dependsOn }) {
+  if (actor !== "silvermoon") {
+    throw new Error("task.dependencies.updated requires the silvermoon actor.");
+  }
+  const task = requireEditableDependencyTask(state, taskId);
+  if (
+    !Array.isArray(dependsOn) ||
+    ![...dependsOn].every(isCanonicalTaskId) ||
+    new Set(dependsOn).size !== dependsOn.length
+  ) {
+    throw new Error(
+      "Expected dependsOn to be an array of unique canonical task IDs.",
+    );
+  }
+  assertDependencyTargets(state, taskId, dependsOn);
+  const { cycle } = detectJointDependencyCycle(
+    [...state.tasks.values()].map((t) =>
+      t === task ? { ...t, dependsOn } : t,
+    ),
+  );
+  if (cycle) {
+    const start = cycle.indexOf(taskId);
+    throw dependencyCycleError(
+      start > 0
+        ? [...cycle.slice(start, -1), ...cycle.slice(0, start + 1)]
+        : cycle,
+    );
+  }
+  return task;
 }
 
 export function parseTaskResolution(spec) {
@@ -450,6 +520,10 @@ export function applyEventToRawState(rawState, ev) {
   }
 
   const p = ev.payload || {};
+  const dependencyTask =
+    ev.type === "task.dependencies.updated"
+      ? validateDependencyUpdate(rawState, ev.actor, p)
+      : null;
   const closingTask =
     ev.type === "task.closed"
       ? validateTaskClosure(rawState, ev.actor, p)
@@ -641,6 +715,12 @@ export function applyEventToRawState(rawState, ev) {
         ...add,
       ]);
       task.updatedAt = ev.ts;
+      break;
+    }
+
+    case "task.dependencies.updated": {
+      dependencyTask.dependsOn = [...p.dependsOn];
+      dependencyTask.updatedAt = ev.ts;
       break;
     }
 

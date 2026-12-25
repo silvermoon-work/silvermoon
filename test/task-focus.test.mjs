@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {
   approveStage,
+  closeTask,
   configureTower,
   createTask,
   guardProjectAccess,
@@ -1020,7 +1021,6 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
   const dependent = await f.add("Dependent", {
     workspace: workspace(f.repoA),
     towerJson: tower(),
-    dependsOn: [child.id],
     tags: ["deps"],
     activate: true,
   });
@@ -1030,12 +1030,28 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
     tags: ["api", "count-all"],
     activate: true,
   });
+  f.cli("set-task-deps", "--task", dependent.id, "--add", child.id);
+  f.cli("set-task-deps", "--task", parent.id, "--add", child.id);
+  f.cli("set-task-deps", "--task", parent.id, "--clear");
+  f.cli("set-task-deps", "--task", first.id, "--add", child.id);
+  f.cli("set-task-deps", "--task", first.id, "--remove", child.id);
   const full = overview();
   const global = full.nextAction;
   assert.equal(global.kind, "dispatch");
   assert.equal(global.needUserItems[0].reason, "user-approval");
   const next = f.cli("next-action", "--adapter", "copilot");
   assert.deepEqual(next.needUserItems, global.needUserItems);
+  const blocks = [{ taskId: dependent.id, incompleteDeps: [child.id] }];
+  assert.deepEqual(next.dependencyBlocks, blocks);
+  assert.deepEqual(global.dependencyBlocks, blocks);
+  assert.deepEqual(
+    overview("--workspace", f.repoA).nextAction.dependencyBlocks,
+    blocks,
+  );
+  assert.deepEqual(
+    overview("--workspace", f.repoB).nextAction.dependencyBlocks,
+    [],
+  );
   assert.deepEqual(
     next.parallelizable.map((p) => p.taskId),
     [ready.id],
@@ -1049,6 +1065,7 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
     closed: 0,
     backlog: 0,
   });
+
   assert.equal(filtered.nextAction.kind, "need-user");
   assert.equal(filtered.nextAction.reason, "child-awaiting-activation");
   assert.equal(filtered.nextAction.message, global.needUserItems[1].message);
@@ -1118,6 +1135,8 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
   assert.deepEqual(adapter.nextAction.needUserItems, []);
   assert.equal(adapter.projectBlocker.items[0].taskId, null);
   await pauseRunner({ ledgerDir: f.ledger, reason: "Coordinate" });
+  f.cli("set-task-deps", "--task", dependent.id, "--clear");
+  assert.equal(tagged("deps").nextAction.kind, "paused");
   for (const [tag, expected] of [
     ["api", "paused"],
     ["absent", "empty"],
@@ -1133,6 +1152,153 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
     loadLedgerState(f.ledger).tasks.get(first.id).status,
     "completed",
   );
+});
+
+test("Master dependency updates accept repeated IDs, preserve unrelated fields, and reject malformed batches", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const completed = await f.add("Already completed", {
+    towerJson: tower(),
+    activate: true,
+  });
+  await makeProposal(f)(completed.id);
+  const closed = await f.add("Already closed");
+  await closeTask({
+    ledgerDir: f.ledger,
+    taskId: closed.id,
+    resolution: "obsolete",
+    reason: "Test",
+  });
+  const source = await f.add("Backlog", {
+    towerJson: tower({ waitForChildren: true }),
+    relatedTo: [completed.id],
+    workspace: { mode: "dir", path: f.repoA },
+  });
+  const child = await f.add("Blocking child", { parentId: source.id });
+  const initial = loadLedgerState(f.ledger).tasks.get(source.id);
+  const command = ["set-task-deps", "--task", source.id];
+  const edit = (...args) => f.cli(...command, ...args);
+  for (const [args, expected] of [
+    [["--help"], /set-task-deps/],
+    [["set-task-deps", "--help"], /Repeat --add or --remove/],
+  ]) {
+    const help = spawnSync(process.execPath, [bin, ...args], {
+      encoding: "utf8",
+      env: cliEnv(),
+    });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, expected);
+  }
+  const added = edit(
+    "--project",
+    "demo",
+    "--add",
+    completed.id,
+    "--add",
+    closed.id,
+    "--add",
+    completed.id,
+  );
+  assert.deepEqual(added, {
+    ok: true,
+    taskId: source.id,
+    dependsOn: [completed.id, closed.id],
+    changed: true,
+    seq: loadLedgerState(f.ledger).latestSeq,
+  });
+  assert.match(
+    f.run(...command, "--add", completed.id, "--remove", child.id),
+    /no change; dependsOn: \[/,
+  );
+  assert.match(
+    f.run(
+      ...command,
+      "--remove",
+      completed.id,
+      "--remove",
+      closed.id,
+      "--add",
+      child.id,
+    ),
+    new RegExp(`dependencies updated; dependsOn: \\[${child.id}\\]`),
+  );
+  assert.deepEqual(edit("--clear").dependsOn, []);
+  assert.deepEqual(edit("--clear"), {
+    ok: true,
+    taskId: source.id,
+    dependsOn: [],
+    changed: false,
+    seq: null,
+  });
+  const readyState = loadLedgerState(f.ledger);
+  assert.deepEqual(readyState.tasks.get(source.id), {
+    ...initial,
+    updatedAt: readyState.tasks.get(source.id).updatedAt,
+  });
+  assert.equal(readyState.tasks.get(child.id).parentId, source.id);
+  assert.equal(readyState.tasks.get(child.id).blocksParent, true);
+
+  const invalid = [
+    [command, /requires --add/],
+    [["set-task-deps", "--clear"], /requires --task/],
+    [[...command, "extra", "--clear"], /positional/],
+    [[...command, "--bogus", "--clear"], /--bogus/],
+    [[...command, "--task", source.id, "--clear"], /--task.*more than once/],
+    [[...command, "--add", child.id, "--add"], /--add.*positive decimal/],
+    ...["", "0", "-1", "1.5", " 1", "1,2"].map((id) => [
+      [...command, `--add=${id}`],
+      /--add.*positive decimal/,
+    ]),
+    [[...command, "--remove", "1,2"], /--remove.*positive decimal/],
+    [[...command, "--clear", "--clear"], /--clear/],
+    [[...command, "--clear=false"], /--clear/],
+    [[...command, "--clear", "--json=false"], /--json/],
+    [[...command, "--clear", "--json"], /--json/],
+    [
+      [...command, "--add", child.id, "--remove", child.id],
+      /Cannot add and remove/,
+    ],
+    [[...command, "--clear", "--add", child.id], /cannot be combined/],
+    [[...command, "--clear", "--remove", child.id], /cannot be combined/],
+    [["set-task-deps", "--task", "999", "--clear"], /Unknown task "999"/],
+    [
+      [...command, "--add", child.id, "--add", "999", "--add", closed.id],
+      /Unknown dependency task "999"/,
+    ],
+    [[...command, "--remove", "999"], /Unknown dependency task "999"/],
+    [
+      [...command, "--add", source.id],
+      new RegExp(`${source.id} -> ${source.id}`),
+    ],
+    [["set-task-deps", "--task", completed.id, "--clear"], /completed/],
+    [["set-task-deps", "--task", closed.id, "--clear"], /closed/],
+    [
+      ["worker", "--as", "dev", ...command, "--clear"],
+      /Unknown worker command/i,
+    ],
+  ];
+  for (const [args, message] of invalid) {
+    const result = f.raw(...args, "--json");
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0, args.join(" "));
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.ok, false);
+    assert.match(error.error, message);
+    const current = loadLedgerState(f.ledger);
+    assert.equal(current.latestSeq, readyState.latestSeq);
+    assert.deepEqual(current.tasks, readyState.tasks);
+  }
+  const created = f.cli(
+    "create-task",
+    "--title",
+    "Legacy syntax",
+    "--depends-on",
+    `${completed.id},${closed.id}`,
+  );
+  assert.deepEqual(loadLedgerState(f.ledger).tasks.get(created.id).dependsOn, [
+    completed.id,
+    closed.id,
+  ]);
 });
 
 test("Backlog project blockers retain global counts but do not leak unrelated backlog IDs (C09)", async (t) => {

@@ -411,8 +411,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           if (candidates.length === 0) {
             stopReason = next.reason || "need-user";
             if (!watchMode) break;
-            const prevSeq = getLatestSeq(ledgerDir);
-            await waitForLedgerEvent(ledgerDir, prevSeq);
+            await waitForLedgerEvent(ledgerDir, next.latestSeq);
             failedTaskIds.clear();
             continue;
           }
