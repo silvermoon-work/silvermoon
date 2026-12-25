@@ -25,6 +25,7 @@ import {
   resolvePreferences,
   setPreferences,
 } from "../lib/core.mjs";
+import { assertInteractionHomeAfterLock } from "./helpers/interaction-home.mjs";
 import { preferenceProbe } from "./helpers/preference-probe.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -299,7 +300,9 @@ test("TC-B2-04 / TC-B2-ERR-02/04: corrupt content, I/O errors, and atomic write 
   mkdirSync(home);
   writeFileSync(userFile, invalid);
   assertFailure(run([show, "--json"]), /INVALID_UTF8:/, secrets);
+  assert.deepEqual(readdirSync(home), [name]);
   json([set, "--from=-"], "repaired");
+  assertInteractionHomeAfterLock(home, name, true);
   assert.equal(json([show]).effective, "repaired");
   writeFileSync(userFile, invalid);
   assert.deepEqual(json([set, "--clear"]), { ok: true, cleared: true });
@@ -348,7 +351,7 @@ test("TC-B2-04 / TC-B2-ERR-02/04: corrupt content, I/O errors, and atomic write 
   ]) {
     assertFailure(run(args, input, options), code, secrets);
     assert.equal(hash(userFile), original);
-    assert.deepEqual(readdirSync(home), [name]);
+    assertInteractionHomeAfterLock(home, name, true);
   }
 });
 

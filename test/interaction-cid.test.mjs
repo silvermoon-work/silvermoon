@@ -18,6 +18,7 @@ import {
   computeDirectoryCid,
   computeFileCid,
 } from "../lib/core.mjs";
+import { assertInteractionHomeAfterLock } from "./helpers/interaction-home.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bin = join(root, "bin", "silvermoon.mjs");
@@ -173,7 +174,14 @@ for (const name of ["soul", "preferences"]) {
     });
     assert.equal(existsSync(f.home), false);
     mkdirSync(f.home);
-    const bytes = ["", " \r\n\t", "\uFEFFA\r\nB", "A\nB", "x".repeat(262145)];
+    const bytes = [
+      "",
+      " \r\n\t",
+      "\uFEFFA\r\nB",
+      "A\r\nB",
+      "A\nB",
+      "x".repeat(262145),
+    ];
     const views = [];
     for (const raw of bytes) {
       writeFileSync(f.path, raw);
@@ -184,11 +192,16 @@ for (const name of ["soul", "preferences"]) {
       assert.equal(view.active, Boolean(raw.trim()));
       views.push(view);
     }
-    assert.equal(views[2].effective, views[3].effective);
+    const normalized = views[4];
+    assert.equal(normalized.effective, "A\nB");
+    for (const raw of [views[2], views[3]]) {
+      assert.equal(raw.effective, normalized.effective);
+      assert.notEqual(raw.cid, normalized.cid);
+    }
     assert.notEqual(views[2].cid, views[3].cid);
     assert.equal(
-      views[3].cid,
-      await computeBytesCid(Buffer.from(views[2].effective)),
+      normalized.cid,
+      await computeBytesCid(Buffer.from(normalized.effective)),
     );
     const other = fixture(t, name);
     mkdirSync(other.home);
@@ -245,7 +258,7 @@ for (const name of ["soul", "preferences"]) {
       assert.equal(f.ok(clear(headCid)).cleared, true);
     }
     assert.equal(existsSync(f.path), false);
-    assert.deepEqual(readdirSync(f.home), []);
+    assertInteractionHomeAfterLock(f.home, `${name}.md`, false);
   });
 
   test(
@@ -414,7 +427,7 @@ syncBuiltinESMExports();
     failure(res, "WRITE_FAILED");
     assert.doesNotMatch(res.stderr, /PRIVATE_|\.md\.lock|preferences\.md/);
     assert.deepEqual(readFileSync(f.path), source);
-    assert.deepEqual(readdirSync(f.home), [`${name}.md`]);
+    assertInteractionHomeAfterLock(f.home, `${name}.md`, true);
     f.patch({ op: "delete", match: source.toString() }, f.cid());
     assert.deepEqual(readFileSync(f.path), Buffer.alloc(0));
     f.patch({ op: "append", text: "\n" }, f.cid());
@@ -468,9 +481,10 @@ syncBuiltinESMExports();
         );
         if (winner.final === null) assert.equal(existsSync(f.path), false);
         else assert.equal(readFileSync(f.path, "utf8"), winner.final);
-        assert.deepEqual(
-          readdirSync(f.home),
-          winner.final === null ? [] : [`${name}.md`],
+        assertInteractionHomeAfterLock(
+          f.home,
+          `${name}.md`,
+          winner.final !== null,
         );
       }
     },
