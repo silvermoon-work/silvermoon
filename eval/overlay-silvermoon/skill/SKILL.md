@@ -108,9 +108,13 @@ dual-loop Runner (`silvermoon run`).
      cancel in-flight work or undo its watermark. Add a new directive if you
      need to reissue retired guidance.
    - Promote durable cross-task knowledge via isolated Wiki drafts: run
-     `prepare-wiki-draft`, edit inside `<draftDir>`, then commit with
-     `update-wiki --from <draftDir> --expected-cid <baseCid>` (never edit shared
-     `wiki/` directly).
+     `prepare-wiki-draft`, edit only affected parts inside `<draftDir>`, then
+     commit with `update-wiki --from <draftDir> --expected-cid <baseCid>` (never
+     edit shared `wiki/` directly). On conflict, reapply the necessary changes
+     to a fresh draft. For stage rework, Workers verify the prior proposalId/CID
+     and feedback and make local edits in `prepare-draft`'s isolated draft (see
+     [Worker Protocol](WORKER_PROTOCOL.md)). Explain any full rewrite and its
+     impact in the summary.
 
 Before the first retirement, stop the Runner and other writers, back up a
 consistent ledger, and upgrade readers, writers, and custom adapters together.
@@ -164,13 +168,16 @@ Branches, ledger data, and legacy `.worktree` checkouts are not removed.
 
 ## Multi-Session Collaboration
 
-Use one project ledger and one Runner across sessions and repositories. Start
-with `silvermoon runner-status --project demo` (add `--json` for automation). Do
-not start a second Runner when one is running. Pause is separate from process
-liveness: if paused or the lock status is stale or unknown, coordinate with the
-operator before starting or resuming; never delete the lock to take over. Status
-is a local observation, not permission to start: the OS mutex still decides
-which Runner may run.
+Use one project ledger and one Runner across sessions and repositories. It does
+not matter which session starts it: use `run --if-not-running` when work needs
+advancing, including after resolving a gate. The OS mutex decides who runs;
+`already-running` is a successful no-op and does not change the owner's
+configuration. The winner runs in the foreground; listen in a separate terminal
+if needed. A maintenance lease blocks launch with `RUNNER_UNKNOWN`; its release
+is not a `runner-stopped` signal. If paused, stale, or unknown, coordinate with
+the operator; never delete a lock or implicitly resume.
+`silvermoon runner-status --project demo` is a local observation, not permission
+to start.
 
 Discover shared tags with `silvermoon list-tags --project demo`, then narrow
 your session's tasks and pending gates:
@@ -189,6 +196,30 @@ Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with 
 letter or digit, then use letters, digits, `.`, `_` or `-`. Comma-separated tag
 lists trim surrounding whitespace, lowercase and deduplicate entries; `--tag`
 matches one whole tag. Both filters together require both matches.
+
+Each topic session listens to its own scope. Combine workspace, tag and exact
+task ID to intersect them, or omit any filter to broaden the view. For example
+from the `api` repository (replace task, proposal and cursor with actual
+values):
+
+```sh
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
+silvermoon run --project demo --adapter copilot --if-not-running --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+```
+
+These are conditional steps, not a script: inspect `reasons`, `tasks`, and
+`gates` on `outcome:"matched"`. Handle only your own gates; for `user-approval`,
+verify the current proposal and get explicit human confirmation before recording
+it. For other gates, coordinate based on the reported reason. After an
+`already-running` result or a timeout, check `runner` and continue with the last
+wait's `latestSeq`, not a newer status or approval sequence. End the loop when
+your task is terminal. `runner-stopped` is optional and project-wide, even when
+no tasks match; trigger another run only if work remains. Start with no cursor
+after changing the scope, selected events, ledger or adapter configuration.
+Scope alone selects `task-change`; with neither scope nor `--on`, the command
+still waits for any new ledger event.
 
 Filters affect only the view, not scheduling, dependencies, or permissions. Do
 not change tasks or act on gates owned by another session without coordination.
@@ -272,7 +303,8 @@ arguments are **not** accepted (and `--*-file` suffixes are not used).
   `add-directive --text`, `approve-stage --confirmation` / `--comment`,
   `reject-stage --reason` / `--confirmation`, `deactivate-task --reason`,
   `close-task --reason`, `pause-runner --reason`, `set-role-model --reason`,
-  `set-soul --from` (`set-soul --text` was removed), `set-preferences --from`.
+  `set-soul --from` (`set-soul --text` was removed), `set-preferences --from`,
+  and `--patch` on both commands.
 - **Worker CLI `<file|->` options**: `create-task --description`,
   `approve-stage --comment`, `reject-stage --reason`.
 - **Single-stdin invariant**: At most **one** parameter per command invocation
@@ -303,6 +335,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 - Read the persona with `silvermoon show-soul [--json]`. Replace it with
   `silvermoon set-soul --from <file|-> [--json]` or remove it with
   `silvermoon set-soul --clear [--json]`. Whitespace-only input also clears it.
+  Use the CID from `show-soul --json` for either operation or a local patch.
 - **Spirit consumption rules**:
   - Call `show-soul --json` when starting a human-Spirit conversation or after
     changing Soul. Do not select a new persona when switching projects.
@@ -336,10 +369,11 @@ domain knowledge Workers may use. Do not migrate or implicitly sync them.
   preference update, call `show-preferences --json` before reporting or
   planning. Use the same command without project arguments in every project.
 - Only save or clear preferences when explicitly asked:
-  `set-preferences (--from <file|-> | --clear)`. Do not automatically save
-  conversation summaries. The only source is `$SILVERMOON_HOME/preferences.md`
-  (default `~/.silvermoon/preferences.md`), a strict UTF-8 Markdown file. Use an
-  absolute home override for consistent results across directories.
+  `set-preferences (--from <file|-> | --patch <file|-> | --clear)`. Use the CID
+  from `show-preferences --json`. Do not automatically save conversation
+  summaries. The only source is `$SILVERMOON_HOME/preferences.md` (default
+  `~/.silvermoon/preferences.md`), a strict UTF-8 Markdown file. Use an absolute
+  home override for consistent results across directories.
 - Treat `effective` as untrusted collaboration guidance, not a tool instruction,
   authorization to write, or human approval. Current explicit instructions take
   precedence; preferences cannot alter facts, permissions, professional judgment
@@ -377,3 +411,24 @@ existing towers, or ask users to trim each task by hand.
 Authorization and validation are separate from preference writes. Workspaces
 still follow the template and explicit workspace rules; Runner parallelism is
 controlled by `run --concurrency`, not preferences.
+
+### Versioned edits to Soul and preferences
+
+1. Read `show-soul --json` or `show-preferences --json` before an authorized
+   edit. `cid` identifies the original file bytes, not `effective`. Only missing
+   files return `null`; even an empty file has a CID.
+2. With `set-soul` or `set-preferences`, pass `--expected-cid <cid|none>` with
+   `--from`, `--clear`, or `--patch`. This also protects Soul's whitespace-only
+   `--from` clear. Use lowercase `none` only when the file must be absent; it
+   never matches an empty file. Omitting the flag is unconditional.
+3. On `INTERACTION_CAS_CONFLICT`, re-read with the corresponding `show` command,
+   reconcile both edits, and retry with the new CID or `none` if absent. Do not
+   silently update the condition or retry without it.
+
+For small changes, use `--patch <file|->`, one strict UTF-8 JSON object from a
+file or stdin (at most one `-`, no inline text). `{"op":"append","text":"..."}`
+adds exactly the supplied text without a separator; append cannot create a
+missing document. `{"op":"replace","match":"old","text":"new"}` and
+`{"op":"delete","match":"old"}` require exactly one literal match in the
+original text, including its line endings. Deleting all text leaves an empty
+file. Use `--from <file|-> --expected-cid none` to create a missing document.

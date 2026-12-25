@@ -33,6 +33,15 @@ from the landed commit when deployment is enabled.
   resubmitting, record the finding, related Task ID, and deferral reason in
   `04-implementation/index.md`; reuse an existing ID on retry.
 
+## Incremental Draft Rework
+
+Check the prior proposalId/CID and feedback before revising an isolated
+`prepare-draft` deliverable. Restore the relevant version from its immutable
+bundle if needed; change only affected passages and preserve unrelated files.
+For Wiki, use `prepare-wiki-draft` and submit local edits with
+`update-wiki --from <draftDir> --expected-cid <baseCid>`, never edit shared
+Wiki. Explain the reason and impact of any full rewrite in the summary.
+
 ## Landing Protocol
 
 1. **Pin the reviewed input.** Use `worker show-task --task <id> --json` to

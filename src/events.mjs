@@ -393,7 +393,7 @@ function getOsLockKeyHash(lockPath) {
   return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
 }
 
-function tryListenNetLock(listenOptions) {
+function tryListenNetLock(listenOptions, confirmAccessDenied) {
   return new Promise((resolveAttempt, rejectAttempt) => {
     const server = net.createServer((sock) => sock.destroy());
     const onError = (err) => {
@@ -403,7 +403,22 @@ function tryListenNetLock(listenOptions) {
       } catch {
         // ignore
       }
-      if (err && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
+      if (err?.code === "EACCES" && confirmAccessDenied) {
+        if (process.platform !== "win32") {
+          rejectAttempt(err);
+          return;
+        }
+        // Windows can report access denied for an occupied named pipe.
+        const probe = net.createConnection(listenOptions.path);
+        const finish = (occupied) => {
+          probe.destroy();
+          if (occupied) resolveAttempt(null);
+          else rejectAttempt(err);
+        };
+        probe.once("connect", () => finish(true));
+        probe.once("error", () => finish(false));
+        probe.setTimeout(250, () => finish(false));
+      } else if (err && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
         resolveAttempt(null);
       } else {
         rejectAttempt(err);
@@ -517,26 +532,33 @@ export async function withOsMutex(lockPath, fn, { timeoutMs = 0 } = {}) {
  * - Linux: abstract Unix domain socket `\0silvermoon-lock-<sha256>` via `node:net`.
  * - macOS / other POSIX: kernel `flock(2)` held across stdin lifetime.
  */
+function tryOsMutex(lockPath, keyHash, confirmAccessDenied = false) {
+  if (process.platform === "win32") {
+    return tryListenNetLock(
+      {
+        path: `\\\\.\\pipe\\silvermoon-lock-${keyHash}`,
+        exclusive: true,
+      },
+      confirmAccessDenied,
+    );
+  }
+  if (process.platform === "linux") {
+    return tryListenNetLock(
+      {
+        path: `\0silvermoon-lock-${keyHash}`,
+        exclusive: true,
+      },
+      confirmAccessDenied,
+    );
+  }
+  return tryPosixFlock(lockPath);
+}
+
 async function acquireOsMutex(lockPath, timeoutMs) {
   const keyHash = getOsLockKeyHash(lockPath);
   const deadline = Date.now() + timeoutMs;
-
   while (true) {
-    let handle;
-    if (process.platform === "win32") {
-      handle = await tryListenNetLock({
-        path: `\\\\.\\pipe\\silvermoon-lock-${keyHash}`,
-        exclusive: true,
-      });
-    } else if (process.platform === "linux") {
-      handle = await tryListenNetLock({
-        path: `\0silvermoon-lock-${keyHash}`,
-        exclusive: true,
-      });
-    } else {
-      handle = await tryPosixFlock(lockPath);
-    }
-
+    const handle = await tryOsMutex(lockPath, keyHash);
     if (handle) {
       return handle;
     }
@@ -567,11 +589,16 @@ export async function withExclusiveLock(
     renewIntervalMs = 0,
     runnerInfo,
     validate,
+    onContention,
   } = {},
 ) {
   if (!validate) mkdirSync(resolve(lockPath, ".."), { recursive: true });
-  const osLock = await acquireOsMutex(lockPath, timeoutMs);
+  const osLock = onContention
+    ? await tryOsMutex(lockPath, getOsLockKeyHash(lockPath), true)
+    : await acquireOsMutex(lockPath, timeoutMs);
+  if (!osLock) return onContention();
   try {
+    osLock.check?.();
     validate?.();
   } catch (error) {
     await osLock.release();
@@ -618,6 +645,10 @@ export async function withExclusiveLock(
   try {
     writeMeta(createdAt);
   } catch (error) {
+    if (onContention) {
+      await osLock.release();
+      throw error;
+    }
     warnRunnerLock("initial write", error);
   }
 
@@ -636,7 +667,7 @@ export async function withExclusiveLock(
   }
 
   try {
-    return await fn({ ownerToken });
+    return await fn({ ownerToken, check: () => osLock.check?.() });
   } finally {
     if (renewTimer) {
       clearInterval(renewTimer);

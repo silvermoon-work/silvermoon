@@ -80,6 +80,44 @@ branch is not treated as the original worktree. Stop the Runner before changing
 storage roots; Silvermoon does not migrate or remove checkouts in the old
 ledger-local `.worktree` layout.
 
+## Multi-Session Collaboration
+
+Share one project ledger and one Runner. It does not matter which session starts
+the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
+`--task` intersect when combined. The workspace is the configured root (the
+source repository for a Git worktree), not a path prefix or the temporary
+checkout. Scope filters do not change permissions, dependencies or scheduling.
+
+For example, from the `api` repository, use the following commands as needed,
+not as an unconditional script. Replace task `15`, proposal `47` and cursor `48`
+with the values from your project. Approve only a gate your session is
+responsible for, after verifying the current proposal and obtaining explicit
+human confirmation in `confirmation.txt`.
+
+```sh
+silvermoon show-status --project demo --adapter copilot --workspace . --tag api
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
+silvermoon run --project demo --adapter copilot --if-not-running --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+```
+
+Invoke `run` when work needs advancing. The winner runs in the foreground (you
+can listen in another terminal); `already-running` is successful and does not
+change the owner's configuration. A maintenance lease using the same mutex is
+not a Runner: it blocks launch with `RUNNER_UNKNOWN` and its release does not
+emit `runner-stopped`. For paused, stale, or unknown states, ask the operator to
+verify the Runner; do not delete locks or resume implicitly.
+
+Continue with the last wait's `latestSeq`, including after `outcome:"timeout"`;
+check `runner` before waiting again. `outcome:"matched"` lists selected
+`reasons`, related `tasks` and open `gates`. You can stop listening after your
+task becomes terminal. An observed `runner-stopped` is project-wide even with an
+empty task scope; start again only if work remains. If the scope, selected
+events, ledger or adapter configuration changes, wait without a cursor for a new
+baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
+`wait-event` still waits for any new ledger event.
+
 ## Structure
 
 - Repository root (`silvermoon@1.0.0-rc.1`) — deliverable

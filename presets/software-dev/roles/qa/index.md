@@ -31,6 +31,15 @@ findings under the Worker review protocol.
   upgrading suggestions to blockers. Require blocking runtime evidence before
   sign-off when deployment is skipped.
 
+## Incremental Draft Rework
+
+Check the prior proposalId/CID and feedback before revising an isolated
+`prepare-draft` deliverable. Restore the relevant version from its immutable
+bundle if needed; change only affected passages and preserve unrelated files.
+For Wiki, use `prepare-wiki-draft` and submit local edits with
+`update-wiki --from <draftDir> --expected-cid <baseCid>`, never edit shared
+Wiki. Explain the reason and impact of any full rewrite in the summary.
+
 ## Recommended Context Sections
 
 1. Current Baseline

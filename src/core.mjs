@@ -2,8 +2,24 @@ export * from "./cid.mjs";
 export * from "./objects.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
-export * from "./soul.mjs";
-export * from "./preferences.mjs";
+export {
+  SOUL_FILENAME,
+  getUserSoulPath,
+  readUserSoulFile,
+  resolveSoul,
+  setSoul,
+} from "./soul.mjs";
+export {
+  preferencesError,
+  preparePreferencesUpdate,
+  resolvePreferences,
+  setPreferences,
+} from "./preferences.mjs";
+export {
+  parseInteractionExpectedCid,
+  prepareInteractionDocumentUpdate,
+  showInteractionDocument,
+} from "./interaction-documents.mjs";
 export * from "./doctor.mjs";
 export * from "./validate.mjs";
 export * from "./tower.mjs";
@@ -15,6 +31,7 @@ export {
 export {
   formatRunnerStatus,
   inspectRunner,
+  isConfirmedRunner,
   RUNNER_LOCK_FILENAME,
 } from "./runner-status.mjs";
 export * from "./context.mjs";
@@ -29,5 +46,6 @@ export {
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
 export * from "./dual-loop.mjs";
+export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";

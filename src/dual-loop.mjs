@@ -46,6 +46,136 @@ function buildNeedUserDedupKey({
   ].join("|");
 }
 
+function* planTaskActions(raw, ordered, adapter, maxRejections) {
+  for (const task of ordered) {
+    const stageIdx = task.tower?.stages.findIndex(
+      (stage, i) => !stage.skipped && !isStageConsensusValid(task, i),
+    );
+    if (stageIdx === undefined || stageIdx < 0) continue;
+
+    const stage = task.tower.stages[stageIdx];
+    const gate = (reason, role, fields) => ({
+      reason,
+      harness: adapter || null,
+      role,
+      taskId: task.id,
+      stageId: stage.stageId,
+      proposalId: stage.currentProposalId,
+      ...fields,
+    });
+    const incompleteBlocking = getBlockingChildren(raw, task.id).filter(
+      (child) => !isTerminalStatus(child.status),
+    );
+    if (
+      incompleteBlocking.length &&
+      stageIdx === getEffectiveWaitStageIndex(task)
+    ) {
+      const backlogChildIds = incompleteBlocking
+        .filter((child) => child.status === "backlog")
+        .map((child) => child.id);
+      if (backlogChildIds.length) {
+        yield {
+          gate: gate("child-awaiting-activation", null, {
+            backlogChildIds,
+            message: `Task ${task.id} stage "${stage.stageId}" is waiting on backlog blocking children: ${backlogChildIds.join(", ")}.`,
+          }),
+        };
+      }
+      continue;
+    }
+
+    const stageStatus = deriveStageStatus(task, stageIdx);
+    const rejectionCount = stage.reviews.filter(
+      (review) => review.decision === "rejected",
+    ).length;
+    if (stageStatus === "rejected" && rejectionCount >= maxRejections) {
+      yield {
+        gate: gate("max-rejections", stage.proposer, {
+          rejectionCount,
+          message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionCount} rejections; human intervention required.`,
+        }),
+      };
+      continue;
+    }
+
+    const entries = [];
+    const addDispatch = (action, role) => {
+      const bound = adapter ? resolveBoundModel(raw, adapter, role) : null;
+      if (bound && !bound.bound) {
+        entries.push({
+          gate: gate("missing-role-model", role, {
+            message: `No model bound in project ledger for harness="${adapter}", role="${role}". Run set-role-model or sync-role-models.`,
+          }),
+        });
+      } else {
+        entries.push({ action, role, model: bound?.model ?? null });
+      }
+    };
+    if (stageStatus === "pending" || stageStatus === "rejected") {
+      addDispatch("propose", stage.proposer);
+    } else if (stageStatus === "proposed") {
+      for (const approver of stage.approvers) {
+        if (
+          stage.reviews.some(
+            (r) =>
+              r.proposalId === stage.currentProposalId &&
+              r.approver === approver &&
+              r.decision === "approved",
+          )
+        )
+          continue;
+        if (approver === "user") {
+          entries.push({
+            gate: gate("user-approval", "user", {
+              message: `Task ${task.id} stage "${stage.stageId}" (proposalId=${stage.currentProposalId}) awaits user approval.`,
+            }),
+          });
+        } else {
+          addDispatch("review", approver);
+        }
+      }
+    }
+    yield { task, stageIdx, stage, stageStatus, entries };
+  }
+}
+
+function orderedReadyTasks(raw, activeTasks) {
+  const leaves = [];
+  const parents = [];
+  for (const task of activeTasks) {
+    if (
+      !(task.dependsOn || []).every((id) =>
+        isTerminalStatus(raw.tasks.get(String(id))?.status),
+      )
+    )
+      continue;
+    const hasIncompleteChild = getBlockingChildren(raw, task.id).some(
+      (child) => !isTerminalStatus(child.status),
+    );
+    (hasIncompleteChild ? parents : leaves).push(task);
+  }
+  return [...leaves, ...parents];
+}
+
+export function* projectTaskGates(raw, adapter) {
+  if (raw.runner.paused) return;
+  const active = [...raw.tasks.values()].filter(
+    (task) => task.status === "active",
+  );
+  for (const plan of planTaskActions(
+    raw,
+    orderedReadyTasks(raw, active),
+    adapter,
+    3,
+  )) {
+    if (plan.gate) yield plan.gate;
+    else
+      for (const entry of plan.entries) {
+        if (entry.gate) yield entry.gate;
+      }
+  }
+}
+
 /**
  * Compute next parallelizable dispatch packets and need-user items for the given `--adapter <harness>`.
  */
@@ -159,23 +289,6 @@ export async function computeNextAction(
     };
   }
 
-  // Filter active tasks whose dependencies are terminal; schedule leaves before parents.
-  const readyByDeps = activeIncomplete.filter((t) =>
-    (t.dependsOn || []).every((depId) =>
-      isTerminalStatus(state.tasks.get(String(depId))?.status),
-    ),
-  );
-  const leaves = [];
-  const parents = [];
-  for (const t of readyByDeps) {
-    const blocking = getBlockingChildren(state._raw, t.id).filter(
-      (c) => !isTerminalStatus(c.status),
-    );
-    if (blocking.length === 0) leaves.push(t);
-    else parents.push(t);
-  }
-  const ordered = [...leaves, ...parents];
-
   const parallelizable = [];
   const needUserItems = [];
   const seenNeedUserKeys = new Set();
@@ -188,65 +301,17 @@ export async function computeNextAction(
     }
   };
 
-  for (const task of ordered) {
-    if (!task.tower || !task.tower.stages?.length) continue;
-
-    // Find first active stage without valid consensus
-    let stageIdx = -1;
-    for (let i = 0; i < task.tower.stages.length; i += 1) {
-      if (task.tower.stages[i].skipped) continue;
-      if (!isStageConsensusValid(task, i)) {
-        stageIdx = i;
-        break;
-      }
-    }
-    if (stageIdx < 0) continue;
-
-    const stage = task.tower.stages[stageIdx];
-    const blockingChildren = getBlockingChildren(state._raw, task.id);
-    const incompleteBlocking = blockingChildren.filter(
-      (c) => !isTerminalStatus(c.status),
-    );
-    const effectiveGateIdx = getEffectiveWaitStageIndex(task);
-
-    // Check waitForChildren gate before dispatching
-    if (incompleteBlocking.length > 0 && stageIdx === effectiveGateIdx) {
-      const backlogChildren = incompleteBlocking.filter(
-        (c) => c.status === "backlog",
-      );
-      if (backlogChildren.length > 0) {
-        pushNeedUser({
-          reason: "child-awaiting-activation",
-          harness: adapter || null,
-          role: null,
-          taskId: task.id,
-          stageId: stage.stageId,
-          proposalId: stage.currentProposalId,
-          backlogChildIds: backlogChildren.map((c) => c.id),
-          message: `Task ${task.id} stage "${stage.stageId}" is waiting on backlog blocking children: ${backlogChildren.map((c) => c.id).join(", ")}.`,
-        });
-      }
-      // Do not dispatch gated stage while blocking children remain incomplete
+  for (const plan of planTaskActions(
+    state._raw,
+    orderedReadyTasks(state._raw, activeIncomplete),
+    adapter,
+    maxRejections,
+  )) {
+    if (plan.gate) {
+      pushNeedUser(plan.gate);
       continue;
     }
-
-    const stageStatus = deriveStageStatus(task, stageIdx);
-    const rejectionsCount = stage.reviews.filter(
-      (r) => r.decision === "rejected",
-    ).length;
-    if (stageStatus === "rejected" && rejectionsCount >= maxRejections) {
-      pushNeedUser({
-        reason: "max-rejections",
-        harness: adapter || null,
-        role: stage.proposer,
-        taskId: task.id,
-        stageId: stage.stageId,
-        proposalId: stage.currentProposalId,
-        rejectionCount: rejectionsCount,
-        message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionsCount} rejections; human intervention required.`,
-      });
-      continue;
-    }
+    const { task, stageIdx, stage, stageStatus, entries } = plan;
 
     // Build shared metadata for packets
     const towerRoadmap = task.tower.stages.map((s, idx) => ({
@@ -293,25 +358,8 @@ export async function computeNextAction(
       stageIdx,
     );
 
-    const makeDispatchPacket = async (action, role) => {
+    const makeDispatchPacket = async (action, role, model) => {
       const roleRec = state.roles.get(role);
-      let model = null;
-      if (adapter) {
-        const bound = resolveBoundModel(state, adapter, role);
-        if (!bound.bound) {
-          pushNeedUser({
-            reason: "missing-role-model",
-            harness: adapter,
-            role,
-            taskId: task.id,
-            stageId: stage.stageId,
-            proposalId: stage.currentProposalId,
-            message: `No model bound in project ledger for harness="${adapter}", role="${role}". Run set-role-model or sync-role-models.`,
-          });
-          return null;
-        }
-        model = bound.model;
-      }
 
       let roleObjectPath = null;
       if (roleRec?.cid) {
@@ -401,41 +449,26 @@ export async function computeNextAction(
       };
     };
 
-    if (stageStatus === "pending" || stageStatus === "rejected") {
-      const pkt = await makeDispatchPacket("propose", stage.proposer);
-      if (pkt) parallelizable.push(pkt);
-    } else if (stageStatus === "proposed") {
-      const propReviews = stage.reviews.filter(
-        (r) => r.proposalId === stage.currentProposalId,
-      );
-      const pendingApprovers = stage.approvers.filter(
-        (app) =>
-          !propReviews.some(
-            (r) => r.approver === app && r.decision === "approved",
-          ),
-      );
-      for (const app of pendingApprovers) {
-        if (app === "user") {
+    for (const entry of entries) {
+      if (entry.gate) {
+        if (entry.gate.reason === "user-approval") {
           const currentProp = stage.proposals.find(
             (p) => p.proposalId === stage.currentProposalId,
           );
           pushNeedUser({
-            reason: "user-approval",
-            harness: adapter || null,
-            role: "user",
-            taskId: task.id,
-            stageId: stage.stageId,
-            proposalId: stage.currentProposalId,
+            ...entry.gate,
             artifactCid: currentProp?.artifactCid || null,
             deliverablePath: currentProp
               ? await resolveObject(ledgerDir, currentProp.artifactCid)
               : null,
-            message: `Task ${task.id} stage "${stage.stageId}" (proposalId=${stage.currentProposalId}) awaits user approval.`,
           });
         } else {
-          const pkt = await makeDispatchPacket("review", app);
-          if (pkt) parallelizable.push(pkt);
+          pushNeedUser(entry.gate);
         }
+      } else {
+        parallelizable.push(
+          await makeDispatchPacket(entry.action, entry.role, entry.model),
+        );
       }
     }
   }

@@ -33,6 +33,15 @@ requirements and design invariants.
   re-review, verify blocker fixes and deferred IDs, links, and reasons in
   `04-implementation/index.md`; do not require suggested fixes for approval.
 
+## Incremental Draft Rework
+
+Check the prior proposalId/CID and feedback before revising an isolated
+`prepare-draft` deliverable. Restore the relevant version from its immutable
+bundle if needed; change only affected passages and preserve unrelated files.
+For Wiki, use `prepare-wiki-draft` and submit local edits with
+`update-wiki --from <draftDir> --expected-cid <baseCid>`, never edit shared
+Wiki. Explain the reason and impact of any full rewrite in the summary.
+
 ## Recommended Context Sections
 
 1. Current Baseline

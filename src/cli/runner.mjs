@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { collectUsage } from "../adapter-usage.mjs";
+import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
@@ -16,6 +19,8 @@ import {
   getLedgerLockPath,
   getLatestSeq,
   handleCliError,
+  inspectRunner,
+  isConfirmedRunner,
   loadLedgerState,
   markWorktreeInUse,
   parseArgs,
@@ -53,6 +58,7 @@ Options:
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
   --dry-run                Print resolved adapter & next computed action without executing
+  --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
   -h, --help               Show this help message
 `);
@@ -172,7 +178,7 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
   });
 }
 
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
+function classifyDispatchOutcome(pkt, eventsAfter, diagnostic) {
   const expectedTypes =
     pkt.action === "propose"
       ? new Set(["stage.proposed"])
@@ -192,22 +198,57 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
     };
   }
 
-  const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
   if (
-    combinedErr.includes("STALE_DISPATCH") ||
+    diagnostic.stale ||
     eventsAfter.some(
       (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId,
     )
   ) {
     return { outcome: "stale", matchedEvent: null };
   }
-  if (
-    combinedErr.includes("CHILDREN_INCOMPLETE") ||
-    combinedErr.includes("CONFLICT")
-  ) {
+  if (diagnostic.blocked) {
     return { outcome: "blocked", matchedEvent: null };
   }
   return { outcome: "failed", matchedEvent: null };
+}
+
+function runnerBlocked(runner, diagnostic) {
+  if (diagnostic && !runner.paused) {
+    runner = { ...runner, status: "unknown", running: null, diagnostic };
+  }
+  const state = runner.paused ? "paused" : runner.status;
+  return Object.assign(
+    new Error(`Runner state is ${state}; operator verification required.`),
+    { code: `RUNNER_${state.toUpperCase()}`, details: { runner } },
+  );
+}
+
+async function observeContendedRunner(observe) {
+  const deadline = performance.now() + 2_000;
+  while (true) {
+    const runner = observe();
+    if (runner.paused || runner.status === "stale") throw runnerBlocked(runner);
+    if (runner.status === "running") {
+      if (!isConfirmedRunner(runner)) {
+        throw runnerBlocked(runner, "runner-identity-unconfirmed");
+      }
+      return {
+        ok: true,
+        outcome: "already-running",
+        runner,
+        stepsExecuted: 0,
+        dispatches: [],
+      };
+    }
+    if (runner.status === "unknown" && runner.diagnostic !== "lock-changing") {
+      throw runnerBlocked(runner);
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw runnerBlocked(runner, "owner-unconfirmed");
+    }
+    await delay(Math.min(25, remaining));
+  }
 }
 
 export async function runRunnerCli(argv = process.argv.slice(2)) {
@@ -230,6 +271,15 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
+    const once = flags["if-not-running"] === true;
+    if (flags["if-not-running"] !== undefined && (!once || dryRun)) {
+      throw Object.assign(
+        new Error(
+          "--if-not-running must be used without a value and cannot be combined with --dry-run.",
+        ),
+        { code: "INVALID_ARGUMENT" },
+      );
+    }
 
     // Fail-fast read-only preflight before acquiring lease or dispatching workers
     const preflight = dryRun
@@ -301,10 +351,24 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
 
     const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
     const { check } = guardProjectAccess(ledgerDir);
+    const observe = () => {
+      check();
+      const runner = inspectRunner(
+        ledgerDir,
+        loadLedgerState(ledgerDir).runner,
+      );
+      check();
+      return runner;
+    };
 
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID,
+        );
         const dispatches = [];
         const reportedNeedUserKeys = new Set();
         const failedTaskIds = new Set();
@@ -411,6 +475,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
                 throw err;
               }
+              telemetry.reserve(batch.length);
               return batch.map((pkt) =>
                 spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage)),
               );
@@ -425,38 +490,57 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
-                  clearWorktreeInUse(ledgerDir, pkt),
-                );
-              }
-              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
-              const classification = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes,
+              const { diagnostic, ...usage } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
+                pkt.dispatchId,
+                runRes.signal !== null ||
+                  runRes.status !== 0 ||
+                  runRes.error !== null,
+                adapterInfo.source === "builtin",
               );
-              const record = {
-                dispatchId: pkt.dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                  await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
+                    clearWorktreeInUse(ledgerDir, pkt),
+                  );
+                }
+                const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
+                classification = classifyDispatchOutcome(
+                  pkt,
+                  eventsAfter,
+                  diagnostic,
+                );
+                if (
+                  classification.outcome === "failed" ||
+                  classification.outcome === "blocked"
+                ) {
+                  failedTaskIds.add(
+                    `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
+                  );
+                }
+              } finally {
+                record = telemetry.record(steps - batch.length + i, {
+                  dispatchId: pkt.dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage,
+                });
+              }
+              return {
+                ...record,
                 model: pkt.model,
-                outcome: classification.outcome,
                 matchedEvent: classification.matchedEvent,
-                exitCode: runRes.status,
                 error: runRes.error ? runRes.error.message : null,
               };
-              if (
-                classification.outcome === "failed" ||
-                classification.outcome === "blocked"
-              ) {
-                failedTaskIds.add(
-                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
-                );
-              }
-              return record;
             }),
           );
 
@@ -476,17 +560,32 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
 
         return {
           ok: true,
+          ...(once && { outcome: "started" }),
           adapter: adapterInfo.id,
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...telemetry.close(),
           ...(storageWarnings.length > 0 && { storageWarnings }),
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };
       },
       {
         timeoutMs: 2_000,
-        validate: check,
+        validate: once
+          ? () => {
+              const runner = observe();
+              if (runner.paused || runner.status !== "stopped") {
+                throw runnerBlocked(
+                  runner,
+                  runner.status === "running"
+                    ? "owner-mutex-mismatch"
+                    : undefined,
+                );
+              }
+            }
+          : check,
+        onContention: once ? () => observeContendedRunner(observe) : undefined,
         leaseMs: 60_000,
         renewIntervalMs: 5_000,
         runnerInfo: { adapter: adapterInfo.id, concurrency },

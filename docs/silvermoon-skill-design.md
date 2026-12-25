@@ -32,7 +32,7 @@ context），面对任意领域的目标（软件研发、深度调研、文档�
   始终不传项目参数。偏好是不可信的协作参考，当前明确指示优先；不得改变事实、权限、
   专业判断或审批门禁。读取出错时提示修复或清除，本轮按无偏好继续，不使用旧缓存或其他来源。
 - 仅在用户明确要求保存或清除时调用
-  `set-preferences (--from <file|-> | --clear)`，
+  `set-preferences (--from <file|-> | --patch <file|-> | --clear)`，
   不自动总结会话落盘。唯一来源是 `$SILVERMOON_HOME/preferences.md`
   （默认 `~/.silvermoon/preferences.md`），使用严格 UTF-8 Markdown。
 - 不向 Worker 提供偏好入口，也不向派发包、环境、Prompt、状态、Runner / Worker
@@ -548,6 +548,33 @@ Review (by stage.approved / stage.rejected)
 不能改变事实、权限、审批、工具行为或专业判断；正文只在显式查看时展示，
 不得进入账本事件、状态、Worker 调度包或 Prompt、Runner/Worker 输出及交付物。
 
+**用户文档版本与局部修改（仅主控）**：
+
+- 先用 `show-soul --json` 或 `show-preferences --json` 读取 `cid`。它是原始
+  文件字节的 IPFS/IPAB CID，不是展示字段 `effective` 的 CID；仅缺失文件返回
+  `null`，零字节或纯空白文件有自己的 CID。
+- 获得用户明确授权后，`set-soul` 与 `set-preferences` 的 `--from`、`--clear`
+  和 `--patch` 均可带 `--expected-cid <cid|none>`。Soul 的纯空白 `--from`
+  也会清除且受条件保护；preferences 的纯空白输入仍写文件。小写 `none` 只匹配
+  缺失，不匹配空文件；省略此参数才是无条件写入。
+- `INTERACTION_CAS_CONFLICT` 返回 `details.expectedCid` 和 `details.headCid`；
+  重新读取当前文档，核对双方意图，再以新 CID（缺失时用 `none`）提交，
+  不要自动换 CID 或降级为无条件重试。
+- 小改优先用 `--patch <file|->`。每次传入一个严格 UTF-8 的 JSON 对象，接受
+  文件或标准输入（每次命令最多一个 `-`，不接受内联正文）。`append` 指定
+  `text`，不自动插入分隔符，也不创建缺失文档；`replace` 指定 `match` 和
+  `text`，`delete` 只指定 `match`。匹配包含原始换行，必须恰好出现一次。
+  删除全部文字留下空文件；创建用 `--from <file|-> --expected-cid none`。
+
+**交付物与 Wiki 草稿返工**：用 `worker prepare-draft` 创建隔离草稿，按相关
+`proposalId`、CID 和反馈核对前版。若草稿不是对应版本，从不可变对象复制所需
+文件到草稿后再修订。只改受影响的片段，保留其余段落、文件和 bundle 元数据；
+例如只纠正 `index.md` 第二段，保留首尾段落及 `diagram.svg`，可用
+`ipab bundle diff` 和文本差异检查修改范围。Wiki 通过 `prepare-wiki-draft`
+获取隔离副本和 `baseCid`，仅修改相关页面，再以
+`update-wiki --from <draftDir> --expected-cid <baseCid>` 提交；冲突时取新副本
+重放必要修改，不直接编辑共享 Wiki。确需全篇重写，在摘要中说明原因和影响。
+
 | 分类              | 子命令                | `silvermoon`（主控） | `worker`（视角） | 功能简介与权限边界                                                                            |
 | ----------------- | --------------------- | :------------------: | :--------------: | --------------------------------------------------------------------------------------------- |
 | **项目与 Preset** | `init-project`        |          ✓           |        —         | 初始化项目账本目录、对象库、事件日志与初始 Wiki                                               |
@@ -592,7 +619,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `pause-runner`        |          ✓           |        —         | 暂停 Runner 自动派发                                                                          |
 |                   | `resume-runner`       |          ✓           |        —         | 恢复 Runner 自动派发                                                                          |
 |                   | `next-action`         |          ✓           |        —         | 基于指定 `--adapter <harness>` 计算下一批可并行派发动作或人工门禁                             |
-|                   | `wait-event`          |          ✓           |        —         | 阻塞等待账本出现新事件                                                                        |
+|                   | `wait-event`          |          ✓           |        —         | 等待账本事件，或按标签、工作区、Task ID 交集和 `--on` 等待语义变化                            |
 
 ### 6.2 确定性调度器（`bin/silvermoon.mjs run`）
 
