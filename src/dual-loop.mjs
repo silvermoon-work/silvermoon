@@ -13,12 +13,14 @@ import { resolveObject } from "./objects.mjs";
 import { taskPriorityRank } from "./task-priority.mjs";
 import {
   compareTaskIds,
+  currentStageIndex,
+  DISPATCH_FAILURE_THRESHOLD,
   deriveStageStatus,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
+  getIncompleteDependencies,
   getNearestActiveUpstreamConsensusId,
   getPendingDirectives,
-  isStageConsensusValid,
   isTerminalStatus,
 } from "./tower.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
@@ -50,6 +52,8 @@ function buildNeedUserDedupKey({
   taskId,
   stageId,
   proposalId,
+  action,
+  blockSeq,
 }) {
   return [
     reason || "",
@@ -58,15 +62,58 @@ function buildNeedUserDedupKey({
     taskId || "",
     stageId || "",
     proposalId ?? "",
+    action ?? "",
+    blockSeq ?? "",
   ].join("|");
+}
+
+function* projectDispatchBlocks(raw, adapter) {
+  for (const task of raw.tasks.values()) {
+    const block = task.stageBlock;
+    if (task.status !== "active" || !block) continue;
+    const stage = task.tower.stages[currentStageIndex(task)];
+    if (stage?.stageId !== block.stageId) continue;
+    const target = block.targetStageId ?? stage.stageId;
+    const failure = task.dispatchFailure;
+    const exitDetail = failure?.signal
+      ? ` (signal ${failure.signal})`
+      : failure?.exitCode != null
+        ? ` (exit ${failure.exitCode})`
+        : "";
+    yield {
+      taskId: task.id,
+      stageId: stage.stageId,
+      action: block.action,
+      reason: block.source,
+      role: block.role,
+      proposalId: stage.currentProposalId,
+      harness: adapter || null,
+      blockSeq: block.seq,
+      targetStageId: block.targetStageId,
+      message:
+        block.source === "worker-blocked"
+          ? Array.from(block.reason, (char) => {
+              const code = char.charCodeAt(0);
+              return (code < 32 && code !== 9 && code !== 10) ||
+                (code >= 127 && code <= 159)
+                ? `\\u${code.toString(16).padStart(4, "0")}`
+                : char;
+            }).join("")
+          : `Task ${task.id} stage "${stage.stageId}" (${block.action}) stalled after ${DISPATCH_FAILURE_THRESHOLD} attempts; last outcome: ${block.lastOutcome}${exitDetail}.`,
+      nextStep: `Verify the cause, then use reopen-stage --task ${task.id} --stage ${target} --reason <file|->.`,
+      ...(block.source === "dispatch-stalled" && {
+        attempts: DISPATCH_FAILURE_THRESHOLD,
+        threshold: DISPATCH_FAILURE_THRESHOLD,
+        lastOutcome: block.lastOutcome,
+      }),
+    };
+  }
 }
 
 function* planTaskActions(raw, ordered, adapter, maxRejections) {
   for (const task of ordered) {
-    const stageIdx = task.tower?.stages.findIndex(
-      (stage, i) => !stage.skipped && !isStageConsensusValid(task, i),
-    );
-    if (stageIdx === undefined || stageIdx < 0) continue;
+    const stageIdx = currentStageIndex(task);
+    if (stageIdx < 0) continue;
 
     const stage = task.tower.stages[stageIdx];
     const gate = (reason, role, fields) => ({
@@ -115,6 +162,11 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
 
     const entries = [];
     const addDispatch = (action, role) => {
+      if (
+        task.stageBlock?.stageId === stage.stageId &&
+        task.stageBlock.action === action
+      )
+        return;
       const bound = adapter ? resolveBoundModel(raw, adapter, role) : null;
       if (bound && !bound.bound) {
         entries.push({
@@ -154,16 +206,10 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
   }
 }
 
-function orderedReadyTasks(raw, activeTasks) {
+function orderedReadyTasks(raw, readyTasks) {
   const leaves = [];
   const parents = [];
-  for (const task of activeTasks) {
-    if (
-      !(task.dependsOn || []).every((id) =>
-        isTerminalStatus(raw.tasks.get(String(id))?.status),
-      )
-    )
-      continue;
+  for (const task of readyTasks) {
     const hasIncompleteChild = getBlockingChildren(raw, task.id).some(
       (child) => !isTerminalStatus(child.status),
     );
@@ -173,9 +219,11 @@ function orderedReadyTasks(raw, activeTasks) {
 }
 
 export function* projectTaskGates(raw, adapter) {
+  yield* projectDispatchBlocks(raw, adapter);
   if (raw.runner.paused) return;
   const active = [...raw.tasks.values()].filter(
-    (task) => task.status === "active",
+    (task) =>
+      task.status === "active" && !getIncompleteDependencies(raw, task).length,
   );
   for (const plan of planTaskActions(
     raw,
@@ -207,6 +255,9 @@ export async function computeNextAction(
 ) {
   const ledgerDir = ledgerPath && resolve(ledgerPath);
   const latestSeq = state.latestSeq ?? state.eventCount ?? 0;
+  const dispatchBlocks = [...projectDispatchBlocks(state._raw, adapter)].map(
+    (item) => ({ ...item, dedupKey: buildNeedUserDedupKey(item) }),
+  );
 
   if (state.runner?.paused) {
     return {
@@ -214,7 +265,8 @@ export async function computeNextAction(
       reason: state.runner.reason || "Paused by silvermoon",
       latestSeq,
       parallelizable: [],
-      needUserItems: [],
+      needUserItems: dispatchBlocks,
+      dependencyBlocks: [],
     };
   }
 
@@ -244,7 +296,8 @@ export async function computeNextAction(
         message: err.message,
         latestSeq,
         parallelizable: [],
-        needUserItems: [item],
+        needUserItems: [...dispatchBlocks, item],
+        dependencyBlocks: [],
       };
     }
   }
@@ -262,6 +315,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [],
+      dependencyBlocks: [],
     };
   }
 
@@ -276,6 +330,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [],
+      dependencyBlocks: [],
     };
   }
 
@@ -301,12 +356,23 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [item],
+      dependencyBlocks: [],
     };
   }
 
   const parallelizable = [];
-  const needUserItems = [];
-  const seenNeedUserKeys = new Set();
+  const needUserItems = [...dispatchBlocks];
+  const dependencyBlocks = [];
+  const readyTasks = [];
+  for (const task of activeIncomplete) {
+    const incompleteDeps = getIncompleteDependencies(state, task);
+    if (incompleteDeps.length) {
+      dependencyBlocks.push({ taskId: task.id, incompleteDeps });
+    } else {
+      readyTasks.push(task);
+    }
+  }
+  const seenNeedUserKeys = new Set(dispatchBlocks.map((item) => item.dedupKey));
 
   const pushNeedUser = (item) => {
     const key = buildNeedUserDedupKey(item);
@@ -318,7 +384,7 @@ export async function computeNextAction(
 
   for (const plan of planTaskActions(
     state._raw,
-    orderedReadyTasks(state._raw, activeIncomplete),
+    orderedReadyTasks(state._raw, readyTasks),
     adapter,
     maxRejections,
   )) {
@@ -468,6 +534,9 @@ export async function computeNextAction(
         currentArtifactCid: currentProp?.artifactCid || null,
         currentDeliverablePath,
         rejectionReason: latestRejection,
+        ...(task.latestReopen?.stageId === stage.stageId && {
+          latestReopen: task.latestReopen,
+        }),
         pendingDirectives,
       };
     };
@@ -508,6 +577,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable,
       needUserItems,
+      dependencyBlocks,
     };
   }
 
@@ -520,6 +590,7 @@ export async function computeNextAction(
     latestSeq,
     parallelizable: [],
     needUserItems,
+    dependencyBlocks,
   };
 }
 

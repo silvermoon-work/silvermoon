@@ -2,7 +2,7 @@
 
 // src/cli/silvermoon.mjs
 import { readFileSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
 import {
@@ -26,30 +26,30 @@ import {
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
   formatRunnerStatus,
-  getFlagArray as getFlagArray2,
   getFlagBool as getFlagBool2,
   getFlagInt as getFlagInt3,
   getFlagString as getFlagString3,
   getLatestSeq as getLatestSeq2,
-  getStrictOptionalString,
-  getTaskTagList as getTaskTagList2,
+  getStrictOptionalString as getStrictOptionalString3,
+  readRepeatableOptions as readRepeatableOptions2,
   handleCliError as handleCliError3,
   importPreset,
   initProject,
   insertStage,
   inspectRunner as inspectRunner2,
-  isCanonicalTaskId,
+  isCanonicalTaskId as isCanonicalTaskId2,
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
-  parseArgs as parseArgs3,
+  parseArgs as parseArgs4,
+  parseInteractionExpectedCid,
   parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
   planTextInputs as planTextInputs2,
   preferencesError,
-  preparePreferencesUpdate,
+  prepareInteractionDocumentUpdate,
   prepareWikiDraft as prepareWikiDraft2,
   printOutput as printOutput3,
   pruneTaskWorktree,
@@ -57,13 +57,12 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
+  reopenStage,
   resolveAdapter as resolveAdapter2,
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir2,
   resolveObject,
   requireLedger as requireLedger2,
-  resolvePreferences,
-  resolveSoul,
   resolveStorage as resolveStorage2,
   restoreProject,
   resumeRunner,
@@ -71,11 +70,12 @@ import {
   runDoctor as runDoctor2,
   selectListedTasks as selectListedTasks2,
   setRoleModel,
-  setSoul,
   setStageApprovers as setStageApprovers2,
+  setTaskDeps,
   setTaskPriority,
   setTower,
   setWorkspace,
+  showInteractionDocument,
   slugifyProjectName,
   storageError,
   syncRoleModels,
@@ -88,9 +88,426 @@ import {
 
 // src/cli/runner.mjs
 import { spawn } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join as join2, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+
+// src/usage.mjs
+var metrics = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "billing_units"
+];
+var premiumRequests = "copilot.premium_request.v1";
+var usageSchema = "silvermoon/runner-usage@1";
+var usageLimit = 64 * 1024;
+var metricMap = (fn) => Object.fromEntries(metrics.map((metric) => [metric, fn(metric)]));
+var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var own = (value, key) => isRecord(value) && Object.hasOwn(value, key) ? value[key] : void 0;
+var validValue = (metric, value) => typeof value === "number" && value >= 0 && (metric === "billing_units" ? Number.isFinite(value) : Number.isSafeInteger(value));
+function normalizeUsage(raw, { aliases = {}, billingUnit = null, source = "no-report" } = {}) {
+  const usage2 = metricMap((metric) => {
+    const values = [metric, ...aliases[metric] ?? []].map((key) => own(raw, key)).filter((value) => value !== void 0 && value !== null);
+    return values.length && validValue(metric, values[0]) && values.every((value) => value === values[0]) ? values[0] : null;
+  });
+  return {
+    usage: usage2,
+    state: metricMap(
+      (metric) => usage2[metric] === null ? "unknown" : "complete"
+    ),
+    billingUnit: usage2.billing_units === null ? null : billingUnit,
+    source
+  };
+}
+function summarizePart(part, sourceId) {
+  return {
+    values: part.usage,
+    coverage: metricMap((metric) => ({
+      state: part.state[metric],
+      known: Number(part.usage[metric] !== null),
+      expected: 1
+    })),
+    billingParts: part.usage.billing_units === null ? [] : [
+      {
+        unit: part.billingUnit,
+        value: part.usage.billing_units,
+        sourceId
+      }
+    ],
+    diagnostics: []
+  };
+}
+function aggregateUsage(parts, expectedExtra = 0) {
+  const values = {};
+  const coverage = {};
+  const diagnostics = new Set(parts.flatMap((part) => part.diagnostics));
+  const billingParts = parts.flatMap((part) => part.billingParts);
+  for (const metric of metrics) {
+    let expected = expectedExtra;
+    let known = 0;
+    let sum = 0;
+    let partial = false;
+    let unavailable = false;
+    for (const part of parts) {
+      const item = part.coverage[metric];
+      known += item.known;
+      expected = expected === null || item.expected === null ? null : expected + item.expected;
+      partial ||= item.state === "partial";
+      unavailable ||= item.state === "incomparable" || item.known > 0 && part.values[metric] === null;
+      sum += part.values[metric] ?? 0;
+    }
+    const incomparable = metric === "billing_units" && (parts.some((part) => part.coverage[metric].state === "incomparable") || billingParts.length > 1 && (!billingParts[0].unit || billingParts.some(({ unit }) => unit !== billingParts[0].unit)));
+    const overflow = !validValue(metric, sum);
+    if (overflow) diagnostics.add(`overflow:${metric}`);
+    const state = incomparable ? "incomparable" : overflow || unavailable || known === 0 && expected !== 0 ? "unknown" : partial || expected !== known ? "partial" : "complete";
+    values[metric] = state === "unknown" || state === "incomparable" ? null : sum;
+    coverage[metric] = { state, known, expected };
+  }
+  return {
+    values,
+    coverage,
+    billingParts,
+    diagnostics: [...diagnostics].sort()
+  };
+}
+
+// src/adapter-usage.mjs
+var limit = 1024 * 1024;
+var prefix = "SILVERMOON_USAGE ";
+var copilotAliases = {
+  input_tokens: ["inputTokens"],
+  output_tokens: ["outputTokens"],
+  cache_read_tokens: ["cacheReadTokens"],
+  billing_units: ["premiumRequests", "totalPremiumRequests"]
+};
+function parseRecord(text) {
+  if (!text.startsWith("{") || Buffer.byteLength(text) > limit) return null;
+  try {
+    const value = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+function* frames(text) {
+  const document = text.length <= limit && parseRecord(text.trim());
+  if (document) {
+    yield { raw: document, line: text, protocol: false, document: true };
+    return;
+  }
+  for (let start = 0; start < text.length; ) {
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline;
+    const line = text.slice(start, end);
+    start = end + 1;
+    const trimmed = line.trim();
+    const protocol = trimmed.startsWith(prefix);
+    const body = protocol ? trimmed.slice(prefix.length).trim() : trimmed;
+    const oversized = body.startsWith("{") && (body.length > limit || Buffer.byteLength(body) > limit);
+    yield {
+      raw: oversized ? null : parseRecord(body),
+      line,
+      protocol,
+      oversized
+    };
+  }
+}
+var nested = (record) => [record, record.data].some(
+  (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
+);
+var strings = (...values) => values.filter((x) => typeof x === "string");
+function copilotUsage(usage2, source) {
+  return normalizeUsage(usage2, {
+    aliases: copilotAliases,
+    billingUnit: own(usage2, "billing_units") == null ? premiumRequests : null,
+    source
+  });
+}
+function consensus(parts, source) {
+  const result = normalizeUsage(null, { source });
+  const first = parts[0];
+  if (!first) return result;
+  for (const metric of metrics) {
+    if (parts.every(
+      (part) => part.usage[metric] === first.usage[metric] && (metric !== "billing_units" || part.billingUnit === first.billingUnit)
+    )) {
+      result.usage[metric] = first.usage[metric];
+      result.state[metric] = first.state[metric];
+    }
+  }
+  if (result.usage.billing_units !== null)
+    result.billingUnit = first.billingUnit;
+  return result;
+}
+function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin = ["copilot", "claude", "codex"].includes(adapter)) {
+  const finals = [];
+  const updates = [];
+  const turns = /* @__PURE__ */ new Map();
+  let stale = false;
+  let blocked = false;
+  let lastAgentMessage = "";
+  let terminalReply = false;
+  const diagnose = (...texts) => {
+    for (const text of strings(...texts)) {
+      stale ||= text.includes("STALE_DISPATCH");
+      blocked ||= text.includes("CHILDREN_INCOMPLETE") || text.includes("CONFLICT");
+    }
+  };
+  let oversized = false;
+  let dispatchMismatch = false;
+  let sessionId;
+  for (const text of [stdout, stderr]) {
+    let turn = 0;
+    let activeTurnId;
+    let completed = true;
+    for (const { raw, line, protocol, document, oversized: large } of frames(
+      text
+    )) {
+      oversized ||= large;
+      if (large || protocol && !builtin && !raw) continue;
+      if (!raw) {
+        diagnose(line);
+        continue;
+      }
+      if (!builtin) {
+        const usageFrame = (document || protocol) && isRecord(raw.usage) && Object.keys(raw).every(
+          (key) => ["usage", "billingUnit", "dispatchId"].includes(key)
+        );
+        if (usageFrame && (!Object.hasOwn(raw, "dispatchId") || raw.dispatchId === dispatchId)) {
+          const unit = raw.billingUnit;
+          finals.push(
+            normalizeUsage(raw.usage, {
+              billingUnit: typeof unit === "string" && /^[a-z0-9._-]{1,80}$/i.test(unit) ? `custom:${adapter}:${unit}` : null,
+              source: "custom"
+            })
+          );
+        } else if (usageFrame) {
+          dispatchMismatch = true;
+        } else if (!protocol) {
+          diagnose(line);
+        }
+        continue;
+      }
+      if ([raw, raw.data].some(
+        (value) => isRecord(value) && Object.hasOwn(value, "dispatchId") && value.dispatchId !== dispatchId
+      )) {
+        dispatchMismatch = true;
+        continue;
+      }
+      const type = raw.type ?? raw.kind;
+      if (typeof type !== "string") {
+        diagnose(line);
+        continue;
+      }
+      if (nested(raw)) continue;
+      if (adapter === "copilot") {
+        const eventSession = raw.sessionId ?? raw.data?.sessionId;
+        if (type === "session.start" && typeof eventSession === "string")
+          sessionId ??= eventSession;
+        if (sessionId && eventSession && sessionId !== eventSession) continue;
+      }
+      if (type === "error" || type === "turn.failed") {
+        diagnose(raw.message, raw.error?.message, raw.data?.message, raw.error);
+      }
+      if (adapter === "codex") {
+        const id = strings(raw.turn_id, raw.turnId, raw.id).find(Boolean);
+        if (type === "turn.started") {
+          if (completed) {
+            turn += 1;
+            activeTurnId = void 0;
+          }
+          activeTurnId = id ?? activeTurnId;
+          completed = false;
+        }
+        if (type === "turn.completed") {
+          activeTurnId = id ?? activeTurnId;
+          const key = activeTurnId ? `id:${activeTurnId}` : `turn:${turn}`;
+          if (!turns.has(key)) turns.set(key, []);
+          if (isRecord(raw.usage))
+            turns.get(key).push(
+              normalizeUsage(raw.usage, {
+                aliases: { cache_read_tokens: ["cached_input_tokens"] },
+                source: "codex.turn"
+              })
+            );
+          completed = true;
+        }
+        if (type === "item.completed" && raw.item?.type === "agent_message") {
+          if (typeof raw.item.text === "string")
+            lastAgentMessage = raw.item.text;
+        }
+      } else if (type === "result" || adapter === "copilot" && type === "final") {
+        const reply = strings(
+          raw.result,
+          raw.text,
+          raw.content,
+          raw.message,
+          raw.data?.content,
+          raw.data?.result
+        );
+        terminalReply ||= reply.some((text2) => text2.trim() !== "");
+        diagnose(...reply);
+        const usage2 = raw.usage ?? raw.data?.usage;
+        if (isRecord(usage2))
+          finals.push(
+            adapter === "copilot" ? copilotUsage(usage2, "copilot.result") : normalizeUsage(usage2, {
+              aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
+              source: "claude.result"
+            })
+          );
+      } else if (adapter === "copilot" && type === "usage") {
+        updates.push(
+          copilotUsage(raw.usage ?? raw.data?.usage ?? raw, "copilot.usage")
+        );
+      } else if (adapter === "copilot" && (type === "assistant.message" || type === "assistant_message")) {
+        lastAgentMessage = strings(raw.data?.content, raw.text, raw.content)[0] ?? lastAgentMessage;
+      }
+    }
+  }
+  let part;
+  if (builtin && adapter === "codex" && turns.size) {
+    const summary = aggregateUsage(
+      [...turns.values()].map(
+        (values, i) => summarizePart(consensus(values, "codex.turn"), String(i))
+      )
+    );
+    part = {
+      usage: summary.values,
+      state: metricMap(
+        (metric) => summary.values[metric] === null ? "unknown" : interrupted || oversized ? "partial" : summary.coverage[metric].state
+      ),
+      source: summary.diagnostics.length ? "codex.overflow" : "codex.turn",
+      billingUnit: null
+    };
+  } else {
+    const candidates = finals.length ? finals : builtin && adapter === "copilot" ? updates : [];
+    part = consensus(
+      candidates,
+      candidates[0]?.source ?? (oversized ? "frame-limit" : dispatchMismatch ? "dispatch-mismatch" : "no-report")
+    );
+    if (oversized || interrupted && !finals.length) {
+      for (const metric of metrics)
+        if (part.usage[metric] !== null) part.state[metric] = "partial";
+    }
+  }
+  if (builtin && (adapter === "codex" || adapter === "copilot" && !terminalReply))
+    diagnose(lastAgentMessage);
+  return { ...part, diagnostic: { stale, blocked } };
+}
+
+// src/runner-usage.mjs
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { join } from "node:path";
+function ensureDirectory(path) {
+  try {
+    mkdirSync(path);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  if (!lstatSync(path).isDirectory()) throw new Error("Not a directory");
+}
+function atomicJson(dir, name, value, limit2 = usageLimit) {
+  const json = JSON.stringify(value);
+  if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
+  const tmp = join(dir, `.${randomUUID()}.tmp`);
+  const fd = openSync(tmp, "wx");
+  try {
+    try {
+      writeFileSync(fd, json);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, join(dir, name));
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+function startRunnerUsage(ledgerDir, adapter, evalId) {
+  const runnerRunId = randomUUID();
+  const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
+  const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
+  const parent = join(ledgerDir, "telemetry");
+  const root = join(parent, "runner");
+  const dir = join(root, runnerRunId);
+  const warnings = /* @__PURE__ */ new Set();
+  const parts = [];
+  let enabled = false;
+  let attemptCount = 0;
+  function persist(operation, write) {
+    try {
+      write();
+    } catch (error) {
+      const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
+      warnings.add(warning);
+    }
+  }
+  const summary = () => {
+    const observed = parts.filter(Boolean);
+    return aggregateUsage(observed, attemptCount - observed.length);
+  };
+  const manifest = (closed, usageSummary) => {
+    if (enabled)
+      persist(
+        "manifest",
+        () => atomicJson(
+          dir,
+          "run.json",
+          { ...identity, closed, attemptCount, usageSummary },
+          32 * 1024 * 1024
+        )
+      );
+  };
+  persist("initialize", () => {
+    ensureDirectory(parent);
+    ensureDirectory(root);
+    mkdirSync(dir);
+    enabled = true;
+    manifest(false, aggregateUsage([], null));
+  });
+  return {
+    reserve(count) {
+      attemptCount += count;
+      manifest(false, aggregateUsage([], null));
+    },
+    record(attemptIndex, fields) {
+      const record = { ...identity, attemptIndex, ...fields };
+      parts[attemptIndex] = summarizePart(
+        record,
+        `${runnerRunId}:${attemptIndex}`
+      );
+      if (enabled)
+        persist(
+          "attempt",
+          () => atomicJson(dir, `${attemptIndex}.json`, record)
+        );
+      return record;
+    },
+    close() {
+      const usageSummary = summary();
+      manifest(true, usageSummary);
+      return {
+        runnerRunId,
+        usageSummary,
+        ...warnings.size && { usageWarnings: [...warnings] }
+      };
+    }
+  };
+}
+
+// src/cli/runner.mjs
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
@@ -113,7 +530,9 @@ import {
   parseArgs,
   parseRoleSkillIssue,
   printOutput,
-  readEventsAfter,
+  registerActiveDispatch,
+  clearActiveDispatch,
+  settleWorkerDispatch,
   resolveAdapter,
   requireLedger,
   resolveStorage,
@@ -148,8 +567,9 @@ Options:
   -h, --help               Show this help message
 `);
 }
-function buildChildEnv(pkt, storage) {
-  const preconditions = {
+function dispatchPreconditions(pkt, dispatchStartSeq) {
+  return {
+    dispatchStartSeq,
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
@@ -165,6 +585,8 @@ function buildChildEnv(pkt, storage) {
     workspaceRevision: pkt.workspaceRevision,
     directiveWatermarkSeq: pkt.directiveWatermarkSeq
   };
+}
+function buildChildEnv(pkt, storage, preconditions) {
   return {
     ...process.env,
     SILVERMOON_HOME: storage.paths.configHome.path,
@@ -248,29 +670,6 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
     } catch {
     }
   });
-}
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
-  const expectedTypes = pkt.action === "propose" ? /* @__PURE__ */ new Set(["stage.proposed"]) : /* @__PURE__ */ new Set(["stage.approved", "stage.rejected"]);
-  const matched = eventsAfter.find(
-    (ev) => expectedTypes.has(ev.type) && ev.payload?.dispatchId === pkt.dispatchId && String(ev.payload?.taskId) === String(pkt.taskId) && ev.payload?.stageId === pkt.stageId
-  );
-  if (matched) {
-    return {
-      outcome: "completed",
-      matchedEvent: { seq: matched.seq, type: matched.type }
-    };
-  }
-  const combinedErr = `${runResult.stderr}
-${runResult.stdout}`;
-  if (combinedErr.includes("STALE_DISPATCH") || eventsAfter.some(
-    (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId
-  )) {
-    return { outcome: "stale", matchedEvent: null };
-  }
-  if (combinedErr.includes("CHILDREN_INCOMPLETE") || combinedErr.includes("CONFLICT")) {
-    return { outcome: "blocked", matchedEvent: null };
-  }
-  return { outcome: "failed", matchedEvent: null };
 }
 function runnerBlocked(runner, diagnostic) {
   if (diagnostic && !runner.paused) {
@@ -398,7 +797,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
       });
       return;
     }
-    const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
+    const runnerLockPath = join2(ledgerDir, RUNNER_LOCK_FILENAME);
     const { check } = guardProjectAccess(ledgerDir);
     const observe = () => {
       check();
@@ -411,23 +810,32 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
     };
     const summary = await withExclusiveLock(
       runnerLockPath,
-      async () => {
+      async ({ ownerToken }) => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID
+        );
         const dispatches = [];
         const reportedNeedUserKeys = /* @__PURE__ */ new Set();
-        const failedTaskIds = /* @__PURE__ */ new Set();
         let steps = 0;
         let stopReason = "done";
+        let needUserItems = [];
+        const reportGates = (next) => {
+          needUserItems = next.needUserItems;
+          for (const item of next.needUserItems) {
+            if (reportedNeedUserKeys.has(item.dedupKey)) continue;
+            reportedNeedUserKeys.add(item.dedupKey);
+            if (!flags.json)
+              console.log(
+                `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`
+              );
+          }
+        };
         while (steps < maxSteps) {
           const state = loadLedgerState(ledgerDir);
           const next = await computeNextAction(state, planOptions);
-          for (const item of next.needUserItems || []) {
-            if (!reportedNeedUserKeys.has(item.dedupKey)) {
-              reportedNeedUserKeys.add(item.dedupKey);
-              if (!flags.json) {
-                console.log(`[need-user:${item.reason}] ${item.message}`);
-              }
-            }
-          }
+          reportGates(next);
           if (next.kind === "done") {
             stopReason = "done";
             break;
@@ -438,17 +846,11 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             await waitForLedgerEvent(ledgerDir, next.latestSeq);
             continue;
           }
-          const candidates = (next.parallelizable || []).filter(
-            (pkt) => !failedTaskIds.has(
-              `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
-            )
-          );
+          const candidates = next.parallelizable;
           if (candidates.length === 0) {
             stopReason = next.reason || "need-user";
             if (!watchMode) break;
-            const prevSeq = getLatestSeq(ledgerDir);
-            await waitForLedgerEvent(ledgerDir, prevSeq);
-            failedTaskIds.clear();
+            await waitForLedgerEvent(ledgerDir, next.latestSeq);
             continue;
           }
           const batch = [];
@@ -465,6 +867,9 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             batch.push(pkt);
           }
           if (onBeforeBatchLock) await onBeforeBatchLock(next.latestSeq, batch);
+          const preconditions = batch.map(
+            (pkt) => dispatchPreconditions(pkt, next.latestSeq)
+          );
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
             async () => {
@@ -491,59 +896,87 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                 pkt.workspace = workspace;
               }
               const marked = [];
+              const registered = [];
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
+                for (const pre of preconditions) {
+                  registerActiveDispatch(ledgerDir, pre, ownerToken);
+                  registered.push(pre);
+                }
+                telemetry.reserve(batch.length);
               } catch (err) {
+                for (const pre of registered) {
+                  clearActiveDispatch(
+                    ledgerDir,
+                    pre.taskId,
+                    pre.dispatchId,
+                    ownerToken
+                  );
+                }
                 for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
                 throw err;
               }
               return batch.map(
-                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage))
+                (pkt, i) => spawnAdapter(
+                  adapterInfo,
+                  pkt,
+                  buildChildEnv(pkt, storage, preconditions[i])
+                )
               );
             }
           );
-          if (!launches) {
-            failedTaskIds.clear();
-            continue;
-          }
+          if (!launches) continue;
           steps += batch.length;
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(
-                  getLedgerLockPath(ledgerDir),
-                  () => clearWorktreeInUse(ledgerDir, pkt)
-                );
-              }
-              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
-              const classification = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes
+              const { diagnostic, ...usage2 } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
+                pkt.dispatchId,
+                runRes.signal !== null || runRes.status !== 0 || runRes.error !== null,
+                adapterInfo.source === "builtin"
               );
-              const record = {
-                dispatchId: pkt.dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                classification = await settleWorkerDispatch({
+                  ledgerDir,
+                  preconditions: preconditions[i],
+                  ownerToken,
+                  diagnostic,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  onExit: () => {
+                    if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                      clearWorktreeInUse(ledgerDir, pkt);
+                    }
+                  }
+                });
+              } finally {
+                record = telemetry.record(steps - batch.length + i, {
+                  dispatchId: pkt.dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage2
+                });
+              }
+              return {
+                ...record,
                 model: pkt.model,
-                outcome: classification.outcome,
                 matchedEvent: classification.matchedEvent,
-                exitCode: runRes.status,
                 error: runRes.error ? runRes.error.message : null
               };
-              if (classification.outcome === "failed" || classification.outcome === "blocked") {
-                failedTaskIds.add(
-                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
-                );
-              }
-              return record;
             })
           );
           for (const result of results) {
@@ -554,6 +987,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
         if (steps >= maxSteps && stopReason === "done") {
           const finalState = loadLedgerState(ledgerDir);
           const finalNext = await computeNextAction(finalState, planOptions);
+          reportGates(finalNext);
           if (finalNext.kind !== "done") {
             stopReason = "max-steps";
           }
@@ -565,6 +999,8 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          needUserItems,
+          ...telemetry.close(),
           ...storageWarnings.length > 0 && { storageWarnings },
           reportedNeedUserCount: reportedNeedUserKeys.size
         };
@@ -590,6 +1026,171 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
   } catch (err) {
     handleCliError(flags, err);
   }
+}
+
+// src/cli/serve.mjs
+import { isIP } from "node:net";
+import { parseArgs as parseArgs2 } from "node:util";
+import {
+  decodeStrictUtf8,
+  digestToken,
+  getDefaultProjectsDir,
+  isLoopback,
+  MAX_TOKEN_BYTES,
+  readRegularFile,
+  startStatusServer,
+  validBearerToken
+} from "../lib/core.mjs";
+var usage = "Usage: silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]";
+function parse(argv) {
+  const { values, tokens } = parseArgs2({
+    args: argv,
+    options: {
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "8787" },
+      token: { type: "string" },
+      help: { type: "boolean", short: "h" }
+    },
+    tokens: true
+  });
+  const names = /* @__PURE__ */ new Set();
+  for (const token of tokens) {
+    if (token.kind !== "option" || names.has(token.name)) {
+      throw new Error("Invalid serve options.");
+    }
+    names.add(token.name);
+  }
+  const { host, port } = values;
+  if (!isIP(host) || host.includes("%") || !/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error("Invalid host or port.");
+  }
+  return { ...values, port: Number(port) };
+}
+async function readStdinToken() {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    if (length > MAX_TOKEN_BYTES) throw new Error("Token is too large.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+async function readToken(source) {
+  const bytes = source === "-" ? await readStdinToken() : readRegularFile(source, { limit: MAX_TOKEN_BYTES });
+  if (bytes.subarray(0, 3).equals(Buffer.from([239, 187, 191]))) {
+    throw new Error("Token source contains a BOM.");
+  }
+  const text = decodeStrictUtf8(bytes).replace(/\r?\n$/, "");
+  if (!validBearerToken(text)) throw new Error("Invalid Bearer token.");
+  return digestToken(text);
+}
+async function runServeCli(argv) {
+  function fail(message) {
+    console.error(`silvermoon serve: ${message}`);
+    process.exitCode = 1;
+  }
+  let options;
+  try {
+    options = parse(argv);
+  } catch {
+    return fail(`invalid arguments. ${usage}`);
+  }
+  if (options.help) {
+    console.log(`${usage}
+  --help, -h   Show this help.`);
+    return;
+  }
+  let tokenDigest;
+  if (options.token !== void 0) {
+    try {
+      tokenDigest = await readToken(options.token);
+    } catch {
+      return fail("invalid or unreadable token source.");
+    }
+  }
+  let projectsDir;
+  try {
+    projectsDir = getDefaultProjectsDir();
+  } catch {
+    return fail("invalid Silvermoon storage configuration.");
+  }
+  let service;
+  function stop() {
+    void service.close().finally(removeSignals);
+  }
+  function removeSignals() {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+  try {
+    service = await startStatusServer({
+      host: options.host,
+      port: options.port,
+      projectsDir,
+      tokenDigest,
+      onError() {
+        fail("HTTP server failed.");
+        stop();
+      }
+    });
+  } catch (error) {
+    const reasons = {
+      EADDRINUSE: "address already in use.",
+      EADDRNOTAVAIL: "address not available.",
+      EACCES: "permission denied binding address."
+    };
+    return fail(
+      Object.hasOwn(reasons, error?.code) ? reasons[error.code] : "could not bind address."
+    );
+  }
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const { address, family, port } = service.address;
+  const authority = family === "IPv6" ? `[${address}]:${port}` : `${address}:${port}`;
+  console.log(
+    `silvermoon serve listening on http://${authority} (Bearer authentication ${tokenDigest ? "enabled" : "disabled"})`
+  );
+  if (!tokenDigest && !isLoopback(address)) {
+    console.error(
+      "WARNING: anonymous non-loopback listener; restrict network access. Wildcard binds are not Tailnet-only."
+    );
+  }
+}
+
+// src/cli/stage-recovery.mjs
+import {
+  getStrictOptionalString,
+  isCanonicalTaskId,
+  validateStageId
+} from "../lib/core.mjs";
+function getStageRecoveryOptions(command, flags, args) {
+  const worker = command === "block-stage";
+  const allowed = /* @__PURE__ */ new Set([
+    "ledger",
+    "task",
+    "stage",
+    "reason",
+    "json",
+    ...worker ? ["as", "target-stage"] : ["project"]
+  ]);
+  if (args.length || Object.keys(flags).some((key) => !allowed.has(key)) || flags.json !== void 0 && flags.json !== true) {
+    throw new Error(`Invalid arguments for ${command}. See --help.`);
+  }
+  for (const key of ["ledger", "project", "as"])
+    getStrictOptionalString(flags, key);
+  const taskId = getStrictOptionalString(flags, "task");
+  if (!isCanonicalTaskId(taskId))
+    throw new Error(`${command} requires a positive decimal --task ID.`);
+  const stageId = validateStageId(getStrictOptionalString(flags, "stage"));
+  const target = getStrictOptionalString(flags, "target-stage");
+  return {
+    taskId,
+    stageId,
+    ...worker && {
+      targetStageId: target === void 0 ? null : validateStageId(target)
+    }
+  };
 }
 
 // src/cli/status-view.mjs
@@ -622,7 +1223,10 @@ function statusTaskView(next, tasks, focused) {
   const scoped = {
     latestSeq: next.latestSeq,
     parallelizable: next.parallelizable.filter((item) => ids.has(item.taskId)),
-    needUserItems: next.needUserItems.filter((item) => ids.has(item.taskId))
+    needUserItems: next.needUserItems.filter((item) => ids.has(item.taskId)),
+    dependencyBlocks: next.dependencyBlocks.filter(
+      (item) => ids.has(item.taskId)
+    )
   };
   let action;
   if (!tasks.length) {
@@ -656,29 +1260,31 @@ function statusTaskView(next, tasks, focused) {
 }
 
 // src/cli/worker.mjs
+import { resolve as resolve2 } from "node:path";
 import {
   approveStage,
   assertMasterTaskPriority,
+  blockStage,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
   configureTower,
   createTask,
   deriveStageStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString2,
-  getTaskTagList,
+  getStrictOptionalString as getStrictOptionalString2,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
-  parseArgs as parseArgs2,
+  parseArgs as parseArgs3,
   planTextInputs,
   prepareDraftDir,
   prepareWikiDraft,
   printOutput as printOutput2,
   proposeStage,
   readContextNote,
+  readRepeatableOptions,
   readTextInputs,
   rejectStage,
   resolveLedgerDir,
@@ -698,30 +1304,37 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
+                    [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
-    enable-stage    --task <id> --stage <s1,s2>
-    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+    enable-stage    --task <id> --stage <stage> [--stage <stage>]...
+    add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+    block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
+                    For rework verify the prior proposalId/CID and feedback. Edit only the
+                    affected parts in the isolated draft; explain any full rewrite in the summary.
     read-context    --task <id>
     commit-context  --task <id> --from <draftDir> [--expected-cid <cid>] [--cleanup]
     cleanup-draft   --from <draftDir>
 
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
+                       Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -824,6 +1437,7 @@ function formatTask(task) {
     workspace: task.workspace,
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...task.latestReopen && { latestReopen: task.latestReopen },
     stages: task.tower ? task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
       label: s.label,
@@ -843,17 +1457,43 @@ function formatTask(task) {
   };
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, flags } = parseArgs2(argv);
+  const { command, args, flags } = parseArgs3(argv);
   if (!command || flags.help) {
     printHelp2();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
+    let blockOptions;
+    if (command === "block-stage") {
+      blockOptions = getStageRecoveryOptions(command, flags, args);
+      const pre = readDispatchPreconditionsStrict(flags, {
+        requireManual: false
+      });
+      if (!pre || !process.env.SILVERMOON_LEDGER || resolve2(process.env.SILVERMOON_LEDGER) !== ledgerDir || process.env.SILVERMOON_ROLE !== role || process.env.SILVERMOON_TASK_ID !== blockOptions.taskId || process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId || process.env.SILVERMOON_ACTION !== pre.action || process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId) {
+        const error = new Error(
+          "block-stage requires the Worker's own active Runner dispatch."
+        );
+        error.code = "FORBIDDEN";
+        throw error;
+      }
+      blockOptions.dispatchPreconditions = pre;
+    }
     const textInputs = await readTextInputs(textPlan);
     switch (command) {
+      case "block-stage": {
+        const res = await blockStage({
+          ledgerDir,
+          role,
+          ...blockOptions,
+          reason: textInputs.reason
+        });
+        printOutput2(flags, { ok: true, ...res });
+        break;
+      }
       case "create-task": {
         if (Object.hasOwn(flags, "priority"))
           assertMasterTaskPriority(role, true);
@@ -864,12 +1504,12 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           // forced backlog
           title: getFlagString2(flags, "title"),
           kind: getFlagString2(flags, "kind", "bug"),
-          tags: getTaskTagList(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString2(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           activate: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
             requireManual: false
@@ -879,12 +1519,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "enable-stage": {
+        if (!lists.stage.length) {
+          throw new Error("enable-stage requires --stage <stage>.");
+        }
         const res = await configureTower({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
           skip: [],
-          enable: getFlagArray(flags, "stage"),
+          enable: lists.stage,
           reopen: false,
           monotonicOnly: true,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -895,12 +1538,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "add-approver": {
+        if (!lists.approver.length) {
+          throw new Error("add-approver requires --approver <role>.");
+        }
         const res = await setStageApprovers({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
-          stageId: getFlagString2(flags, "stage"),
-          approvers: getFlagArray(flags, "approver"),
+          stageId: getStrictOptionalString2(flags, "stage"),
+          approvers: lists.approver,
           addOnly: true,
           reopen: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -1061,9 +1707,9 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
 
 // src/cli/silvermoon.mjs
 var __dirname2 = dirname2(fileURLToPath2(import.meta.url));
-var skillRoot2 = resolve2(__dirname2, "..");
+var skillRoot2 = resolve3(__dirname2, "..");
 function getPackageVersion() {
-  const pkg = JSON.parse(readFileSync(join2(skillRoot2, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync(join3(skillRoot2, "package.json"), "utf8"));
   return pkg.version || "0.0.0";
 }
 function printHelp3() {
@@ -1072,12 +1718,14 @@ function printHelp3() {
 Usage:
   silvermoon <command> [--ledger <path> | --project <slug>] [options]
   silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]
   silvermoon worker --as <role> --ledger <path> <worker-command> [options]
   silvermoon --version | -V
   (or via: node bin/silvermoon.mjs ...)
 
 Top-Level Namespaces:
   run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  serve               Read-only HTTP and SSE status server (run \`silvermoon serve --help\`)
   worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
 
 Master Commands:
@@ -1085,7 +1733,7 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
-    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename <old=new>]...
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
 
@@ -1100,11 +1748,9 @@ Master Commands:
 
   Soul (Spirit Persona \u2014 interaction-only, zero ledger events, never injected into Worker prompts):
     show-soul           [--json]
-    set-soul            (--from <file|-> | --clear) [--json]
+    set-soul            (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
-      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --from -
-                 node bin/silvermoon.mjs set-soul --clear
+      Whitespace-only --from clears Soul and is also subject to --expected-cid.
 
   Templates:
     define-template     --from <dir> [--id <id>]
@@ -1113,17 +1759,28 @@ Master Commands:
 
   Preferences (Spirit collaboration only \u2014 not tone, Wiki, or workflow configuration):
     show-preferences    [--json]
-    set-preferences     (--from <file|-> | --clear) [--json]
+    set-preferences     (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
       Use templates for formal workflow rules. Workers cannot use these commands.
+
+    For both documents: show-soul --json and show-preferences --json return the
+      raw file's cid (null only if missing; an empty file still has a CID).
+      Pass that CID to --expected-cid for conditional --from, --patch, or --clear.
+      Lowercase none requires a missing file, not an empty file or a skipped check.
+      On INTERACTION_CAS_CONFLICT, re-read with the matching show command and --json,
+      reconcile the edit, and retry with the new CID (none if missing), not unconditionally.
+      --patch takes one JSON operation: append (text), replace (match, text), or
+      delete (match). Match must occur exactly once; append does not create a file.
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--priority <level>]
-                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent] [--tags <t1,t2>]
-    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+                        [--activate] [--reopen-parent] [--tags <tag>]...
+    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+                        Master only; repeat --add or --remove for each ID (no comma lists).
     set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
@@ -1131,12 +1788,13 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
+    reopen-stage        --task <id> --stage <stage> --reason <file|->
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
-    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
-    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
+    set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
@@ -1146,7 +1804,10 @@ Master Commands:
 
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
+                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
+    For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
+    feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                         [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
@@ -1168,8 +1829,12 @@ Master Commands:
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
     wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
-                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--on <event>]...
                         [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  --on events: ${WAIT_REASONS.join(" | ")}
+  silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -1189,12 +1854,12 @@ function readJsonArg(raw) {
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     return JSON.parse(trimmed);
   }
-  return JSON.parse(readFileSync(resolve2(trimmed), "utf8"));
+  return JSON.parse(readFileSync(resolve3(trimmed), "utf8"));
 }
-function parseWorkspaceFlags(flags, prefix = "workspace-") {
-  const mode = getFlagString3(flags, `${prefix}mode`, null);
-  const wsPath = getFlagString3(flags, `${prefix}path`, null);
-  const baseRef = getFlagString3(flags, `${prefix}base-ref`, null);
+function parseWorkspaceFlags(flags, prefix2 = "workspace-") {
+  const mode = getFlagString3(flags, `${prefix2}mode`, null);
+  const wsPath = getFlagString3(flags, `${prefix2}path`, null);
+  const baseRef = getFlagString3(flags, `${prefix2}base-ref`, null);
   if (!mode && !wsPath && !baseRef) return null;
   const ws = { mode: mode || "none" };
   if (wsPath) ws.path = wsPath;
@@ -1218,7 +1883,7 @@ function getStrictBoolFlag(flags, key) {
     `Flag --${key} does not accept a value; pass --${key} alone.`
   );
 }
-function getWaitOptions(flags, args) {
+function getWaitOptions(flags, events) {
   const allowed = /* @__PURE__ */ new Set([
     "ledger",
     "project",
@@ -1232,27 +1897,28 @@ function getWaitOptions(flags, args) {
     "json"
   ]);
   try {
-    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+    if (Object.keys(flags).some((key) => !allowed.has(key))) {
       throw new Error("Invalid wait-event arguments. See silvermoon --help.");
     }
     const focus = parseTaskFocus(flags);
-    const taskId = getStrictOptionalString(flags, "task");
-    if (taskId !== void 0 && !isCanonicalTaskId(taskId)) {
+    const taskId = getStrictOptionalString3(flags, "task");
+    if (taskId !== void 0 && !isCanonicalTaskId2(taskId)) {
       throw new Error("--task must be a canonical task ID.");
     }
-    const on = (getStrictOptionalString(flags, "on") ?? "task-change").split(",").map((event) => event.trim().toLowerCase());
-    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+    const selected = new Set(events.map((event) => event.toLowerCase()));
+    if ([...selected].some((event) => !WAIT_REASONS.includes(event))) {
       throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
     }
+    const on = selected.size ? WAIT_REASONS.filter((event) => selected.has(event)) : ["task-change"];
     const integer = (key) => {
-      const raw = getStrictOptionalString(flags, key);
+      const raw = getStrictOptionalString3(flags, key);
       if (raw === void 0) return void 0;
       if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
         throw new Error(`--${key} must be a non-negative safe integer.`);
       }
       return Number(raw);
     };
-    const adapterId = getStrictOptionalString(flags, "adapter");
+    const adapterId = getStrictOptionalString3(flags, "adapter");
     const afterSeq = integer("after-seq");
     const timeoutMs = integer("timeout-ms") ?? 0;
     getStrictBoolFlag(flags, "json");
@@ -1261,9 +1927,9 @@ function getWaitOptions(flags, args) {
     throw Object.assign(error, { code: "INVALID_ARGUMENT" });
   }
 }
-async function runPreferencesCli(command, args) {
-  let flags;
-  const writing = command === "set-preferences";
+async function runInteractionCli(command, args, flags) {
+  const soul = command.endsWith("-soul");
+  const writing = command.startsWith("set-");
   try {
     if (process.env.SILVERMOON_ROLE !== void 0) {
       throw preferencesError(
@@ -1273,61 +1939,60 @@ async function runPreferencesCli(command, args) {
       );
     }
     let plan;
+    let expectedCid;
     try {
-      const { values, tokens } = parseStrictArgs({
-        args,
-        tokens: true,
-        options: {
-          json: { type: "boolean" },
-          ...writing ? {
-            from: { type: "string" },
-            clear: { type: "boolean" }
-          } : {}
-        }
-      });
-      flags = values;
-      const keys = /* @__PURE__ */ new Set();
-      for (const token of tokens) {
-        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
-        keys.add(token.name);
-      }
+      if (writing)
+        expectedCid = parseInteractionExpectedCid(flags["expected-cid"]);
       plan = planTextInputs2("master", command, flags);
-      if (writing && Boolean(flags.clear) === plan.length > 0)
-        throw new Error();
-    } catch {
+      const allowed = writing ? ["json", "from", "patch", "clear", "expected-cid"] : ["json"];
+      for (const key of Object.keys(flags)) {
+        if (!allowed.includes(key)) {
+          throw new Error(`${command}: unsupported option --${key}.`);
+        }
+      }
+      if (args.length > 0) throw new Error(`${command}: unexpected argument.`);
+      getStrictBoolFlag(flags, "json");
+      if (writing && Number(getStrictBoolFlag(flags, "clear")) + plan.length !== 1) {
+        throw new Error(
+          `${command}: specify exactly one of --from <file|->, --patch <file|->, or --clear.`
+        );
+      }
+    } catch (error) {
+      if (soul || error?.code === "INVALID_EXPECTED_CID") throw error;
       throw preferencesError(
         command,
         "INVALID_OPTIONS",
-        writing ? "Specify either --from <file|-> or --clear, optionally with --json." : "Only --json is supported."
+        writing ? "Specify exactly one of --from <file|->, --patch <file|->, or --clear." : "Only --json is supported."
       );
     }
     if (!writing) {
-      const result = resolvePreferences();
+      const result = await showInteractionDocument(command, flags.json);
       printOutput3(
         flags,
         { ok: true, ...result },
-        ({ present, active, effective }) => `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${active ? `
+        soul ? formatSoulHuman : ({ present, active, effective }) => `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${active ? `
 
 ${effective}` : ""}`
       );
       return;
     }
-    const update = preparePreferencesUpdate({ clear: flags.clear });
-    let text;
+    const update = prepareInteractionDocumentUpdate(command, expectedCid);
+    let input;
     try {
-      text = (await readTextInputs2(plan)).from;
+      input = await readTextInputs2(plan);
     } catch (error) {
+      if (soul && plan[0]?.key === "from") throw error;
       const code = error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
       throw preferencesError(
         command,
         code,
-        "Supply readable UTF-8 from a regular file or stdin via --from."
+        `Supply readable UTF-8 from a regular file or stdin via --${plan[0].key}.`
       );
     }
     printOutput3(
       flags,
-      { ok: true, ...update(text) },
-      ({ cleared }) => cleared ? "Preferences cleared." : "Preferences saved."
+      { ok: true, ...await update(input) },
+      soul ? void 0 : ({ cleared }) => cleared ? "Preferences cleared." : "Preferences saved."
     );
   } catch (error) {
     handleCliError3(flags, error);
@@ -1359,6 +2024,7 @@ function formatTaskSummary(task) {
     workspaceRevision: task.workspaceRevision,
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...task.latestReopen && { latestReopen: task.latestReopen },
     hasTower: Boolean(task.tower),
     stages: task.tower ? task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
@@ -1379,27 +2045,6 @@ function formatTaskSummary(task) {
     })) : []
   };
 }
-function validateSoulOptions(command, args, flags, textPlan) {
-  const isSet = command === "set-soul";
-  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
-  for (const key of Object.keys(flags)) {
-    if (!allowed.includes(key)) {
-      throw new Error(`${command}: unsupported option --${key}.`);
-    }
-  }
-  if (args.length > 0) {
-    throw new Error(`${command}: unexpected argument "${args[0]}".`);
-  }
-  getStrictBoolFlag(flags, "json");
-  if (!isSet) return false;
-  const clear = getStrictBoolFlag(flags, "clear");
-  if (clear === textPlan.some(({ key }) => key === "from")) {
-    throw new Error(
-      "set-soul: specify exactly one of --from <file|-> or --clear."
-    );
-  }
-  return clear;
-}
 function validateCloseTaskOptions(flags, args) {
   if (args.length)
     throw new Error("close-task does not accept positional arguments.");
@@ -1411,17 +2056,43 @@ function validateCloseTaskOptions(flags, args) {
     }
   }
   getStrictBoolFlag(flags, "json");
-  getStrictOptionalString(flags, "ledger");
-  getStrictOptionalString(flags, "project");
-  const taskId = getStrictOptionalString(flags, "task");
-  if (!isCanonicalTaskId(taskId)) {
+  getStrictOptionalString3(flags, "ledger");
+  getStrictOptionalString3(flags, "project");
+  const taskId = getStrictOptionalString3(flags, "task");
+  if (!isCanonicalTaskId2(taskId)) {
     throw new Error(
       "close-task requires --task <id> with a positive decimal task ID."
     );
   }
-  const resolution = getStrictOptionalString(flags, "resolution");
+  const resolution = getStrictOptionalString3(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+function validateSetTaskDepsOptions(flags, args) {
+  if (args.length)
+    throw new Error("set-task-deps does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (!["task", "add", "remove", "clear", "ledger", "project", "json"].includes(
+      key
+    )) {
+      throw new Error(`set-task-deps does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString3(flags, "ledger");
+  getStrictOptionalString3(flags, "project");
+  const taskId = getStrictOptionalString3(flags, "task");
+  if (!isCanonicalTaskId2(taskId)) {
+    throw new Error(
+      "set-task-deps requires --task <id> with a positive decimal task ID."
+    );
+  }
+  return {
+    taskId,
+    add: [flags.add ?? []].flat(),
+    remove: [flags.remove ?? []].flat(),
+    clear: getStrictBoolFlag(flags, "clear")
+  };
 }
 async function runProjectArchiveCli(command, args) {
   const archiving = command === "archive-project";
@@ -1535,6 +2206,10 @@ async function main() {
     await runRunnerCli(rawArgv.slice(1));
     return;
   }
+  if (rawArgv[0] === "serve") {
+    await runServeCli(rawArgv.slice(1));
+    return;
+  }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
     return;
@@ -1543,29 +2218,53 @@ async function main() {
     await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
-  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
-    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
+  const { command, args, flags } = parseArgs4(rawArgv);
+  if (["show-soul", "set-soul", "show-preferences", "set-preferences"].includes(
+    command
+  )) {
+    if (command.endsWith("-soul") && rawArgv.length === 2 && ["--help", "-h"].includes(rawArgv[1])) {
+      printHelp3();
+      return;
+    }
+    await runInteractionCli(command, args, flags);
     return;
   }
-  const { command, args, flags } = parseArgs3(rawArgv);
   if (command === "prune-worktrees" && flags.help) {
     console.log(
       "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible."
     );
     return;
   }
-  if (!command || flags.help) {
+  if (command === "set-task-deps" && rawArgv.length === 2 && ["--help", "-h"].includes(rawArgv[1])) {
+    console.log(`Usage: silvermoon set-task-deps [--project <slug> | --ledger <path>] --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+Master only. Repeat --add or --remove for each ID; do not use comma lists.
+Use --clear alone to remove all explicit dependencies. Completed and closed tasks cannot be changed.
+A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
+    return;
+  }
+  if (!command || flags.help && command !== "set-task-deps") {
     printHelp3();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions2("master", command, flags, args);
     const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
+    let reopenOptions;
+    if (command === "reopen-stage") {
+      if (process.env.SILVERMOON_ROLE !== void 0 || Object.keys(process.env).some(
+        (key) => key.startsWith("SILVERMOON_DISPATCH")
+      )) {
+        const error = new Error("Only the Master can reopen a stage.");
+        error.code = "FORBIDDEN";
+        throw error;
+      }
+      reopenOptions = getStageRecoveryOptions(command, flags, args);
+    }
     const textPlan = planTextInputs2("master", command, flags);
-    const clearSoul = (command === "show-soul" || command === "set-soul") && validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
-        const name = getStrictOptionalString(flags, "slug") ?? getStrictOptionalString(flags, "project");
+        const name = getStrictOptionalString3(flags, "slug") ?? getStrictOptionalString3(flags, "project");
         if (name === void 0)
           throw new Error("init-project requires --slug <slug>.");
         const slug = slugifyProjectName(name);
@@ -1611,7 +2310,7 @@ async function main() {
         if (!presetRef)
           throw new Error("import-preset requires --preset <id-or-path>.");
         const onConflict = getFlagString3(flags, "on-conflict", "fail");
-        const renames = getFlagArray2(flags, "rename");
+        const renames = lists.rename;
         const res = await importPreset({
           ledgerDir,
           presetRef,
@@ -1646,18 +2345,6 @@ async function main() {
           defaultTemplate: getFlagString3(flags, "default-template"),
           defaultTaskKind: getFlagString3(flags, "default-task-kind", "task")
         });
-        printOutput3(flags, { ok: true, ...res });
-        break;
-      }
-      case "show-soul": {
-        const res = resolveSoul();
-        printOutput3(flags, { ok: true, ...res }, formatSoulHuman);
-        break;
-      }
-      case "set-soul": {
-        const res = setSoul(
-          clearSoul ? { clear: true } : { text: textInputs.from }
-        );
         printOutput3(flags, { ok: true, ...res });
         break;
       }
@@ -1701,7 +2388,7 @@ async function main() {
         const role = state.roles.get(id);
         if (!role) throw new Error(`Unknown role "${id}".`);
         const objDir = await resolveObject(ledgerDir, role.cid);
-        const content = readFileSync(join2(objDir, "index.md"), "utf8");
+        const content = readFileSync(join3(objDir, "index.md"), "utf8");
         printOutput3(flags, { ok: true, role, objectDir: objDir, content });
         break;
       }
@@ -1794,15 +2481,15 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
-          priority: getStrictOptionalString(flags, "priority", {
+          priority: getStrictOptionalString3(flags, "priority", {
             allowEmpty: true
           }),
-          tags: getTaskTagList2(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
           blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
-          dependsOn: getFlagArray2(flags, "depends-on"),
-          relatedTo: getFlagArray2(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
@@ -1875,8 +2562,8 @@ async function main() {
           ledgerDir,
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
-          skip: getFlagArray2(flags, "skip"),
-          enable: getFlagArray2(flags, "enable"),
+          skip: lists.skip,
+          enable: lists.enable,
           reopen: getFlagBool2(flags, "reopen", false),
           monotonicOnly: false
         });
@@ -1889,24 +2576,18 @@ async function main() {
         const hasClear = clearProvided ? getFlagBool2(flags, "clear") : false;
         if (clearProvided && !hasClear) {
           throw new Error(
-            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead."
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <role> instead."
           );
         }
         const hasApprovers = flags.approvers !== void 0;
         if (hasClear && hasApprovers) {
           throw new Error(
-            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both."
+            "set-stage-approvers: specify either --approvers <role> or --clear, not both."
           );
         }
         if (!hasClear && !hasApprovers) {
           throw new Error(
-            "set-stage-approvers requires either --approvers <r1,r2> or --clear."
-          );
-        }
-        const approvers = hasClear ? [] : getFlagArray2(flags, "approvers");
-        if (!hasClear && approvers.length === 0) {
-          throw new Error(
-            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers)."
+            "set-stage-approvers requires either --approvers <role> or --clear."
           );
         }
         const res = await setStageApprovers2({
@@ -1914,7 +2595,7 @@ async function main() {
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
           stageId: getFlagString3(flags, "stage"),
-          approvers,
+          approvers: lists.approvers,
           addOnly: false,
           reopen: getFlagBool2(flags, "reopen", false)
         });
@@ -1934,6 +2615,15 @@ async function main() {
           afterStageId: getFlagString3(flags, "after"),
           index: getFlagInt3(flags, "index", null),
           reopen: getFlagBool2(flags, "reopen", false)
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "reopen-stage": {
+        const res = await reopenStage({
+          ledgerDir: getLedger(flags),
+          ...reopenOptions,
+          reason: textInputs.reason
         });
         printOutput3(flags, { ok: true, ...res });
         break;
@@ -2017,9 +2707,9 @@ async function main() {
         const ledgerDir = getLedger(flags);
         const res = await tagTask({
           ledgerDir,
-          taskId: getStrictOptionalString(flags, "task"),
-          add: getTaskTagList2(flags, "add"),
-          remove: getTaskTagList2(flags, "remove")
+          taskId: getStrictOptionalString3(flags, "task"),
+          add: lists.add,
+          remove: lists.remove
         });
         printOutput3(flags, res);
         break;
@@ -2027,8 +2717,8 @@ async function main() {
       case "set-task-priority": {
         const res = await setTaskPriority({
           ledgerDir: getLedger(flags),
-          taskId: getStrictOptionalString(flags, "task"),
-          priority: getStrictOptionalString(flags, "priority", {
+          taskId: getStrictOptionalString3(flags, "task"),
+          priority: getStrictOptionalString3(flags, "priority", {
             allowEmpty: true
           })
         });
@@ -2036,6 +2726,19 @@ async function main() {
           flags,
           res,
           ({ taskId, priority, changed, seq }) => `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`
+        );
+        break;
+      }
+      case "set-task-deps": {
+        const options = validateSetTaskDepsOptions(flags, args);
+        const result = await setTaskDeps({
+          ledgerDir: getLedger(flags),
+          ...options
+        });
+        printOutput3(
+          flags,
+          result,
+          ({ taskId, dependsOn, changed }) => `Task ${taskId}: ${changed ? "dependencies updated" : "no change"}; dependsOn: [${dependsOn.join(", ")}]`
         );
         break;
       }
@@ -2140,7 +2843,7 @@ async function main() {
         }
         const res = await pruneTaskWorktree({
           storage: getStorage(flags),
-          taskId: getStrictOptionalString(flags, "task") ?? null,
+          taskId: getStrictOptionalString3(flags, "task") ?? null,
           dryRun: getStrictBoolFlag(flags, "dry-run")
         });
         printOutput3(
@@ -2199,7 +2902,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         if (["tag", "workspace", "task", "on", "priority"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
-          const options = getWaitOptions(flags, args);
+          const options = getWaitOptions(flags, lists.on);
           const storage = getStorage(flags);
           const ledgerDir2 = requireLedger2(storage);
           let adapter = null;

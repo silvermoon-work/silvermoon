@@ -14,6 +14,15 @@ rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
 - Author your deliverable inside `<draftDir>/deliverable/` (starting with
   `index.md` plus any supporting files), and update your working note inside
   `<draftDir>/context/draft.md`.
+- For rework, verify the prior `proposalId`, artifact CID, and feedback using
+  `worker show-task`. `prepare-draft` may seed a different version or a
+  skeleton; restore the needed files from the relevant immutable bundle into the
+  isolated draft before editing. Preserve unchanged passages, files, and bundle
+  metadata. For feedback on one paragraph of `index.md`, change only that
+  paragraph and leave a companion `diagram.svg` byte-for-byte unchanged. Use
+  `ipab bundle diff` where available to check which files changed, then check
+  the text diff. Explain the reason and impact of any necessary full rewrite in
+  the proposal summary.
 - Submit your deliverable via:
   `propose-stage --task <id> --stage <stageId> --from <draftDir>/deliverable --summary "<concise summary>"`
 - Commit your context note and clean up the draft via:
@@ -78,11 +87,12 @@ tasks and prior evidence before filing; on retry reuse an existing ID.
 
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
-> `reject-stage --reason`) accept a UTF-8 file path or `-` (stdin) only — never
-> inline text. At most **one** option per command invocation may use `-`
-> (stdin). On Windows PowerShell, avoid double quotes for Markdown containing
-> backticks; write a UTF-8 file or enable UTF-8 pipe output and pipe a multiline
-> single-quoted here-string (closing `'@` must start at column 1):
+> `reject-stage --reason`, `block-stage --reason`) accept a UTF-8 file path or
+> `-` (stdin) only — never inline text. At most **one** option per command
+> invocation may use `-` (stdin). On Windows PowerShell, avoid double quotes for
+> Markdown containing backticks; write a UTF-8 file or enable UTF-8 pipe output
+> and pipe a multiline single-quoted here-string (closing `'@` must start at
+> column 1):
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -105,11 +115,14 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 - Never edit the shared `<ledger>/wiki/` working view in place. Always prepare
   an isolated Wiki draft first:
   1. `prepare-wiki-draft` → returns `{ draftDir, baseCid }`
-  2. Edit Markdown/files inside `<draftDir>/`
+  2. Edit only the affected passages/files inside `<draftDir>/`. Preserve
+     unchanged content; explain the reason and impact of any full rewrite in the
+     summary.
   3. Commit via
      `update-wiki --from <draftDir> --expected-cid <baseCid> --summary "<note>"`
 - On `WIKI_CAS_CONFLICT`, the shared `wiki/` view remains untouched; prepare a
-  fresh draft from the new head CID, merge your changes, and retry.
+  fresh draft from the new head CID, reconcile and reapply only the necessary
+  changes, and retry.
 - Do **not** re-propose an already-approved stage for informational additions;
   that irreversibly invalidates downstream consensus.
 
@@ -123,7 +136,33 @@ Preserve `backticks`, $var, and multiline **Markdown**.
   Runner can recompute. Closed tasks will not be re-dispatched. `close-task` is
   Master-only; Workers cannot close tasks.
 
+  If your current proposal or review cannot continue without outside
+  intervention, report it from the live dispatch:
+
+  ```sh
+  silvermoon worker --as dev --ledger ./ledger block-stage --task 1 --stage work --reason blocker.md
+  ```
+
+  An optional `--target-stage <stage>` suggests reopening this stage or a valid,
+  non-skipped upstream stage. The report immediately blocks the dispatched
+  action and appears in `show-status` and `wait-event --on need-user`. It does
+  not reject a proposal, reopen work, or run Git commands. Stop that action
+  after reporting; do not submit a proposal or review from the same dispatch.
+  Use non-blank UTF-8 text up to 4096 bytes; the immutable ledger retains the
+  reason, so omit secrets and raw logs. Only the Master can use `reopen-stage`.
+  Use an ordinary rejection, not a block report, when your assigned review can
+  conclude that a proposal needs rework.
+
 ## 7. File-Task-on-Discovery
+
+Worker 多值选项每次只接收一个值。`create-task` 的 `--tags`、`--depends-on`
+和 `--related`，`enable-stage` 的 `--stage`，以及 `add-approver` 的
+`--approver` 均可重复传入；`add-approver --stage` 仍为单值。
+在 Windows PowerShell 中也请逐项写选项名，不要使用逗号列表（即使加引号）。
+
+```sh
+silvermoon worker --as dev --ledger ledger create-task --title "Update docs" --tags api --tags docs --related 1 --related 2
+```
 
 - Section 3 takes precedence for review findings and rework. Outside review,
   record independent reproducible defects that will not be fixed in the current

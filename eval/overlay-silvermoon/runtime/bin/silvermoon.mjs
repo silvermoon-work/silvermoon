@@ -4,15 +4,20 @@
 import { readFileSync } from "node:fs";
 import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { parseArgs as parseStrictArgs } from "node:util";
 import {
   BUILTIN_ADAPTER_NAMES as BUILTIN_ADAPTER_NAMES2,
+  WAIT_REASONS,
   activateTask,
   addDirective,
   approveStage as approveStage2,
-  assertValidSoulMode,
-  compareTaskIds as compareTaskIds2,
+  archiveProject,
+  assertStorage,
+  closeTask,
+  compareTaskIds,
   computeNextAction as computeNextAction2,
   configureTower as configureTower2,
+  countTaskTags,
   createTask as createTask2,
   deactivateTask,
   defineRole,
@@ -20,65 +25,95 @@ import {
   deriveStageStatus as deriveStageStatus2,
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
-  getDefaultProjectsDir,
-  getFlagArray as getFlagArray2,
+  formatRunnerStatus,
   getFlagBool as getFlagBool2,
   getFlagInt as getFlagInt3,
   getFlagString as getFlagString3,
   getLatestSeq as getLatestSeq2,
+  getStrictOptionalString as getStrictOptionalString2,
+  readRepeatableOptions as readRepeatableOptions2,
   handleCliError as handleCliError3,
   importPreset,
   initProject,
   insertStage,
+  inspectRunner as inspectRunner2,
+  isCanonicalTaskId,
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
+  matchesTaskFocus,
   parseArgs as parseArgs3,
+  parseTaskFocus,
+  parseTaskResolution,
   pauseRunner,
   planTextInputs as planTextInputs2,
+  preferencesError,
+  preparePreferencesUpdate,
   prepareWikiDraft as prepareWikiDraft2,
   printOutput as printOutput3,
+  pruneTaskWorktree,
   readTextInputs as readTextInputs2,
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
+  resolveAdapter as resolveAdapter2,
   resolveBoundModel,
-  resolveLedgerDir as resolveLedgerDir3,
+  resolveLedgerDir as resolveLedgerDir2,
   resolveObject,
+  requireLedger as requireLedger2,
+  resolvePreferences,
   resolveSoul,
+  resolveStorage as resolveStorage2,
+  restoreProject,
   resumeRunner,
   retireRole,
   runDoctor as runDoctor2,
+  selectListedTasks as selectListedTasks2,
   setRoleModel,
   setSoul,
   setStageApprovers as setStageApprovers2,
   setTower,
   setWorkspace,
   slugifyProjectName,
+  storageError,
   syncRoleModels,
+  tagTask,
   updateStage,
   updateWiki as updateWiki2,
-  waitForLedgerEvent as waitForLedgerEvent2
+  waitForLedgerEvent as waitForLedgerEvent2,
+  waitForSelection
 } from "../lib/core.mjs";
 
 // src/cli/runner.mjs
 import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
+  ROLE_SKILL_DIAGNOSTIC_PREFIX,
+  RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
+  guardProjectAccess,
+  clearWorktreeInUse,
   computeNextAction,
   formatDoctorHuman,
+  formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
+  getLedgerLockPath,
   getLatestSeq,
   handleCliError,
+  inspectRunner,
+  isConfirmedRunner,
   loadLedgerState,
+  markWorktreeInUse,
   parseArgs,
+  parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
-  resolveLedgerDir,
+  requireLedger,
+  resolveStorage,
   resolveWorkspaceRuntime,
   runDoctor,
   waitForLedgerEvent,
@@ -105,11 +140,12 @@ Options:
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
   --dry-run                Print resolved adapter & next computed action without executing
+  --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
   -h, --help               Show this help message
 `);
 }
-function buildChildEnv(pkt) {
+function buildChildEnv(pkt, storage) {
   const preconditions = {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
@@ -128,6 +164,7 @@ function buildChildEnv(pkt) {
   };
   return {
     ...process.env,
+    SILVERMOON_HOME: storage.paths.configHome.path,
     SILVERMOON_LEDGER: pkt.ledgerDir,
     SILVERMOON_ROLE: pkt.role,
     SILVERMOON_TASK_ID: String(pkt.taskId),
@@ -164,20 +201,44 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
         stdio: ["pipe", "pipe", "pipe"]
       });
     } catch (err) {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      finish({
+        status: null,
+        signal: null,
+        error: err,
+        stdout,
+        stderr,
+        exited: true
+      });
       return;
     }
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
     });
-    child.stderr.on("data", (chunk) => {
-      stderr += String(chunk);
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
     });
+    let error = null;
     child.on("error", (err) => {
-      finish({ status: null, signal: null, error: err, stdout, stderr });
+      error = err;
+    });
+    child.stdin.on("error", (err) => {
+      error ??= err;
     });
     child.on("close", (code, signal) => {
-      finish({ status: code, signal, error: null, stdout, stderr });
+      stderr = stderr.split(/\r?\n/).filter((line) => {
+        if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return true;
+        const issue = parseRoleSkillIssue(line);
+        if (issue) console.warn(formatRoleSkillIssue(issue));
+        return false;
+      }).join("\n");
+      finish({
+        status: code,
+        signal,
+        error,
+        stdout,
+        stderr,
+        exited: !child.pid || signal === null && code !== null
+      });
     });
     try {
       child.stdin.end(JSON.stringify(pkt));
@@ -198,13 +259,52 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
   }
   const combinedErr = `${runResult.stderr}
 ${runResult.stdout}`;
-  if (combinedErr.includes("STALE_DISPATCH")) {
+  if (combinedErr.includes("STALE_DISPATCH") || eventsAfter.some(
+    (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId
+  )) {
     return { outcome: "stale", matchedEvent: null };
   }
   if (combinedErr.includes("CHILDREN_INCOMPLETE") || combinedErr.includes("CONFLICT")) {
     return { outcome: "blocked", matchedEvent: null };
   }
   return { outcome: "failed", matchedEvent: null };
+}
+function runnerBlocked(runner, diagnostic) {
+  if (diagnostic && !runner.paused) {
+    runner = { ...runner, status: "unknown", running: null, diagnostic };
+  }
+  const state = runner.paused ? "paused" : runner.status;
+  return Object.assign(
+    new Error(`Runner state is ${state}; operator verification required.`),
+    { code: `RUNNER_${state.toUpperCase()}`, details: { runner } }
+  );
+}
+async function observeContendedRunner(observe) {
+  const deadline = performance.now() + 2e3;
+  while (true) {
+    const runner = observe();
+    if (runner.paused || runner.status === "stale") throw runnerBlocked(runner);
+    if (runner.status === "running") {
+      if (!isConfirmedRunner(runner)) {
+        throw runnerBlocked(runner, "runner-identity-unconfirmed");
+      }
+      return {
+        ok: true,
+        outcome: "already-running",
+        runner,
+        stepsExecuted: 0,
+        dispatches: []
+      };
+    }
+    if (runner.status === "unknown" && runner.diagnostic !== "lock-changing") {
+      throw runnerBlocked(runner);
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      throw runnerBlocked(runner, "owner-unconfirmed");
+    }
+    await delay(Math.min(25, remaining));
+  }
 }
 async function runRunnerCli(argv = process.argv.slice(2)) {
   const { flags } = parseArgs(argv);
@@ -213,41 +313,27 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     process.exit(0);
   }
   try {
-    const ledgerDir = resolveLedgerDir(
-      getFlagString(flags, "ledger"),
-      getFlagString(flags, "project")
-    );
-    assertLedgerInitialized(ledgerDir);
+    const storage = resolveStorage({
+      ledgerOption: flags.ledger,
+      projectSlug: flags.project
+    });
     const adapterId = getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
-    const adapterInfo = resolveAdapter(adapterId, { skillRoot });
     const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
     const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
     const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
-    if (dryRun) {
-      const state = loadLedgerState(ledgerDir);
-      const next = await computeNextAction(state, {
-        ledgerDir,
-        adapter: adapterInfo.id,
-        skillRoot,
-        maxRejections
-      });
-      printOutput(flags, {
-        ok: true,
-        dryRun: true,
-        adapter: {
-          id: adapterInfo.id,
-          source: adapterInfo.source,
-          executable: adapterInfo.executable,
-          args: adapterInfo.args
-        },
-        nextAction: next
-      });
-      return;
+    const once = flags["if-not-running"] === true;
+    if (flags["if-not-running"] !== void 0 && (!once || dryRun)) {
+      throw Object.assign(
+        new Error(
+          "--if-not-running must be used without a value and cannot be combined with --dry-run."
+        ),
+        { code: "INVALID_ARGUMENT" }
+      );
     }
-    const preflight = runDoctor({ adapter: adapterInfo.id, ledgerDir });
-    if (!preflight.ok) {
+    const preflight = dryRun ? null : runDoctor({ adapter: adapterId, storage, runner: true });
+    if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
         (c) => c.blocking && c.status === "fail"
       );
@@ -272,7 +358,54 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
       }
       process.exit(preflight.exitCode);
     }
-    const runnerLockPath = join(ledgerDir, ".runner.lock");
+    const storageWarnings = preflight?.checks.filter(
+      (check2) => check2.status === "warn" && check2.id.startsWith("paths.")
+    ) ?? [];
+    if (!flags.json) {
+      for (const warning of storageWarnings)
+        console.warn(`[${warning.code}] ${warning.detail}`);
+    }
+    const ledgerDir = requireLedger(storage);
+    assertLedgerInitialized(ledgerDir);
+    const adapterInfo = resolveAdapter(adapterId, {
+      skillRoot,
+      userConfig: storage.config
+    });
+    const planOptions = {
+      ledgerDir,
+      storage,
+      adapter: adapterInfo.id,
+      adapterInfo,
+      skillRoot,
+      maxRejections
+    };
+    if (dryRun) {
+      const state = loadLedgerState(ledgerDir);
+      const next = await computeNextAction(state, planOptions);
+      printOutput(flags, {
+        ok: true,
+        dryRun: true,
+        adapter: {
+          id: adapterInfo.id,
+          source: adapterInfo.source,
+          executable: adapterInfo.executable,
+          args: adapterInfo.args
+        },
+        nextAction: next
+      });
+      return;
+    }
+    const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
+    const { check } = guardProjectAccess(ledgerDir);
+    const observe = () => {
+      check();
+      const runner = inspectRunner(
+        ledgerDir,
+        loadLedgerState(ledgerDir).runner
+      );
+      check();
+      return runner;
+    };
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
@@ -283,12 +416,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
         let stopReason = "done";
         while (steps < maxSteps) {
           const state = loadLedgerState(ledgerDir);
-          const next = await computeNextAction(state, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections
-          });
+          const next = await computeNextAction(state, planOptions);
           for (const item of next.needUserItems || []) {
             if (!reportedNeedUserKeys.has(item.dedupKey)) {
               reportedNeedUserKeys.add(item.dedupKey);
@@ -329,21 +457,66 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (usedTasks.has(pkt.taskId)) continue;
             const resKey = pkt.workspace?.resourceLockKey || null;
             if (resKey && usedResourceKeys.has(resKey)) continue;
-            const task = state.tasks.get(pkt.taskId);
-            pkt.workspace = resolveWorkspaceRuntime(ledgerDir, task, {
-              ensure: true
-            });
             usedTasks.add(pkt.taskId);
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
-          const seqBefore = getLatestSeq(ledgerDir);
+          const launches = await withExclusiveLock(
+            getLedgerLockPath(ledgerDir),
+            async () => {
+              if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+              const latest = loadLedgerState(ledgerDir);
+              for (const pkt of batch) {
+                const task = latest.tasks.get(pkt.taskId);
+                if (!task || task.status !== "active" || task.workspaceRevision !== pkt.workspaceRevision)
+                  return null;
+                const workspace = await resolveWorkspaceRuntime(
+                  ledgerDir,
+                  task,
+                  {
+                    ensure: true,
+                    storage,
+                    projectSlug: latest.project.slug
+                  }
+                );
+                if (workspace.cwd !== pkt.workspace.cwd) {
+                  throw new Error(
+                    `Planned workspace changed for task ${pkt.taskId}.`
+                  );
+                }
+                pkt.workspace = workspace;
+              }
+              const marked = [];
+              try {
+                for (const pkt of batch) {
+                  if (pkt.workspace.mode !== "git-worktree") continue;
+                  markWorktreeInUse(ledgerDir, pkt);
+                  marked.push(pkt);
+                }
+              } catch (err) {
+                for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
+                throw err;
+              }
+              return batch.map(
+                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage))
+              );
+            }
+          );
+          if (!launches) {
+            failedTaskIds.clear();
+            continue;
+          }
           steps += batch.length;
-          const results = await Promise.all(
-            batch.map(async (pkt) => {
-              const env = buildChildEnv(pkt);
-              const runRes = await spawnAdapter(adapterInfo, pkt, env);
-              const eventsAfter = readEventsAfter(ledgerDir, seqBefore);
+          const results = await Promise.allSettled(
+            batch.map(async (pkt, i) => {
+              const runRes = await launches[i];
+              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                await withExclusiveLock(
+                  getLedgerLockPath(ledgerDir),
+                  () => clearWorktreeInUse(ledgerDir, pkt)
+                );
+              }
+              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
               const classification = classifyDispatchOutcome(
                 pkt,
                 eventsAfter,
@@ -369,30 +542,45 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
               return record;
             })
           );
-          dispatches.push(...results);
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
+            dispatches.push(result.value);
+          }
         }
         if (steps >= maxSteps && stopReason === "done") {
           const finalState = loadLedgerState(ledgerDir);
-          const finalNext = await computeNextAction(finalState, {
-            ledgerDir,
-            adapter: adapterInfo.id,
-            skillRoot,
-            maxRejections
-          });
+          const finalNext = await computeNextAction(finalState, planOptions);
           if (finalNext.kind !== "done") {
             stopReason = "max-steps";
           }
         }
         return {
           ok: true,
+          ...once && { outcome: "started" },
           adapter: adapterInfo.id,
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...storageWarnings.length > 0 && { storageWarnings },
           reportedNeedUserCount: reportedNeedUserKeys.size
         };
       },
-      { timeoutMs: 2e3, leaseMs: 6e4, renewIntervalMs: 5e3 }
+      {
+        timeoutMs: 2e3,
+        validate: once ? () => {
+          const runner = observe();
+          if (runner.paused || runner.status !== "stopped") {
+            throw runnerBlocked(
+              runner,
+              runner.status === "running" ? "owner-mutex-mismatch" : void 0
+            );
+          }
+        } : check,
+        onContention: once ? () => observeContendedRunner(observe) : void 0,
+        leaseMs: 6e4,
+        renewIntervalMs: 5e3,
+        runnerInfo: { adapter: adapterInfo.id, concurrency }
+      }
     );
     printOutput(flags, summary);
   } catch (err) {
@@ -400,19 +588,82 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
   }
 }
 
+// src/cli/status-view.mjs
+function getProjectBlocker(next) {
+  const items = next.needUserItems.filter((item) => item.taskId === null).map(
+    ({ backlogIds, ...item }) => backlogIds ? { ...item, backlogCount: backlogIds.length } : item
+  );
+  if (next.kind !== "paused" && next.reason !== "no-tasks" && !items.length) {
+    return null;
+  }
+  return {
+    kind: next.kind,
+    reason: next.reason,
+    message: next.message ?? next.reason,
+    items
+  };
+}
+function statusTaskView(next, tasks, focused) {
+  const taskCounts = {
+    total: tasks.length,
+    backlog: 0,
+    active: 0,
+    completed: 0,
+    closed: 0
+  };
+  for (const task of tasks) taskCounts[task.status] += 1;
+  const projectBlocker = getProjectBlocker(next);
+  if (!focused) return { taskCounts, projectBlocker, nextAction: next };
+  const ids = new Set(tasks.map((task) => task.id));
+  const scoped = {
+    latestSeq: next.latestSeq,
+    parallelizable: next.parallelizable.filter((item) => ids.has(item.taskId)),
+    needUserItems: next.needUserItems.filter((item) => ids.has(item.taskId))
+  };
+  let action;
+  if (!tasks.length) {
+    action = { kind: "empty" };
+  } else if (taskCounts.completed + taskCounts.closed === tasks.length) {
+    action = {
+      kind: "done",
+      completedCount: taskCounts.completed,
+      closedCount: taskCounts.closed
+    };
+  } else if (projectBlocker) {
+    action = {
+      kind: projectBlocker.kind,
+      reason: projectBlocker.reason,
+      message: projectBlocker.message,
+      ...next.backlogIds ? { backlogIds: next.backlogIds.filter((id) => ids.has(id)) } : {}
+    };
+  } else if (scoped.parallelizable.length) {
+    action = { kind: "dispatch" };
+  } else if (scoped.needUserItems.length) {
+    const { reason, message } = scoped.needUserItems[0];
+    action = { kind: "need-user", reason, message };
+  } else {
+    action = {
+      kind: "waiting",
+      reason: "waiting",
+      message: "No dispatchable actions in this task view."
+    };
+  }
+  return { taskCounts, projectBlocker, nextAction: { ...action, ...scoped } };
+}
+
 // src/cli/worker.mjs
 import {
   approveStage,
   cleanupDraftDir,
+  withProjectWriter,
   commitContextFromDraft,
-  compareTaskIds,
   configureTower,
   createTask,
   deriveStageStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString2,
+  getStrictOptionalString,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
   parseArgs as parseArgs2,
@@ -422,9 +673,11 @@ import {
   printOutput as printOutput2,
   proposeStage,
   readContextNote,
+  readRepeatableOptions,
   readTextInputs,
   rejectStage,
-  resolveLedgerDir as resolveLedgerDir2,
+  resolveLedgerDir,
+  selectListedTasks,
   setStageApprovers,
   updateWiki,
   validateRoleId
@@ -440,11 +693,11 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>]
+                    [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
-    enable-stage    --task <id> --stage <s1,s2>
-    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+    enable-stage    --task <id> --stage <stage> [--stage <stage>]...
+    add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
@@ -460,8 +713,12 @@ Commands:
   Knowledge & Queries:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -496,9 +753,9 @@ var DISPATCH_OVERRIDE_FLAGS = [
   "directive-watermark",
   "role-cid"
 ];
-function readDispatchPreconditionsStrict(flags) {
+function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
-    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
+    process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH_EPOCH !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
   );
   if (inDispatchEnv) {
     const attemptedOverrides = DISPATCH_OVERRIDE_FLAGS.filter(
@@ -538,7 +795,7 @@ function readDispatchPreconditionsStrict(flags) {
     }
     return parsed;
   }
-  if (!getFlagBool(flags, "manual", false)) {
+  if (requireManual && !getFlagBool(flags, "manual", false)) {
     const err = new Error(
       "Standalone worker stage submission outside Runner requires explicit --manual flag."
     );
@@ -552,8 +809,10 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -580,18 +839,16 @@ function formatTask(task) {
   };
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, flags } = parseArgs2(argv);
+  const { command, args, flags } = parseArgs2(argv);
   if (!command || flags.help) {
     printHelp2();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
-    const ledgerDir = resolveLedgerDir2(
-      getFlagString2(flags, "ledger"),
-      getFlagString2(flags, "project")
-    );
+    const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
     const textInputs = await readTextInputs(textPlan);
     switch (command) {
       case "create-task": {
@@ -602,38 +859,54 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           // forced backlog
           title: getFlagString2(flags, "title"),
           kind: getFlagString2(flags, "kind", "bug"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString2(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
-          activate: false
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
+          activate: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
       }
       case "enable-stage": {
+        if (!lists.stage.length) {
+          throw new Error("enable-stage requires --stage <stage>.");
+        }
         const res = await configureTower({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
           skip: [],
-          enable: getFlagArray(flags, "stage"),
+          enable: lists.stage,
           reopen: false,
-          monotonicOnly: true
+          monotonicOnly: true,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
       }
       case "add-approver": {
+        if (!lists.approver.length) {
+          throw new Error("add-approver requires --approver <role>.");
+        }
         const res = await setStageApprovers({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
-          stageId: getFlagString2(flags, "stage"),
-          approvers: getFlagArray(flags, "approver"),
+          stageId: getStrictOptionalString(flags, "stage"),
+          approvers: lists.approver,
           addOnly: true,
-          reopen: false
+          reopen: false,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -722,7 +995,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           role,
           draftDir: fromDir,
           expectedCid,
-          cleanup: Boolean(flags.cleanup)
+          cleanup: Boolean(flags.cleanup),
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -731,7 +1007,10 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         const fromDir = getFlagString2(flags, "from");
         if (!fromDir)
           throw new Error("cleanup-draft requires --from <draftDir>.");
-        const res = cleanupDraftDir(fromDir);
+        const res = await withProjectWriter(
+          ledgerDir,
+          () => cleanupDraftDir(fromDir)
+        );
         printOutput2(flags, { ok: true, ...res });
         break;
       }
@@ -756,17 +1035,9 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
       }
       case "list-tasks": {
         const state = loadLedgerState2(ledgerDir);
-        const kind = getFlagString2(flags, "kind");
-        const parent = getFlagString2(flags, "parent");
-        const status = getFlagString2(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds(a.id, b.id)).filter((t) => {
-          if (kind && t.kind !== kind) return false;
-          if (parent && t.parentId !== String(parent)) return false;
-          if (status && t.status !== status) return false;
-          if (incomplete && t.status === "completed") return false;
-          return true;
-        }).map(formatTask);
+        const tasks = selectListedTasks(state.tasks.values(), flags).map(
+          formatTask
+        );
         printOutput2(flags, { ok: true, tasks });
         break;
       }
@@ -813,7 +1084,9 @@ Top-Level Namespaces:
 Master Commands:
   Project & Preset:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
-    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
+    restore-project     --from <archive-path> [--slug <new-slug>] [--json]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename <old=new>]...
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
 
@@ -827,36 +1100,42 @@ Master Commands:
     list-role-models    [--harness <id>]
 
   Soul (Spirit Persona \u2014 interaction-only, zero ledger events, never injected into Worker prompts):
-    show-soul           [--ledger <path> | --project <slug>] [--json]
-    set-soul            --scope user|project [--ledger <path> | --project <slug>]
-                        [--from <file|->] [--mode extend|replace] [--clear] [--json]
-      Paths:     user=$SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md), project=<ledger>/soul.md
-      Modes:     extend (default, appended after user) | replace (overrides user);
-                 stored as first line "<!-- silvermoon-soul-mode: extend|replace -->"
-      Examples:  node bin/silvermoon.mjs set-soul --scope user --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --from - --mode replace
-                 node bin/silvermoon.mjs set-soul --scope user --clear
-                 node bin/silvermoon.mjs set-soul --scope project --project <slug> --clear
+    show-soul           [--json]
+    set-soul            (--from <file|-> | --clear) [--json]
+      Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
+      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
+                 node bin/silvermoon.mjs set-soul --from -
+                 node bin/silvermoon.mjs set-soul --clear
 
   Templates:
     define-template     --from <dir> [--id <id>]
     list-templates
     show-template       --id <template>
 
+  Preferences (Spirit collaboration only \u2014 not tone, Wiki, or workflow configuration):
+    show-preferences    [--json]
+    set-preferences     (--from <file|-> | --clear) [--json]
+      $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
+      Use templates for formal workflow rules. Workers cannot use these commands.
+
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent]
+                        [--activate] [--reopen-parent] [--tags <tag>]...
+    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
+    close-task          --task <id> --resolution <spec> --reason <file|->
+    prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
+                        spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
-    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
-    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
+    set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
@@ -867,9 +1146,12 @@ Master Commands:
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed] [--incomplete]
+    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--workspace <path>] [--tag <tag>] [--json]
+    list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    runner-status       [--json]
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -877,7 +1159,13 @@ Master Commands:
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
-    wait-event          [--after-seq <n>] [--timeout-ms <n>]
+    wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
+                        [--on <event>]...
+                        [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  --on events: ${WAIT_REASONS.join(" | ")}
+  silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -910,25 +1198,10 @@ function parseWorkspaceFlags(flags, prefix = "workspace-") {
   return ws;
 }
 function getLedger(flags) {
-  return resolveLedgerDir3(
-    getFlagString3(flags, "ledger"),
-    getFlagString3(flags, "project")
-  );
+  return resolveLedgerDir2(flags.ledger, flags.project);
 }
-function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
-  const raw = flags[key];
-  if (raw === void 0) return void 0;
-  if (Array.isArray(raw)) {
-    throw new Error(`Flag --${key} cannot be specified more than once.`);
-  }
-  if (typeof raw === "boolean") {
-    throw new Error(`Flag --${key} requires a value.`);
-  }
-  const val = String(raw);
-  if (!allowEmpty && !val.trim()) {
-    throw new Error(`Flag --${key} requires a non-empty value.`);
-  }
-  return val;
+function getStorage(flags, projectSlug = flags.project) {
+  return resolveStorage2({ ledgerOption: flags.ledger, projectSlug });
 }
 function getStrictBoolFlag(flags, key) {
   const raw = flags[key];
@@ -936,50 +1209,133 @@ function getStrictBoolFlag(flags, key) {
   if (Array.isArray(raw)) {
     throw new Error(`Flag --${key} cannot be specified more than once.`);
   }
-  if (raw === true || raw === "true") return true;
+  if (raw === true) return true;
   throw new Error(
-    `Flag --${key} does not accept value "${raw}"; pass --${key} alone.`
+    `Flag --${key} does not accept a value; pass --${key} alone.`
   );
 }
-function resolveExplicitSoulLedger(flags) {
-  const ledger = getStrictOptionalString(flags, "ledger");
-  const project = getStrictOptionalString(flags, "project");
-  if (ledger !== void 0 && project !== void 0) {
-    throw new Error(
-      "Specify either --ledger <path> or --project <slug>, not both."
+function getWaitOptions(flags, events) {
+  const allowed = /* @__PURE__ */ new Set([
+    "ledger",
+    "project",
+    "tag",
+    "workspace",
+    "task",
+    "on",
+    "adapter",
+    "after-seq",
+    "timeout-ms",
+    "json"
+  ]);
+  try {
+    if (Object.keys(flags).some((key) => !allowed.has(key))) {
+      throw new Error("Invalid wait-event arguments. See silvermoon --help.");
+    }
+    const focus = parseTaskFocus(flags);
+    const taskId = getStrictOptionalString2(flags, "task");
+    if (taskId !== void 0 && !isCanonicalTaskId(taskId)) {
+      throw new Error("--task must be a canonical task ID.");
+    }
+    const selected = new Set(events.map((event) => event.toLowerCase()));
+    if ([...selected].some((event) => !WAIT_REASONS.includes(event))) {
+      throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
+    }
+    const on = selected.size ? WAIT_REASONS.filter((event) => selected.has(event)) : ["task-change"];
+    const integer = (key) => {
+      const raw = getStrictOptionalString2(flags, key);
+      if (raw === void 0) return void 0;
+      if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw new Error(`--${key} must be a non-negative safe integer.`);
+      }
+      return Number(raw);
+    };
+    const adapterId = getStrictOptionalString2(flags, "adapter");
+    const afterSeq = integer("after-seq");
+    const timeoutMs = integer("timeout-ms") ?? 0;
+    getStrictBoolFlag(flags, "json");
+    return { focus, taskId, on, adapterId, afterSeq, timeoutMs };
+  } catch (error) {
+    throw Object.assign(error, { code: "INVALID_ARGUMENT" });
+  }
+}
+async function runPreferencesCli(command, args) {
+  let flags;
+  const writing = command === "set-preferences";
+  try {
+    if (process.env.SILVERMOON_ROLE !== void 0) {
+      throw preferencesError(
+        command,
+        "WORKER_FORBIDDEN",
+        "Use a Spirit session, not a Worker."
+      );
+    }
+    let plan;
+    try {
+      const { values, tokens } = parseStrictArgs({
+        args,
+        tokens: true,
+        options: {
+          json: { type: "boolean" },
+          ...writing ? {
+            from: { type: "string" },
+            clear: { type: "boolean" }
+          } : {}
+        }
+      });
+      flags = values;
+      const keys = /* @__PURE__ */ new Set();
+      for (const token of tokens) {
+        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
+        keys.add(token.name);
+      }
+      plan = planTextInputs2("master", command, flags);
+      if (writing && Boolean(flags.clear) === plan.length > 0)
+        throw new Error();
+    } catch {
+      throw preferencesError(
+        command,
+        "INVALID_OPTIONS",
+        writing ? "Specify either --from <file|-> or --clear, optionally with --json." : "Only --json is supported."
+      );
+    }
+    if (!writing) {
+      const result = resolvePreferences();
+      printOutput3(
+        flags,
+        { ok: true, ...result },
+        ({ present, active, effective }) => `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${active ? `
+
+${effective}` : ""}`
+      );
+      return;
+    }
+    const update = preparePreferencesUpdate({ clear: flags.clear });
+    let text;
+    try {
+      text = (await readTextInputs2(plan)).from;
+    } catch (error) {
+      const code = error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
+      throw preferencesError(
+        command,
+        code,
+        "Supply readable UTF-8 from a regular file or stdin via --from."
+      );
+    }
+    printOutput3(
+      flags,
+      { ok: true, ...update(text) },
+      ({ cleared }) => cleared ? "Preferences cleared." : "Preferences saved."
     );
+  } catch (error) {
+    handleCliError3(flags, error);
   }
-  if (ledger !== void 0) return resolve2(ledger);
-  if (project !== void 0) {
-    return join2(getDefaultProjectsDir(), slugifyProjectName(project));
-  }
-  return null;
 }
 function formatSoulHuman(payload) {
-  const lines = [];
-  const layerStatus = (layer) => {
-    if (!layer.present) return "absent";
-    return layer.active ? "present (active)" : "present (empty)";
-  };
-  lines.push(
-    `User soul:    ${payload.user.path} [${layerStatus(payload.user)}]`
-  );
-  if (payload.project) {
-    lines.push(
-      `Project soul: ${payload.project.path} [${layerStatus(payload.project)}]`
-    );
-  } else {
-    lines.push("Project soul: (none)");
-  }
-  lines.push(`Mode:         ${payload.mode}`);
-  lines.push(
-    `Sources:      ${payload.sources.length > 0 ? payload.sources.join(", ") : "(none)"}`
-  );
-  lines.push(`Status:       ${payload.active ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528"}`);
-  if (payload.active) {
-    lines.push("");
-    lines.push(payload.effective);
-  }
+  const lines = [
+    `User soul: ${payload.path}`,
+    `Status:    ${payload.active ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528"}`
+  ];
+  if (payload.active) lines.push("", payload.effective);
   return lines.join("\n");
 }
 function formatTaskSummary(task) {
@@ -987,8 +1343,10 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    tags: task.tags,
     description: task.description || "",
     status: task.status,
+    closure: task.closure ?? null,
     parentId: task.parentId,
     blocksParent: task.blocksParent,
     dependsOn: task.dependsOn,
@@ -1017,42 +1375,151 @@ function formatTaskSummary(task) {
     })) : []
   };
 }
-function validateSetSoulOptions(flags, hasFromInput) {
-  const scope = getStrictOptionalString(flags, "scope");
-  if (scope !== "user" && scope !== "project") {
-    throw new Error("set-soul requires --scope user|project.");
+function validateSoulOptions(command, args, flags, textPlan) {
+  const isSet = command === "set-soul";
+  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
+  for (const key of Object.keys(flags)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${command}: unsupported option --${key}.`);
+    }
   }
-  const mode = getStrictOptionalString(flags, "mode");
+  if (args.length > 0) {
+    throw new Error(`${command}: unexpected argument "${args[0]}".`);
+  }
+  getStrictBoolFlag(flags, "json");
+  if (!isSet) return false;
   const clear = getStrictBoolFlag(flags, "clear");
-  const ledgerDir = resolveExplicitSoulLedger(flags);
-  if (scope === "user") {
-    if (mode !== void 0) {
-      throw new Error("set-soul --mode is only valid with --scope project.");
-    }
-    if (ledgerDir !== null) {
-      throw new Error(
-        "set-soul --ledger/--project cannot be used with --scope user."
-      );
-    }
-  } else {
-    if (!ledgerDir) {
-      throw new Error(
-        "set-soul --scope project requires --ledger <path> or --project <slug>."
-      );
-    }
-    assertValidSoulMode(mode);
-  }
-  if (clear && (hasFromInput || mode !== void 0)) {
+  if (clear === textPlan.some(({ key }) => key === "from")) {
     throw new Error(
-      "set-soul: --clear cannot be combined with --from or --mode."
+      "set-soul: specify exactly one of --from <file|-> or --clear."
     );
   }
-  if (!clear && !hasFromInput && mode === void 0) {
+  return clear;
+}
+function validateCloseTaskOptions(flags, args) {
+  if (args.length)
+    throw new Error("close-task does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (!["task", "resolution", "reason", "ledger", "project", "json"].includes(
+      key
+    )) {
+      throw new Error(`close-task does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString2(flags, "ledger");
+  getStrictOptionalString2(flags, "project");
+  const taskId = getStrictOptionalString2(flags, "task");
+  if (!isCanonicalTaskId(taskId)) {
     throw new Error(
-      "set-soul requires --from <file|->, --mode <extend|replace> (project only), or --clear."
+      "close-task requires --task <id> with a positive decimal task ID."
     );
   }
-  return { scope, mode, clear, ledgerDir };
+  const resolution = getStrictOptionalString2(flags, "resolution");
+  parseTaskResolution(resolution);
+  return { taskId, resolution };
+}
+async function runProjectArchiveCli(command, args) {
+  const archiving = command === "archive-project";
+  const json = args.includes("--json");
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(
+      archiving ? "Usage: silvermoon archive-project --project <slug> [--out <path>] [--keep-source] [--json]\nStop the Runner and other project writers first. The verified .tar.gz defaults to <archiveDir>/<slug>-<YYYY-MM-DD>[-HHMMSS].tar.gz (UTC). Existing files are never overwritten. By default, clean eligible worktrees and the active ledger are removed; --keep-source only makes a backup." : "Usage: silvermoon restore-project --from <archive-path> [--slug <new-slug>] [--json]\nVerify and replay the ledger into <dataDir>/projects/<slug>. The default slug comes from the archive. Existing targets are never overwritten; worktrees are not restored."
+    );
+    return;
+  }
+  try {
+    let values;
+    try {
+      const options = archiving ? {
+        project: { type: "string" },
+        out: { type: "string" },
+        "keep-source": { type: "boolean" }
+      } : { from: { type: "string" }, slug: { type: "string" } };
+      const parsed = parseStrictArgs({
+        args,
+        options: { ...options, json: { type: "boolean" } },
+        strict: true,
+        tokens: true
+      });
+      const seen = /* @__PURE__ */ new Set();
+      for (const token of parsed.tokens) {
+        if (token.kind !== "option" || seen.has(token.name) || token.inlineValue)
+          throw new Error(
+            "Use each supported option at most once, without inline values."
+          );
+        seen.add(token.name);
+      }
+      values = parsed.values;
+      if (!(archiving ? values.project : values.from))
+        throw new Error(
+          archiving ? "Missing required --project <slug>." : "Missing required --from <archive-path>."
+        );
+    } catch (error) {
+      throw Object.assign(new Error(error.message), {
+        code: "INVALID_ARGUMENT",
+        phase: "arguments"
+      });
+    }
+    const result = archiving ? await archiveProject({
+      project: values.project,
+      out: values.out,
+      keepSource: values["keep-source"]
+    }) : await restoreProject({ from: values.from, slug: values.slug });
+    if (json) console.log(JSON.stringify({ ok: true, command, ...result }));
+    else if (!archiving)
+      console.log(
+        `Restored ${result.slug} to ${result.ledgerDir} (sequence ${result.latestSeq}).`
+      );
+    else
+      console.log(
+        `Verified archive: ${result.archivePath}. ${result.sourceRemoved ? "Active ledger removed." : "Source retained."}`
+      );
+  } catch (error) {
+    const {
+      code,
+      phase,
+      message,
+      archivePath,
+      verified,
+      sourceRemoved,
+      cleanup,
+      residualPath
+    } = error;
+    if (json)
+      console.log(
+        JSON.stringify({
+          ok: false,
+          command,
+          code,
+          phase,
+          message,
+          archivePath,
+          verified,
+          sourceRemoved,
+          cleanup,
+          residualPath
+        })
+      );
+    else {
+      console.error(`[${code}] ${message}`);
+      if (archivePath)
+        console.error(
+          `Verified archive: ${archivePath}. ${sourceRemoved ? "Active ledger removed." : "Active ledger retained."}`
+        );
+      if (cleanup?.removedTaskIds.length)
+        console.error(
+          `Removed worktrees for tasks: ${cleanup.removedTaskIds.join(", ")}.`
+        );
+      if (cleanup?.blocked.length)
+        console.error(
+          `Worktree cleanup: ${cleanup.blocked.map(({ taskId, code: code2 }) => `${taskId ?? "unknown"}: ${code2}`).join(", ")}.`
+        );
+      if (residualPath)
+        console.error(`Inspect residual data at ${residualPath}.`);
+    }
+    process.exitCode = 1;
+  }
 }
 async function main() {
   const rawArgv = process.argv.slice(2);
@@ -1068,28 +1535,63 @@ async function main() {
     await runWorkerCli(rawArgv.slice(1));
     return;
   }
-  const { command, flags } = parseArgs3(rawArgv);
+  if (rawArgv[0] === "archive-project" || rawArgv[0] === "restore-project") {
+    await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
+    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
+    return;
+  }
+  const { command, args, flags } = parseArgs3(rawArgv);
+  if (command === "prune-worktrees" && flags.help) {
+    console.log(
+      "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible."
+    );
+    return;
+  }
   if (!command || flags.help) {
     printHelp3();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions2("master", command, flags, args);
+    const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs2("master", command, flags);
-    const setSoulOptions = command === "set-soul" ? validateSetSoulOptions(
-      flags,
-      textPlan.some((item) => item.key === "from")
-    ) : null;
+    const clearSoul = (command === "show-soul" || command === "set-soul") && validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
-        const slug = getFlagString3(flags, "slug") || getFlagString3(flags, "project");
+        const name = getStrictOptionalString2(flags, "slug") ?? getStrictOptionalString2(flags, "project");
+        if (name === void 0)
+          throw new Error("init-project requires --slug <slug>.");
+        const slug = slugifyProjectName(name);
         const goal = textInputs.goal ?? "";
-        if (!slug) throw new Error("init-project requires --slug <slug>.");
-        const ledgerDir = resolveLedgerDir3(
-          getFlagString3(flags, "ledger"),
-          slug
-        );
-        const res = await initProject({ ledgerDir, slug, goal });
+        const storage = getStorage(flags, slug);
+        const ledgerDir = requireLedger2(storage);
+        assertStorage(storage, ["ledger"], ["ledger"]);
+        let res;
+        try {
+          res = await initProject({ ledgerDir, slug, goal });
+        } catch (cause) {
+          if (![
+            "EACCES",
+            "EPERM",
+            "EXDEV",
+            "ENAMETOOLONG",
+            "ENOTDIR",
+            "EROFS",
+            "ENOSPC"
+          ].includes(cause.code))
+            throw cause;
+          throw storageError(
+            "PATH_ACCESS",
+            "ledger",
+            ledgerDir,
+            "Initialize",
+            cause
+          );
+        }
         printOutput3(flags, {
           ok: true,
           ledgerDir: res.ledgerDir,
@@ -1106,7 +1608,7 @@ async function main() {
         if (!presetRef)
           throw new Error("import-preset requires --preset <id-or-path>.");
         const onConflict = getFlagString3(flags, "on-conflict", "fail");
-        const renames = getFlagArray2(flags, "rename");
+        const renames = lists.rename;
         const res = await importPreset({
           ledgerDir,
           presetRef,
@@ -1145,19 +1647,14 @@ async function main() {
         break;
       }
       case "show-soul": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
-        const res = resolveSoul({ ledgerDir });
+        const res = resolveSoul();
         printOutput3(flags, { ok: true, ...res }, formatSoulHuman);
         break;
       }
       case "set-soul": {
-        const res = setSoul({
-          scope: setSoulOptions.scope,
-          ledgerDir: setSoulOptions.ledgerDir,
-          text: textInputs.from,
-          mode: setSoulOptions.mode,
-          clear: setSoulOptions.clear
-        });
+        const res = setSoul(
+          clearSoul ? { clear: true } : { text: textInputs.from }
+        );
         printOutput3(flags, { ok: true, ...res });
         break;
       }
@@ -1294,11 +1791,12 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
           blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
-          dependsOn: getFlagArray2(flags, "depends-on"),
-          relatedTo: getFlagArray2(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
@@ -1356,14 +1854,23 @@ async function main() {
         printOutput3(flags, { ok: true, ...res });
         break;
       }
+      case "close-task": {
+        const res = await closeTask({
+          ledgerDir: getLedger(flags),
+          ...closeTaskOptions,
+          reason: textInputs.reason
+        });
+        printOutput3(flags, { ok: true, ...res });
+        break;
+      }
       case "configure-tower": {
         const ledgerDir = getLedger(flags);
         const res = await configureTower2({
           ledgerDir,
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
-          skip: getFlagArray2(flags, "skip"),
-          enable: getFlagArray2(flags, "enable"),
+          skip: lists.skip,
+          enable: lists.enable,
           reopen: getFlagBool2(flags, "reopen", false),
           monotonicOnly: false
         });
@@ -1376,24 +1883,18 @@ async function main() {
         const hasClear = clearProvided ? getFlagBool2(flags, "clear") : false;
         if (clearProvided && !hasClear) {
           throw new Error(
-            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead."
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <role> instead."
           );
         }
         const hasApprovers = flags.approvers !== void 0;
         if (hasClear && hasApprovers) {
           throw new Error(
-            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both."
+            "set-stage-approvers: specify either --approvers <role> or --clear, not both."
           );
         }
         if (!hasClear && !hasApprovers) {
           throw new Error(
-            "set-stage-approvers requires either --approvers <r1,r2> or --clear."
-          );
-        }
-        const approvers = hasClear ? [] : getFlagArray2(flags, "approvers");
-        if (!hasClear && approvers.length === 0) {
-          throw new Error(
-            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers)."
+            "set-stage-approvers requires either --approvers <role> or --clear."
           );
         }
         const res = await setStageApprovers2({
@@ -1401,7 +1902,7 @@ async function main() {
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
           stageId: getFlagString3(flags, "stage"),
-          approvers,
+          approvers: lists.approvers,
           addOnly: false,
           reopen: getFlagBool2(flags, "reopen", false)
         });
@@ -1494,18 +1995,38 @@ async function main() {
       case "list-tasks": {
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState3(ledgerDir);
-        const kind = getFlagString3(flags, "kind");
-        const parent = getFlagString3(flags, "parent");
-        const status = getFlagString3(flags, "status");
-        const incomplete = Boolean(flags.incomplete);
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).filter((t) => {
-          if (kind && t.kind !== kind) return false;
-          if (parent && t.parentId !== String(parent)) return false;
-          if (status && t.status !== status) return false;
-          if (incomplete && t.status === "completed") return false;
-          return true;
-        }).map((t) => formatTaskSummary(t));
+        const tasks = selectListedTasks2(state.tasks.values(), flags).map(
+          formatTaskSummary
+        );
         printOutput3(flags, { ok: true, tasks });
+        break;
+      }
+      case "tag-task": {
+        const ledgerDir = getLedger(flags);
+        const res = await tagTask({
+          ledgerDir,
+          taskId: getStrictOptionalString2(flags, "task"),
+          add: lists.add,
+          remove: lists.remove
+        });
+        printOutput3(flags, res);
+        break;
+      }
+      case "list-tags": {
+        const state = loadLedgerState3(getLedger(flags));
+        const tags = countTaskTags(state.tasks.values());
+        printOutput3(
+          flags,
+          { ok: true, tags },
+          (result) => result.tags.map(({ tag, count }) => `${tag}: ${count}`).join("\n") || "No task tags."
+        );
+        break;
+      }
+      case "runner-status": {
+        const ledgerDir = getLedger(flags);
+        const state = loadLedgerState3(ledgerDir);
+        const runner = inspectRunner2(ledgerDir, state.runner);
+        printOutput3(flags, { ok: true, runner }, formatRunnerStatus);
         break;
       }
       case "show-task": {
@@ -1519,11 +2040,14 @@ async function main() {
         break;
       }
       case "show-status": {
-        const ledgerDir = getLedger(flags);
+        const focus = parseTaskFocus(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger2(storage);
         const state = loadLedgerState3(ledgerDir);
         const adapter = getFlagString3(flags, "adapter");
         const next = await computeNextAction2(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot: skillRoot2
         });
@@ -1531,10 +2055,11 @@ async function main() {
           id: r.id,
           title: r.title
         }));
-        const tasks = [...state.tasks.values()].sort((a, b) => compareTaskIds2(a.id, b.id)).map((t) => ({
+        const tasks = [...state.tasks.values()].filter((task) => matchesTaskFocus(task, focus)).sort((a, b) => compareTaskIds(a.id, b.id)).map((t) => ({
           id: t.id,
           title: t.title,
           kind: t.kind,
+          tags: t.tags,
           status: t.status,
           parentId: t.parentId,
           blocksParent: t.blocksParent,
@@ -1545,23 +2070,54 @@ async function main() {
           project: state.project,
           latestSeq: state.latestSeq,
           wiki: state.wiki,
-          runner: state.runner,
+          runner: inspectRunner2(ledgerDir, state.runner),
           rolesCount: state.roles.size,
           roles,
           templatesCount: state.templates.size,
           tasks,
-          nextAction: next
+          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace))
         });
         break;
       }
       case "doctor": {
-        const ledgerDir = resolveExplicitSoulLedger(flags);
+        if (flags.ledger !== void 0 && flags.project !== void 0) {
+          throw new Error(
+            "Specify either --ledger <path> or --project <slug>, not both."
+          );
+        }
         const adapter = getFlagString3(flags, "adapter");
-        const report = runDoctor2({ adapter, ledgerDir });
+        const report = runDoctor2({ adapter, storage: getStorage(flags) });
         printOutput3(flags, report, formatDoctorHuman2);
         if (!report.ok) {
           process.exit(report.exitCode);
         }
+        break;
+      }
+      case "prune-worktrees": {
+        const allowed = /* @__PURE__ */ new Set([
+          "ledger",
+          "project",
+          "task",
+          "dry-run",
+          "json"
+        ]);
+        if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+          throw new Error(
+            "Invalid prune-worktrees arguments. See prune-worktrees --help."
+          );
+        }
+        const res = await pruneTaskWorktree({
+          storage: getStorage(flags),
+          taskId: getStrictOptionalString2(flags, "task") ?? null,
+          dryRun: getStrictBoolFlag(flags, "dry-run")
+        });
+        printOutput3(
+          flags,
+          res,
+          (report) => `Task ${report.taskId}: ${report.status}${report.worktreePath ? ` (${report.worktreePath})` : ""}${report.reason ? ` [${report.reason}] ${report.hint}` : ""}
+removed=${report.removed}, pruned=${report.pruned}`
+        );
+        if (!res.ok) process.exitCode = 1;
         break;
       }
       case "add-directive": {
@@ -1592,12 +2148,14 @@ async function main() {
         break;
       }
       case "next-action": {
-        const ledgerDir = getLedger(flags);
+        const storage = getStorage(flags);
+        const ledgerDir = requireLedger2(storage);
         const adapter = getFlagString3(flags, "adapter") || process.env.SILVERMOON_ADAPTER || null;
         const maxRejections = getFlagInt3(flags, "max-rejections", 3);
         const state = loadLedgerState3(ledgerDir);
         const next = await computeNextAction2(state, {
           ledgerDir,
+          storage,
           adapter,
           skillRoot: skillRoot2,
           maxRejections
@@ -1606,6 +2164,31 @@ async function main() {
         break;
       }
       case "wait-event": {
+        if (["tag", "workspace", "task", "on"].some(
+          (key) => Object.hasOwn(flags, key)
+        )) {
+          const options = getWaitOptions(flags, lists.on);
+          const storage = getStorage(flags);
+          const ledgerDir2 = requireLedger2(storage);
+          let adapter = null;
+          if (options.adapterId !== void 0) {
+            try {
+              adapter = resolveAdapter2(options.adapterId, {
+                skillRoot: skillRoot2,
+                userConfig: storage.config
+              }).id;
+            } catch (error) {
+              throw Object.assign(error, {
+                code: error.code ?? "INVALID_ARGUMENT"
+              });
+            }
+          }
+          printOutput3(
+            flags,
+            await waitForSelection(ledgerDir2, { ...options, adapter })
+          );
+          break;
+        }
         const ledgerDir = getLedger(flags);
         const afterSeq = getFlagInt3(
           flags,

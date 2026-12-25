@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { graderUsage } from "./usage-report.mjs";
 
 const SOFTWARE_ROLES = new Set(["pm", "arch", "dev", "qa"]);
 const SEALED_SEGMENT_RE = /^(\d+)-(\d+)\.jsonl$/;
@@ -507,6 +508,7 @@ export async function grade(ctx) {
     dimensions,
     vector,
     telemetry: {
+      ...graderUsage(ctx, ledgerDir, notes),
       ledger_events_total: events.length,
       worker_proposals_total: workerProposals.length,
       human_approvals_total: humanApprovals.length,

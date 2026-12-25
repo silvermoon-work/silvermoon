@@ -82,6 +82,13 @@ ledger-local `.worktree` layout.
 
 ## Multi-Session Collaboration
 
+For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
+device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
+
+Master 和 Worker 的可重复选项每次只接收一个值，例如
+`--tags api --tags docs`；不接受逗号列表，即使加引号也不支持。
+下方的 `--on` 示例可直接粘贴到 Windows PowerShell。`--tag` 是单值过滤器。
+
 Share one project ledger and one Runner. It does not matter which session starts
 the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 `--task` intersect when combined. The workspace is the configured root (the
@@ -96,10 +103,10 @@ human confirmation in `confirmation.txt`.
 
 ```sh
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --timeout-ms 60000 --json
 silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
 silvermoon run --project demo --adapter copilot --if-not-running --json
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --after-seq 48 --timeout-ms 60000 --json
 ```
 
 Invoke `run` when work needs advancing. The winner runs in the foreground (you
@@ -117,6 +124,17 @@ empty task scope; start again only if work remains. If the scope, selected
 events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
+
+For persistent dispatch stalls and explicit recovery, see
+[阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
+
+### Update task dependencies
+
+The Master can add, remove, or clear an existing non-terminal task's explicit
+dependencies with `silvermoon set-task-deps`. Repeat `--add` or `--remove` for
+each task ID. See
+[创建后调整显式依赖](docs/silvermoon-skill-design.md#创建后调整显式依赖) for
+examples, cycle errors, and ledger upgrade guidance.
 
 ## 任务优先级
 
@@ -147,7 +165,7 @@ Runner 只在符合原有依赖、子任务与工作区锁条件的候选中按�
 
 ## Structure
 
-- Repository root (`silvermoon@1.0.0-rc.1`) — deliverable
+- Repository root (`silvermoon@1.0.0-rc.2`) — deliverable
   zero-runtime-dependency npm package (`bin/`, `lib/`, `adapters/`, `presets/`,
   `examples/`, `src/`, `test/`, `eval/`)
 - `skills/silvermoon/` — ultra-light version-checking Skill Wrapper (`SKILL.md`,

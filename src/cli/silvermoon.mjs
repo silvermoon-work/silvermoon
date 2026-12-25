@@ -24,13 +24,12 @@ import {
   exportPreset,
   formatDoctorHuman,
   formatRunnerStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt,
   getFlagString,
   getLatestSeq,
   getStrictOptionalString,
-  getTaskTagList,
+  readRepeatableOptions,
   handleCliError,
   importPreset,
   initProject,
@@ -41,13 +40,14 @@ import {
   loadLedgerState,
   matchesTaskFocus,
   parseArgs,
+  parseInteractionExpectedCid,
   parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
   planTextInputs,
   preferencesError,
-  preparePreferencesUpdate,
+  prepareInteractionDocumentUpdate,
   prepareWikiDraft,
   printOutput,
   pruneTaskWorktree,
@@ -55,13 +55,12 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage,
+  reopenStage,
   resolveAdapter,
   resolveBoundModel,
   resolveLedgerDir,
   resolveObject,
   requireLedger,
-  resolvePreferences,
-  resolveSoul,
   resolveStorage,
   restoreProject,
   resumeRunner,
@@ -69,11 +68,12 @@ import {
   runDoctor,
   selectListedTasks,
   setRoleModel,
-  setSoul,
   setStageApprovers,
+  setTaskDeps,
   setTaskPriority,
   setTower,
   setWorkspace,
+  showInteractionDocument,
   slugifyProjectName,
   storageError,
   syncRoleModels,
@@ -84,6 +84,8 @@ import {
   waitForSelection,
 } from "../lib/core.mjs";
 import { runRunnerCli } from "./runner.mjs";
+import { runServeCli } from "./serve.mjs";
+import { getStageRecoveryOptions } from "./stage-recovery.mjs";
 import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
@@ -101,12 +103,14 @@ function printHelp() {
 Usage:
   silvermoon <command> [--ledger <path> | --project <slug>] [options]
   silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]
   silvermoon worker --as <role> --ledger <path> <worker-command> [options]
   silvermoon --version | -V
   (or via: node bin/silvermoon.mjs ...)
 
 Top-Level Namespaces:
   run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  serve               Read-only HTTP and SSE status server (run \`silvermoon serve --help\`)
   worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
 
 Master Commands:
@@ -114,7 +118,7 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
-    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename <old=new>]...
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
 
@@ -129,11 +133,9 @@ Master Commands:
 
   Soul (Spirit Persona — interaction-only, zero ledger events, never injected into Worker prompts):
     show-soul           [--json]
-    set-soul            (--from <file|-> | --clear) [--json]
+    set-soul            (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       Path:      $SILVERMOON_HOME/soul.md (default ~/.silvermoon/soul.md)
-      Examples:  node bin/silvermoon.mjs set-soul --from examples/soul/silvermoon.md
-                 node bin/silvermoon.mjs set-soul --from -
-                 node bin/silvermoon.mjs set-soul --clear
+      Whitespace-only --from clears Soul and is also subject to --expected-cid.
 
   Templates:
     define-template     --from <dir> [--id <id>]
@@ -142,17 +144,28 @@ Master Commands:
 
   Preferences (Spirit collaboration only — not tone, Wiki, or workflow configuration):
     show-preferences    [--json]
-    set-preferences     (--from <file|-> | --clear) [--json]
+    set-preferences     (--from <file|-> | --patch <file|-> | --clear) [--expected-cid <cid|none>] [--json]
       $SILVERMOON_HOME/preferences.md (default ~/.silvermoon/preferences.md).
       Use templates for formal workflow rules. Workers cannot use these commands.
+
+    For both documents: show-soul --json and show-preferences --json return the
+      raw file's cid (null only if missing; an empty file still has a CID).
+      Pass that CID to --expected-cid for conditional --from, --patch, or --clear.
+      Lowercase none requires a missing file, not an empty file or a skipped check.
+      On INTERACTION_CAS_CONFLICT, re-read with the matching show command and --json,
+      reconcile the edit, and retry with the new CID (none if missing), not unconditionally.
+      --patch takes one JSON operation: append (text), replace (match, text), or
+      delete (match). Match must occur exactly once; append does not create a file.
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--priority <level>]
-                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent] [--tags <t1,t2>]
-    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+                        [--activate] [--reopen-parent] [--tags <tag>]...
+    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+                        Master only; repeat --add or --remove for each ID (no comma lists).
     set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
@@ -160,12 +173,13 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
+    reopen-stage        --task <id> --stage <stage> --reason <file|->
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
-    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
-    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
+    set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
@@ -175,7 +189,10 @@ Master Commands:
 
   Knowledge & Queries:
     prepare-wiki-draft  [--draft-dir <dir>]
+                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
+    For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
+    feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                         [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
@@ -197,8 +214,12 @@ Master Commands:
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
     wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
-                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--on <event>]...
                         [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  --on events: ${WAIT_REASONS.join(" | ")}
+  silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -253,7 +274,7 @@ function getStrictBoolFlag(flags, key) {
   );
 }
 
-function getWaitOptions(flags, args) {
+function getWaitOptions(flags, events) {
   const allowed = new Set([
     "ledger",
     "project",
@@ -267,7 +288,7 @@ function getWaitOptions(flags, args) {
     "json",
   ]);
   try {
-    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+    if (Object.keys(flags).some((key) => !allowed.has(key))) {
       throw new Error("Invalid wait-event arguments. See silvermoon --help.");
     }
     const focus = parseTaskFocus(flags);
@@ -275,12 +296,13 @@ function getWaitOptions(flags, args) {
     if (taskId !== undefined && !isCanonicalTaskId(taskId)) {
       throw new Error("--task must be a canonical task ID.");
     }
-    const on = (getStrictOptionalString(flags, "on") ?? "task-change")
-      .split(",")
-      .map((event) => event.trim().toLowerCase());
-    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+    const selected = new Set(events.map((event) => event.toLowerCase()));
+    if ([...selected].some((event) => !WAIT_REASONS.includes(event))) {
       throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
     }
+    const on = selected.size
+      ? WAIT_REASONS.filter((event) => selected.has(event))
+      : ["task-change"];
     const integer = (key) => {
       const raw = getStrictOptionalString(flags, key);
       if (raw === undefined) return undefined;
@@ -299,9 +321,9 @@ function getWaitOptions(flags, args) {
   }
 }
 
-async function runPreferencesCli(command, args) {
-  let flags;
-  const writing = command === "set-preferences";
+async function runInteractionCli(command, args, flags) {
+  const soul = command.endsWith("-soul");
+  const writing = command.startsWith("set-");
   try {
     if (process.env.SILVERMOON_ROLE !== undefined) {
       throw preferencesError(
@@ -311,65 +333,74 @@ async function runPreferencesCli(command, args) {
       );
     }
     let plan;
+    let expectedCid;
     try {
-      const { values, tokens } = parseStrictArgs({
-        args,
-        tokens: true,
-        options: {
-          json: { type: "boolean" },
-          ...(writing
-            ? {
-                from: { type: "string" },
-                clear: { type: "boolean" },
-              }
-            : {}),
-        },
-      });
-      flags = values;
-      const keys = new Set();
-      for (const token of tokens) {
-        if (token.kind !== "option" || keys.has(token.name)) throw new Error();
-        keys.add(token.name);
-      }
+      if (writing)
+        expectedCid = parseInteractionExpectedCid(flags["expected-cid"]);
       plan = planTextInputs("master", command, flags);
-      if (writing && Boolean(flags.clear) === plan.length > 0)
-        throw new Error();
-    } catch {
+      const allowed = writing
+        ? ["json", "from", "patch", "clear", "expected-cid"]
+        : ["json"];
+      for (const key of Object.keys(flags)) {
+        if (!allowed.includes(key)) {
+          throw new Error(`${command}: unsupported option --${key}.`);
+        }
+      }
+      if (args.length > 0) throw new Error(`${command}: unexpected argument.`);
+      getStrictBoolFlag(flags, "json");
+      if (
+        writing &&
+        Number(getStrictBoolFlag(flags, "clear")) + plan.length !== 1
+      ) {
+        throw new Error(
+          `${command}: specify exactly one of --from <file|->, --patch <file|->, or --clear.`,
+        );
+      }
+    } catch (error) {
+      if (soul || error?.code === "INVALID_EXPECTED_CID") throw error;
       throw preferencesError(
         command,
         "INVALID_OPTIONS",
         writing
-          ? "Specify either --from <file|-> or --clear, optionally with --json."
+          ? "Specify exactly one of --from <file|->, --patch <file|->, or --clear."
           : "Only --json is supported.",
       );
     }
     if (!writing) {
-      const result = resolvePreferences();
+      const result = await showInteractionDocument(command, flags.json);
       printOutput(
         flags,
         { ok: true, ...result },
-        ({ present, active, effective }) =>
-          `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${
-            active ? `\n\n${effective}` : ""
-          }`,
+        soul
+          ? formatSoulHuman
+          : ({ present, active, effective }) =>
+              `Preferences: ${active ? "present (active)" : present ? "present (empty)" : "absent"}${
+                active ? `\n\n${effective}` : ""
+              }`,
       );
       return;
     }
-    const update = preparePreferencesUpdate({ clear: flags.clear });
-    let text;
+    const update = prepareInteractionDocumentUpdate(command, expectedCid);
+    let input;
     try {
-      text = (await readTextInputs(plan)).from;
+      input = await readTextInputs(plan);
     } catch (error) {
+      if (soul && plan[0]?.key === "from") throw error;
       const code =
         error?.code === "INVALID_UTF8" ? "INVALID_UTF8" : "INPUT_FAILED";
       throw preferencesError(
         command,
         code,
-        "Supply readable UTF-8 from a regular file or stdin via --from.",
+        `Supply readable UTF-8 from a regular file or stdin via --${plan[0].key}.`,
       );
     }
-    printOutput(flags, { ok: true, ...update(text) }, ({ cleared }) =>
-      cleared ? "Preferences cleared." : "Preferences saved.",
+    printOutput(
+      flags,
+      { ok: true, ...(await update(input)) },
+      soul
+        ? undefined
+        : ({ cleared }) =>
+            cleared ? "Preferences cleared." : "Preferences saved.",
     );
   } catch (error) {
     handleCliError(flags, error);
@@ -403,6 +434,7 @@ function formatTaskSummary(task) {
     workspaceRevision: task.workspaceRevision,
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...(task.latestReopen && { latestReopen: task.latestReopen }),
     hasTower: Boolean(task.tower),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
@@ -424,29 +456,6 @@ function formatTaskSummary(task) {
         }))
       : [],
   };
-}
-
-function validateSoulOptions(command, args, flags, textPlan) {
-  const isSet = command === "set-soul";
-  const allowed = isSet ? ["from", "clear", "json"] : ["json"];
-  for (const key of Object.keys(flags)) {
-    if (!allowed.includes(key)) {
-      throw new Error(`${command}: unsupported option --${key}.`);
-    }
-  }
-  if (args.length > 0) {
-    throw new Error(`${command}: unexpected argument "${args[0]}".`);
-  }
-  getStrictBoolFlag(flags, "json");
-  if (!isSet) return false;
-
-  const clear = getStrictBoolFlag(flags, "clear");
-  if (clear === textPlan.some(({ key }) => key === "from")) {
-    throw new Error(
-      "set-soul: specify exactly one of --from <file|-> or --clear.",
-    );
-  }
-  return clear;
 }
 
 function validateCloseTaskOptions(flags, args) {
@@ -473,6 +482,35 @@ function validateCloseTaskOptions(flags, args) {
   const resolution = getStrictOptionalString(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+
+function validateSetTaskDepsOptions(flags, args) {
+  if (args.length)
+    throw new Error("set-task-deps does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (
+      !["task", "add", "remove", "clear", "ledger", "project", "json"].includes(
+        key,
+      )
+    ) {
+      throw new Error(`set-task-deps does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  const taskId = getStrictOptionalString(flags, "task");
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error(
+      "set-task-deps requires --task <id> with a positive decimal task ID.",
+    );
+  }
+  return {
+    taskId,
+    add: [flags.add ?? []].flat(),
+    remove: [flags.remove ?? []].flat(),
+    clear: getStrictBoolFlag(flags, "clear"),
+  };
 }
 
 async function runProjectArchiveCli(command, args) {
@@ -600,6 +638,10 @@ async function main() {
     await runRunnerCli(rawArgv.slice(1));
     return;
   }
+  if (rawArgv[0] === "serve") {
+    await runServeCli(rawArgv.slice(1));
+    return;
+  }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
     return;
@@ -608,30 +650,64 @@ async function main() {
     await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
-  if (rawArgv[0] === "show-preferences" || rawArgv[0] === "set-preferences") {
-    await runPreferencesCli(rawArgv[0], rawArgv.slice(1));
+  const { command, args, flags } = parseArgs(rawArgv);
+  if (
+    ["show-soul", "set-soul", "show-preferences", "set-preferences"].includes(
+      command,
+    )
+  ) {
+    if (
+      command.endsWith("-soul") &&
+      rawArgv.length === 2 &&
+      ["--help", "-h"].includes(rawArgv[1])
+    ) {
+      printHelp();
+      return;
+    }
+    await runInteractionCli(command, args, flags);
     return;
   }
-
-  const { command, args, flags } = parseArgs(rawArgv);
   if (command === "prune-worktrees" && flags.help) {
     console.log(
       "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible.",
     );
     return;
   }
-  if (!command || flags.help) {
+  if (
+    command === "set-task-deps" &&
+    rawArgv.length === 2 &&
+    ["--help", "-h"].includes(rawArgv[1])
+  ) {
+    console.log(`Usage: silvermoon set-task-deps [--project <slug> | --ledger <path>] --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+Master only. Repeat --add or --remove for each ID; do not use comma lists.
+Use --clear alone to remove all explicit dependencies. Completed and closed tasks cannot be changed.
+A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
+    return;
+  }
+  if (!command || (flags.help && command !== "set-task-deps")) {
     printHelp();
     process.exit(0);
   }
 
   try {
+    const lists = readRepeatableOptions("master", command, flags, args);
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
+    let reopenOptions;
+    if (command === "reopen-stage") {
+      if (
+        process.env.SILVERMOON_ROLE !== undefined ||
+        Object.keys(process.env).some((key) =>
+          key.startsWith("SILVERMOON_DISPATCH"),
+        )
+      ) {
+        const error = new Error("Only the Master can reopen a stage.");
+        error.code = "FORBIDDEN";
+        throw error;
+      }
+      reopenOptions = getStageRecoveryOptions(command, flags, args);
+    }
     const textPlan = planTextInputs("master", command, flags);
-    const clearSoul =
-      (command === "show-soul" || command === "set-soul") &&
-      validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
@@ -687,7 +763,7 @@ async function main() {
         if (!presetRef)
           throw new Error("import-preset requires --preset <id-or-path>.");
         const onConflict = getFlagString(flags, "on-conflict", "fail");
-        const renames = getFlagArray(flags, "rename");
+        const renames = lists.rename;
         const res = await importPreset({
           ledgerDir,
           presetRef,
@@ -724,20 +800,6 @@ async function main() {
           defaultTemplate: getFlagString(flags, "default-template"),
           defaultTaskKind: getFlagString(flags, "default-task-kind", "task"),
         });
-        printOutput(flags, { ok: true, ...res });
-        break;
-      }
-
-      case "show-soul": {
-        const res = resolveSoul();
-        printOutput(flags, { ok: true, ...res }, formatSoulHuman);
-        break;
-      }
-
-      case "set-soul": {
-        const res = setSoul(
-          clearSoul ? { clear: true } : { text: textInputs.from },
-        );
         printOutput(flags, { ok: true, ...res });
         break;
       }
@@ -894,12 +956,12 @@ async function main() {
           priority: getStrictOptionalString(flags, "priority", {
             allowEmpty: true,
           }),
-          tags: getTaskTagList(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
           blocksParent: !getFlagBool(flags, "no-blocks-parent", false),
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           templateId: getFlagString(flags, "template"),
           towerJson: readJsonArg(getFlagString(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
@@ -982,8 +1044,8 @@ async function main() {
           ledgerDir,
           actor: "silvermoon",
           taskId: getFlagString(flags, "task"),
-          skip: getFlagArray(flags, "skip"),
-          enable: getFlagArray(flags, "enable"),
+          skip: lists.skip,
+          enable: lists.enable,
           reopen: getFlagBool(flags, "reopen", false),
           monotonicOnly: false,
         });
@@ -997,24 +1059,18 @@ async function main() {
         const hasClear = clearProvided ? getFlagBool(flags, "clear") : false;
         if (clearProvided && !hasClear) {
           throw new Error(
-            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead.",
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <role> instead.",
           );
         }
         const hasApprovers = flags.approvers !== undefined;
         if (hasClear && hasApprovers) {
           throw new Error(
-            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both.",
+            "set-stage-approvers: specify either --approvers <role> or --clear, not both.",
           );
         }
         if (!hasClear && !hasApprovers) {
           throw new Error(
-            "set-stage-approvers requires either --approvers <r1,r2> or --clear.",
-          );
-        }
-        const approvers = hasClear ? [] : getFlagArray(flags, "approvers");
-        if (!hasClear && approvers.length === 0) {
-          throw new Error(
-            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers).",
+            "set-stage-approvers requires either --approvers <role> or --clear.",
           );
         }
         const res = await setStageApprovers({
@@ -1022,7 +1078,7 @@ async function main() {
           actor: "silvermoon",
           taskId: getFlagString(flags, "task"),
           stageId: getFlagString(flags, "stage"),
-          approvers,
+          approvers: lists.approvers,
           addOnly: false,
           reopen: getFlagBool(flags, "reopen", false),
         });
@@ -1043,6 +1099,16 @@ async function main() {
           afterStageId: getFlagString(flags, "after"),
           index: getFlagInt(flags, "index", null),
           reopen: getFlagBool(flags, "reopen", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "reopen-stage": {
+        const res = await reopenStage({
+          ledgerDir: getLedger(flags),
+          ...reopenOptions,
+          reason: textInputs.reason,
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -1134,8 +1200,8 @@ async function main() {
         const res = await tagTask({
           ledgerDir,
           taskId: getStrictOptionalString(flags, "task"),
-          add: getTaskTagList(flags, "add"),
-          remove: getTaskTagList(flags, "remove"),
+          add: lists.add,
+          remove: lists.remove,
         });
         printOutput(flags, res);
         break;
@@ -1154,6 +1220,21 @@ async function main() {
           res,
           ({ taskId, priority, changed, seq }) =>
             `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`,
+        );
+        break;
+      }
+
+      case "set-task-deps": {
+        const options = validateSetTaskDepsOptions(flags, args);
+        const result = await setTaskDeps({
+          ledgerDir: getLedger(flags),
+          ...options,
+        });
+        printOutput(
+          flags,
+          result,
+          ({ taskId, dependsOn, changed }) =>
+            `Task ${taskId}: ${changed ? "dependencies updated" : "no change"}; dependsOn: [${dependsOn.join(", ")}]`,
         );
         break;
       }
@@ -1344,7 +1425,7 @@ async function main() {
             Object.hasOwn(flags, key),
           )
         ) {
-          const options = getWaitOptions(flags, args);
+          const options = getWaitOptions(flags, lists.on);
           const storage = getStorage(flags);
           const ledgerDir = requireLedger(storage);
           let adapter = null;

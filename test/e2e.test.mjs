@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,6 +14,7 @@ import { after, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import {
   approveStage,
   composeDispatchPrompt,
@@ -400,9 +400,15 @@ export function recordWorker(pkt, command, argv, res) {
     const coreUrl = pathToFileURL(join(skillRoot, "lib", "core.mjs")).href;
     mkdirSync(join(f.root, "bin"));
     mkdirSync(join(f.root, "lib"));
-    // Match the built CLI layout so the source entrypoint exposes the hook,
-    // while adapter submissions still use the real built Worker CLI.
-    copyFileSync(join(skillRoot, "src", "cli", "runner.mjs"), runner);
+    // Preserve the internal hook and bundle Runner helpers as the CLI build does.
+    await build({
+      entryPoints: [join(skillRoot, "src", "cli", "runner.mjs")],
+      outfile: runner,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      external: ["../lib/core.mjs"],
+    });
     writeFileSync(
       join(f.root, "lib", "core.mjs"),
       `export * from ${JSON.stringify(coreUrl)};\n`,
@@ -1090,12 +1096,18 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(existsSync(wtPath), false);
   });
 
-  for (const templateId of ["feature", "bug"]) {
-    it(`${templateId}: reviewed implementation must land before acceptance without deployment`, async () => {
-      const ledgerDir = join(tmpRoot, `landing-${templateId}`);
+  for (const [templateId, skipDeployment] of [
+    ["feature", true],
+    ["bug", true],
+    ["feature", false],
+    ["bug", false],
+  ]) {
+    const scenario = `${templateId}-${skipDeployment ? "skip" : "deploy"}`;
+    it(`${scenario}: effective review focus and reviewed landing before acceptance`, async () => {
+      const ledgerDir = join(tmpRoot, `landing-${scenario}`);
       await initProject({
         ledgerDir,
-        slug: `landing-${templateId}`,
+        slug: `landing-${scenario}`,
         goal: "Verify landing gate",
       });
       await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -1183,7 +1195,11 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         activate: true,
       });
       const scope = { ledgerDir, taskId };
-      await configureTower({ ...scope, skip: ["deployment"] });
+      if (skipDeployment) {
+        await configureTower({ ...scope, skip: ["deployment"] });
+      } else if (isBug) {
+        await configureTower({ ...scope, enable: ["test-plan"] });
+      }
       if (!isBug) {
         await setStageApprovers({
           ...scope,
@@ -1192,7 +1208,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           addOnly: true,
         });
       }
-      const fromDir = join(tmpRoot, `fixture-${templateId}`);
+      const fromDir = join(tmpRoot, `fixture-${scenario}`);
       mkdirSync(fromDir);
       writeFileSync(
         join(fromDir, "index.md"),
@@ -1225,6 +1241,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           ]),
           roles.map((role) => [stageId, action, role]),
         );
+        return next.parallelizable.map(composeDispatchPrompt);
       };
 
       await propose("requirements", "pm");
@@ -1238,15 +1255,35 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           ...review("tech-design", "user"),
           confirmation: "Confirmed",
         });
+      }
+      if (!stage("test-plan").skipped) {
+        const [plan] = await expectDispatch("test-plan", "propose", "qa");
+        assert.match(
+          plan,
+          /real environment reachability first.*proportionality.*Do not invent OS-level tracers or debuggers/,
+        );
+        assert.doesNotMatch(plan, /Review Focus/);
         await propose("test-plan", "qa");
+        const [pm] = await expectDispatch("test-plan", "review", "pm");
+        assert.match(
+          pm,
+          /Review Instructions.*List all blockers.*new blocking regressions[^\n]*\n\n- \*\*Review Focus \(pm\)\*\*: Review only AC business coverage.*Do not review, prescribe, or escalate probe or fixture mechanisms.*non-blocker/,
+        );
+        assert.doesNotMatch(pm, /Review Focus \((qa|arch)\)/);
         await approveStage(review("test-plan", "pm"));
       }
       await propose("implementation", "dev");
-      await expectDispatch(
+      const [arch, implementationQa] = await expectDispatch(
         "implementation",
         "review",
         ...(isBug ? ["arch"] : ["arch", "qa"]),
       );
+      assert.match(
+        arch,
+        /Review Focus \(arch\).*full candidate SHA, actual code diff.*regression evidence.*If deployment is skipped, collect all required runtime evidence in implementation/,
+      );
+      if (implementationQa)
+        assert.doesNotMatch(implementationQa, /Review Focus/);
       await approveStage(review("implementation", "arch"));
       if (!isBug) {
         await expectDispatch("implementation", "review", "qa");
@@ -1267,6 +1304,17 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         stage("landing").currentConsensusId >
           stage("implementation").currentConsensusId,
       );
+      if (!skipDeployment) {
+        await expectDispatch("deployment", "propose", "dev");
+        await propose("deployment", "dev");
+        const [qa] = await expectDispatch("deployment", "review", "qa");
+        assert.match(
+          qa,
+          /Review Focus \(qa\).*landing consensus.*actual landed SHA.*PASS \/ FAIL \/ BLOCKED \/ NOT_RUN.*do not approve unless all required checks pass/,
+        );
+        assert.doesNotMatch(qa, /Review Focus \((pm|arch)\)/);
+        await approveStage(review("deployment", "qa"));
+      }
       await expectDispatch("acceptance", "propose", "pm");
     });
   }
