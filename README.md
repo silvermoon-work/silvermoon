@@ -82,6 +82,10 @@ ledger-local `.worktree` layout.
 
 ## Multi-Session Collaboration
 
+Master 和 Worker 的可重复选项每次只接收一个值，例如
+`--tags api --tags docs`；不接受逗号列表，即使加引号也不支持。
+下方的 `--on` 示例可直接粘贴到 Windows PowerShell。`--tag` 是单值过滤器。
+
 Share one project ledger and one Runner. It does not matter which session starts
 the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 `--task` intersect when combined. The workspace is the configured root (the
@@ -96,10 +100,10 @@ human confirmation in `confirmation.txt`.
 
 ```sh
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --timeout-ms 60000 --json
 silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
 silvermoon run --project demo --adapter copilot --if-not-running --json
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --after-seq 48 --timeout-ms 60000 --json
 ```
 
 Invoke `run` when work needs advancing. The winner runs in the foreground (you
