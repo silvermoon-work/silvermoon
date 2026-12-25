@@ -390,9 +390,16 @@ const worker = (...args) => {
   if (res.status !== 0) throw new Error(res.stderr || res.stdout);
   return JSON.parse(res.stdout);
 };
-const draft = worker("prepare-draft", "--task", pkt.taskId, "--stage", pkt.stageId);
-writeFileSync(join(draft.deliverableDir, "index.md"), "# Controlled dispatch\\n");
-worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir);
+const identity = ["--task", pkt.taskId, "--stage", pkt.stageId];
+if (pkt.taskTitle === "block") {
+  const reasonFile = file("block-reason");
+  writeFileSync(reasonFile, "Blocked during pause");
+  worker("block-stage", ...identity, "--reason", reasonFile);
+} else {
+  const draft = worker("prepare-draft", ...identity);
+  writeFileSync(join(draft.deliverableDir, "index.md"), "# Controlled dispatch\\n");
+  worker("propose-stage", ...identity, "--from", draft.deliverableDir);
+}
 writeFileSync(file(pkt.stageId + "-submitted"), "submitted");
 await wait("exit");
 console.log(JSON.stringify({ dispatchId: pkt.dispatchId, usage: { input_tokens: Number(pkt.taskId) } }));
@@ -947,6 +954,42 @@ test("Non-watch pause drains existing workers without admitting new work", async
     [[a, "completed"]],
   );
   assert.equal(s.seen(b), false);
+});
+
+test("Non-watch pause reports a Worker gate recorded during drain", async (t) => {
+  const s = await controlledRunner(t);
+  const a = await s.task({ title: "block" });
+  const b = await s.task();
+  const runner = s.start(["--concurrency", "1", "--max-steps", "1"]);
+  const { dispatchId } = await s.started(a);
+  await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
+  setConcurrency(s.f, 2);
+  await s.observe(runner, 2, 1);
+  s.finish(a);
+
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "paused");
+  assert.equal(result.stepsExecuted, 1);
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, outcome, exitCode }) => [
+      taskId,
+      outcome,
+      exitCode,
+    ]),
+    [[a, "blocked", 0]],
+  );
+  assert.equal(s.seen(b), false);
+  assert.equal(s.seen(a, "work-exited"), true);
+  const block = readEvents(s.f.ledger).find(
+    ({ type, payload }) =>
+      type === "stage.blocked" && payload.dispatchId === dispatchId,
+  );
+  assert.ok(block);
+  assert.deepEqual(
+    result.needUserItems.map(({ reason, blockSeq }) => [reason, blockSeq]),
+    [["worker-blocked", block.seq]],
+  );
+  assert.equal(result.reportedNeedUserCount, 1);
 });
 
 test("Cancelling the ledger wait releases timers and watchers and preserves the caller's cursor", async (t) => {

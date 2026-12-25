@@ -153,13 +153,17 @@ ${script}`,
       ...overrides,
     });
   const { id } = await makeTask("Recovery fixture");
-  const raw = (args, { input, extraEnv } = {}) =>
-    spawnSync(process.execPath, [bin, ...args, "--ledger", ledger, "--json"], {
-      env: { ...env, ...extraEnv },
-      encoding: "utf8",
-      input,
-      timeout: 25_000,
-    });
+  const raw = (args, { input, extraEnv, json = true } = {}) =>
+    spawnSync(
+      process.execPath,
+      [bin, ...args, "--ledger", ledger, ...(json ? ["--json"] : [])],
+      {
+        env: { ...env, ...extraEnv },
+        encoding: "utf8",
+        input,
+        timeout: 25_000,
+      },
+    );
   const cli = (args, options) => {
     const result = raw(args, options);
     assert.ifError(result.error);
@@ -327,6 +331,19 @@ if (pkt.taskId !== "1") {
     f.cli(["pause-runner"]);
     assert.equal(f.status().kind, "paused");
     assertSameGate(f.status(), f.wait(), "dispatch-stalled");
+    const paused = f.run();
+    assert.equal(paused.stopReason, "paused");
+    assert.equal(paused.stepsExecuted, 0);
+    assert.deepEqual(paused.dispatches, []);
+    assert.deepEqual(paused.needUserItems, f.status().needUserItems);
+    assert.equal(paused.reportedNeedUserCount, 1);
+    const human = f.raw(["run", "--adapter", "mock"], { json: false });
+    assert.ifError(human.error);
+    assert.equal(human.status, 0, human.stderr);
+    assert.equal(
+      human.stdout.match(/^\[need-user:dispatch-stalled\]/gm)?.length,
+      1,
+    );
     assert.equal(
       f.wait("--after-seq", String(gate.blockSeq)).outcome,
       "timeout",

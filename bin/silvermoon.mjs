@@ -843,7 +843,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
         );
         const dispatches = [];
         const reportedNeedUserKeys = /* @__PURE__ */ new Set();
-        let needUserItems = [];
+        let needUserItems;
         const failures = /* @__PURE__ */ new Map();
         const launchedIds = /* @__PURE__ */ new Set();
         const inFlight = /* @__PURE__ */ new Map();
@@ -971,10 +971,6 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             }
             consumedSeq = state.latestSeq;
             if (state.runner.paused && !watchMode) drainingForPause = true;
-            if (drainingForPause && !inFlight.size) {
-              stopReason = "paused";
-              break;
-            }
             const free = Math.min(target - inFlight.size, maxSteps - steps);
             if (inFlight.size && (drainingForPause || state.runner.paused || free <= 0)) {
               await wait(state.latestSeq);
@@ -991,6 +987,10 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
                   );
                 }
               }
+            }
+            if (drainingForPause) {
+              stopReason = "paused";
+              break;
             }
             const batch = [];
             const occupied = [...inFlight.values()].map(({ pkt }) => pkt);

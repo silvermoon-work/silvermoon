@@ -369,7 +369,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
         );
         const dispatches = [];
         const reportedNeedUserKeys = new Set();
-        let needUserItems = [];
+        let needUserItems;
         const failures = new Map();
         const launchedIds = new Set();
         const inFlight = new Map();
@@ -513,10 +513,6 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             }
             consumedSeq = state.latestSeq;
             if (state.runner.paused && !watchMode) drainingForPause = true;
-            if (drainingForPause && !inFlight.size) {
-              stopReason = "paused";
-              break;
-            }
             const free = Math.min(target - inFlight.size, maxSteps - steps);
             if (
               inFlight.size &&
@@ -537,6 +533,10 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                   );
                 }
               }
+            }
+            if (drainingForPause) {
+              stopReason = "paused";
+              break;
             }
 
             const batch = [];
