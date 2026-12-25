@@ -444,18 +444,68 @@ test("status reuses Runner semantics and rejects unsafe ledgers, not other proje
     (await query(address, statusPath("中文恢复"))).body.slug,
     "中文恢复",
   );
-  if (process.getuid?.() !== 0 && process.platform !== "win32") {
+});
+
+test(
+  "unreadable project stays listed and recovers without a discovery removal",
+  {
+    skip:
+      process.platform === "win32" || process.getuid?.() === 0
+        ? "requires an unprivileged POSIX user"
+        : false,
+  },
+  async (t) => {
+    const f = fixture(t);
+    const p = await f.project("demo");
+    await f.project("other");
+    const { address } = await localServer(t, f, {
+      observers: { discoveryMs: 40 },
+    });
+    const client = await stream(t, address);
+    const baseline = await query(address, statusPath("demo"));
+    assert.equal(baseline.status, 200);
+
+    const unavailable = event("project", {
+      slug: "demo",
+      state: "unavailable",
+    });
     chmodSync(p.ledgerDir, 0);
     try {
-      assert.equal((await query(address, statusPath("demo"))).status, 503);
-      assert.deepEqual((await query(address, "/api/projects")).body.projects, [
-        { slug: "中文恢复" },
+      for (const path of [statusPath("demo"), historyPath("demo")]) {
+        const response = await query(address, path);
+        assert.equal(response.status, 503);
+        assert.deepEqual(response.body, {
+          ok: false,
+          error: { code: "PROJECT_UNAVAILABLE" },
+        });
+      }
+      const listing = await query(address, "/api/projects");
+      assert.equal(listing.status, 200);
+      assert.deepEqual(listing.body.projects, [
+        { slug: "demo" },
+        { slug: "other" },
       ]);
+      assert.equal((await query(address, statusPath("other"))).status, 200);
+      await until(() => client.frames.includes(unavailable), "permission loss");
     } finally {
       chmodSync(p.ledgerDir, 0o700);
     }
-  }
-});
+
+    const recovered = event("project", { slug: "demo", state: "recovered" });
+    await until(
+      () => client.frames.includes(recovered),
+      "permissions restored",
+    );
+    assert.deepEqual(
+      client.frames.filter((frame) => frame.startsWith("event: project\n")),
+      [unavailable, recovered],
+    );
+    const restored = await query(address, statusPath("demo"));
+    assert.equal(restored.status, 200);
+    assert.equal(restored.body.historyId, baseline.body.historyId);
+    assert.equal(restored.body.latestSeq, baseline.body.latestSeq);
+  },
+);
 
 test("one watcher per project: half-lines, lock-only Runner changes, surviving client, and reconnect", async (t) => {
   const f = fixture(t);
