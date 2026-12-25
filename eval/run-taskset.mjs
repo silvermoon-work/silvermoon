@@ -1,14 +1,25 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import {
-  existsSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { aggregateUsage, groups, metrics, usageView } from "../src/usage.mjs";
+import {
+  batchUsage,
+  findUsageLedger,
+  masterUsage,
+  readWorkerUsage,
+  reconcileWorkers,
+  usageCell,
+} from "./usage-report.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const evalRoot = __dirname;
@@ -60,7 +71,18 @@ function parseCliArgs(argv) {
   return { adapter, outDir: resolve(outDir), only };
 }
 
-function main() {
+function readArtifact(path, diagnostics, label) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    diagnostics.push(
+      `${label}-${error.code === "ENOENT" ? "missing" : "unreadable"}`,
+    );
+    return null;
+  }
+}
+
+async function main() {
   const { adapter, outDir, only } = parseCliArgs(process.argv.slice(2));
   const selected = only
     ? ALL_SCENARIOS.filter((id) => only.includes(id))
@@ -72,7 +94,25 @@ function main() {
     process.exit(2);
   }
 
-  // 1. Always sync overlay first
+  mkdirSync(outDir, { recursive: true });
+  const lockPath = join(outDir, ".silvermoon-taskset.lock");
+  let lock;
+  try {
+    lock = openSync(lockPath, "wx");
+  } catch (error) {
+    if (error.code === "EEXIST")
+      throw new Error(`Taskset output is locked: ${outDir}`, { cause: error });
+    throw error;
+  }
+  try {
+    return await runTaskset(adapter, outDir, selected);
+  } finally {
+    closeSync(lock);
+    unlinkSync(lockPath);
+  }
+}
+
+async function runTaskset(adapter, outDir, selected) {
   const syncRes = spawnSync(
     process.execPath,
     [join(evalRoot, "sync-overlay.mjs")],
@@ -80,9 +120,9 @@ function main() {
       stdio: "inherit",
     },
   );
-  if (syncRes.status !== 0) process.exit(syncRes.status ?? 1);
+  if (syncRes.error) throw syncRes.error;
+  if (syncRes.status !== 0) return syncRes.status ?? 1;
 
-  mkdirSync(outDir, { recursive: true });
   const results = [];
 
   for (const id of selected) {
@@ -110,13 +150,63 @@ function main() {
         adapter,
         "--out",
         runOut,
+        "--json",
       ],
-      { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+      {
+        cwd: ipabEvalRoot,
+        stdio: ["ignore", "pipe", "inherit"],
+        encoding: "utf8",
+        env: process.env,
+      },
     );
 
+    const usageDiagnostics = [];
+    if (runRes.error)
+      usageDiagnostics.push(`run-command:${runRes.error.code ?? "failed"}`);
+    const run = readArtifact(join(runOut, "run.json"), usageDiagnostics, "run");
+    const attributed =
+      run?.schema === "ipab-eval/run@1" &&
+      run.scenario?.name === id &&
+      run.adapter === adapter &&
+      typeof run.runId === "string" &&
+      run.runId.length > 0 &&
+      run.runId.length <= 256;
+    if (run && !attributed) usageDiagnostics.push("run-attribution-mismatch");
+
     let scoreJson = null;
-    if (existsSync(join(runOut, "run.json"))) {
-      spawnSync(
+    let workers = aggregateUsage([], null);
+    let sourceIds = [];
+    if (attributed) {
+      const snapshot = join(runOut, "snapshot");
+      const ledger =
+        id === "silvermoon-custom-tower-v1"
+          ? findUsageLedger(snapshot)
+          : join(snapshot, "repo", "ledger");
+      const observed = readWorkerUsage(ledger, run, snapshot);
+      ({ workers, sourceIds } = observed);
+      usageDiagnostics.push(...observed.diagnostics);
+      let receipt;
+      try {
+        receipt = JSON.parse(runRes.stdout);
+      } catch {
+        // A failed invocation can leave a snapshot without a publication receipt.
+      }
+      const runCid =
+        receipt?.command === "run" &&
+        typeof receipt.dir === "string" &&
+        resolve(receipt.dir) === runOut &&
+        receipt.manifest?.runId === run.runId &&
+        receipt.manifest?.adapter === adapter &&
+        receipt.manifest?.scenario?.name === id &&
+        receipt.manifest?.scenario?.cid === run.scenario.cid &&
+        typeof receipt.cid === "string" &&
+        receipt.cid;
+      if (runCid) {
+        console.log(`Run snapshot: ${runOut} (${runCid}, ${run.status})`);
+      } else {
+        usageDiagnostics.push("run-cid-unavailable");
+      }
+      const scored = spawnSync(
         process.execPath,
         [
           ipabEvalCli,
@@ -129,12 +219,57 @@ function main() {
         ],
         { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
       );
-      if (existsSync(join(scoreOut, "score.json"))) {
-        scoreJson = JSON.parse(
-          readFileSync(join(scoreOut, "score.json"), "utf8"),
-        );
+      if (scored.error)
+        usageDiagnostics.push(`score-command:${scored.error.code ?? "failed"}`);
+      const score = readArtifact(
+        join(scoreOut, "score.json"),
+        usageDiagnostics,
+        "score",
+      );
+      if (score) {
+        if (
+          score.schema !== "ipab-eval/score@1" ||
+          score.scenario?.name !== id ||
+          score.scenario?.cid !== run.scenario.cid ||
+          score.run?.adapter !== adapter ||
+          score.run?.runId !== run.runId ||
+          !runCid ||
+          score.run?.cid !== runCid
+        )
+          usageDiagnostics.push("score-attribution-mismatch");
+        else if (
+          ![0, 1].includes(scored.status) ||
+          !["PASS", "FAIL"].includes(score.verdict) ||
+          !Array.isArray(score.dimensions) ||
+          !Array.isArray(score.hardGates)
+        )
+          usageDiagnostics.push("score-invalid");
+        else {
+          scoreJson = score;
+          if (
+            sourceIds.length ||
+            observed.diagnostics.includes("runner-telemetry-missing")
+          ) {
+            workers = reconcileWorkers(
+              workers,
+              score.telemetry,
+              sourceIds.length > 0,
+              usageDiagnostics,
+            );
+          }
+        }
       }
     }
+    const master = masterUsage(
+      scoreJson?.telemetry,
+      attributed ? run.runId : null,
+    );
+    if (scoreJson) {
+      for (const metric of metrics)
+        if (master.values[metric] === null)
+          usageDiagnostics.push(`master-usage-unavailable:${metric}`);
+    }
+    const usage = usageView(master, workers);
 
     const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(1));
     const ratings = {};
@@ -161,6 +296,12 @@ function main() {
       elapsedSec,
       runDir: runOut,
       scoreDir: scoreOut,
+      usage,
+      usageDiagnostics: [...new Set(usageDiagnostics)],
+      usageSourceIds: {
+        evalRunId: attributed ? run.runId : null,
+        runnerRunIds: sourceIds,
+      },
     });
   }
 
@@ -170,6 +311,7 @@ function main() {
     generatedAt: new Date().toISOString(),
     total: results.length,
     passed: results.filter((r) => r.verdict === "PASS").length,
+    usage: batchUsage(results),
     results,
   };
   writeFileSync(
@@ -180,22 +322,53 @@ function main() {
 
   console.log("\n=== Silvermoon Eval TaskSet Summary ===");
   console.log(
-    "| Scenario | Verdict | Hard Gates | Ratings | Elapsed | Output |",
+    "| Scenario | Verdict | Hard Gates | Ratings | Elapsed | Output | Master | Workers | Total |",
   );
-  console.log("| --- | --- | --- | --- | --- | --- |");
+  console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  const escape = (text) =>
+    String(text)
+      .replaceAll("\\", "\\\\")
+      .replaceAll("|", "\\|")
+      .replace(/[\r\n]/g, " ");
+  const cells = (usage) =>
+    groups.map((group) => usageCell(usage[group])).join(" | ");
   for (const r of results) {
     const ratingStr = Object.entries(r.ratings)
       .map(([k, v]) => `${k.split("_")[0]}=${v}`)
       .join(", ");
     console.log(
-      `| ${r.scenario} | ${r.verdict} | ${r.hardGates} | ${ratingStr || "-"} | ${r.elapsedSec}s | ${r.scoreDir} |`,
+      `| ${escape(r.scenario)} | ${escape(r.verdict)} | ${escape(r.hardGates)} | ${escape(ratingStr || "-")} | ${r.elapsedSec}s | ${escape(r.scoreDir)} | ${cells(r.usage)} |`,
     );
+  }
+  console.log(
+    `| **Batch** | **${summary.passed}/${summary.total} PASS** | — | — | — | — | ${cells(summary.usage)} |`,
+  );
+  console.log(
+    "\nUsage: I / O / Cache / BU (known/expected); — unavailable, \\* known subtotal, ≠ incomparable, ? unknown denominator.",
+  );
+  for (const row of [
+    ...results,
+    { scenario: "Batch", usage: summary.usage, usageDiagnostics: [] },
+  ]) {
+    const { total } = row.usage;
+    const diagnostics = [
+      ...new Set([...row.usageDiagnostics, ...total.diagnostics]),
+    ];
+    if (diagnostics.length)
+      console.log(`- ${row.scenario}: ${diagnostics.join(", ")}`);
+    if (total.billingParts.length)
+      console.log(
+        `- ${row.scenario} billing: ${total.billingParts.map(({ unit, value, sourceId }) => `${escape(sourceId)}=${value} (${escape(unit ?? "unverified")})`).join(", ")}`,
+      );
   }
   console.log(`\nSaved summary to ${join(outDir, "summary.json")}`);
 
-  if (summary.passed !== summary.total) {
-    process.exit(1);
-  }
+  return Number(summary.passed !== summary.total);
 }
 
-main();
+try {
+  process.exitCode = await main();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 2;
+}

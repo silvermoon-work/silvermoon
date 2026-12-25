@@ -2,7 +2,7 @@
 
 // src/cli/silvermoon.mjs
 import { readFileSync } from "node:fs";
-import { dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
 import {
@@ -83,8 +83,409 @@ import {
 
 // src/cli/runner.mjs
 import { spawn } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join as join2, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// src/usage.mjs
+var metrics = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "billing_units"
+];
+var premiumRequests = "copilot.premium_request.v1";
+var usageSchema = "silvermoon/runner-usage@1";
+var usageLimit = 64 * 1024;
+var metricMap = (fn) => Object.fromEntries(metrics.map((metric) => [metric, fn(metric)]));
+var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var own = (value, key) => isRecord(value) && Object.hasOwn(value, key) ? value[key] : void 0;
+var validValue = (metric, value) => typeof value === "number" && value >= 0 && (metric === "billing_units" ? Number.isFinite(value) : Number.isSafeInteger(value));
+function normalizeUsage(raw, { aliases = {}, billingUnit = null, source = "no-report" } = {}) {
+  const usage = metricMap((metric) => {
+    const values = [metric, ...aliases[metric] ?? []].map((key) => own(raw, key)).filter((value) => value !== void 0 && value !== null);
+    return values.length && validValue(metric, values[0]) && values.every((value) => value === values[0]) ? values[0] : null;
+  });
+  return {
+    usage,
+    state: metricMap(
+      (metric) => usage[metric] === null ? "unknown" : "complete"
+    ),
+    billingUnit: usage.billing_units === null ? null : billingUnit,
+    source
+  };
+}
+function summarizePart(part, sourceId) {
+  return {
+    values: part.usage,
+    coverage: metricMap((metric) => ({
+      state: part.state[metric],
+      known: Number(part.usage[metric] !== null),
+      expected: 1
+    })),
+    billingParts: part.usage.billing_units === null ? [] : [
+      {
+        unit: part.billingUnit,
+        value: part.usage.billing_units,
+        sourceId
+      }
+    ],
+    diagnostics: []
+  };
+}
+function aggregateUsage(parts, expectedExtra = 0) {
+  const values = {};
+  const coverage = {};
+  const diagnostics = new Set(parts.flatMap((part) => part.diagnostics));
+  const billingParts = parts.flatMap((part) => part.billingParts);
+  for (const metric of metrics) {
+    let expected = expectedExtra;
+    let known = 0;
+    let sum = 0;
+    let partial = false;
+    let unavailable = false;
+    for (const part of parts) {
+      const item = part.coverage[metric];
+      known += item.known;
+      expected = expected === null || item.expected === null ? null : expected + item.expected;
+      partial ||= item.state === "partial";
+      unavailable ||= item.state === "incomparable" || item.known > 0 && part.values[metric] === null;
+      sum += part.values[metric] ?? 0;
+    }
+    const incomparable = metric === "billing_units" && (parts.some((part) => part.coverage[metric].state === "incomparable") || billingParts.length > 1 && (!billingParts[0].unit || billingParts.some(({ unit }) => unit !== billingParts[0].unit)));
+    const overflow = !validValue(metric, sum);
+    if (overflow) diagnostics.add(`overflow:${metric}`);
+    const state = incomparable ? "incomparable" : overflow || unavailable || known === 0 && expected !== 0 ? "unknown" : partial || expected !== known ? "partial" : "complete";
+    values[metric] = state === "unknown" || state === "incomparable" ? null : sum;
+    coverage[metric] = { state, known, expected };
+  }
+  return {
+    values,
+    coverage,
+    billingParts,
+    diagnostics: [...diagnostics].sort()
+  };
+}
+
+// src/adapter-usage.mjs
+var limit = 1024 * 1024;
+var prefix = "SILVERMOON_USAGE ";
+var copilotAliases = {
+  input_tokens: ["inputTokens"],
+  output_tokens: ["outputTokens"],
+  cache_read_tokens: ["cacheReadTokens"],
+  billing_units: ["premiumRequests", "totalPremiumRequests"]
+};
+function parseRecord(text) {
+  if (!text.startsWith("{") || Buffer.byteLength(text) > limit) return null;
+  try {
+    const value = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+function* frames(text) {
+  const document = text.length <= limit && parseRecord(text.trim());
+  if (document) {
+    yield { raw: document, line: text, protocol: false, document: true };
+    return;
+  }
+  for (let start = 0; start < text.length; ) {
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline;
+    const line = text.slice(start, end);
+    start = end + 1;
+    const trimmed = line.trim();
+    const protocol = trimmed.startsWith(prefix);
+    const body = protocol ? trimmed.slice(prefix.length).trim() : trimmed;
+    const oversized = body.startsWith("{") && (body.length > limit || Buffer.byteLength(body) > limit);
+    yield {
+      raw: oversized ? null : parseRecord(body),
+      line,
+      protocol,
+      oversized
+    };
+  }
+}
+var nested = (record) => [record, record.data].some(
+  (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentId != null || value?.parent_id != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
+);
+var strings = (...values) => values.filter((x) => typeof x === "string");
+function consensus(parts, source) {
+  const result = normalizeUsage(null, { source });
+  const first = parts[0];
+  if (!first) return result;
+  for (const metric of metrics) {
+    if (parts.every(
+      (part) => part.usage[metric] === first.usage[metric] && (metric !== "billing_units" || part.billingUnit === first.billingUnit)
+    )) {
+      result.usage[metric] = first.usage[metric];
+      result.state[metric] = first.state[metric];
+    }
+  }
+  if (result.usage.billing_units !== null)
+    result.billingUnit = first.billingUnit;
+  return result;
+}
+function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin = ["copilot", "claude", "codex"].includes(adapter)) {
+  const finals = [];
+  const updates = [];
+  const turns = /* @__PURE__ */ new Map();
+  let stale = false;
+  let blocked = false;
+  let lastAgentMessage = "";
+  let terminalReply = false;
+  const diagnose = (...texts) => {
+    for (const text of strings(...texts)) {
+      stale ||= text.includes("STALE_DISPATCH");
+      blocked ||= text.includes("CHILDREN_INCOMPLETE") || text.includes("CONFLICT");
+    }
+  };
+  let oversized = false;
+  let dispatchMismatch = false;
+  let sessionId;
+  for (const text of [stdout, stderr]) {
+    let turn = 0;
+    for (const { raw, line, protocol, document, oversized: large } of frames(
+      text
+    )) {
+      oversized ||= large;
+      if (large || protocol && !builtin && !raw) continue;
+      if (!raw) {
+        diagnose(line);
+        continue;
+      }
+      if (!builtin) {
+        const usageFrame = (document || protocol) && isRecord(raw.usage) && Object.keys(raw).every(
+          (key) => ["usage", "billingUnit", "dispatchId"].includes(key)
+        );
+        if (usageFrame && (!Object.hasOwn(raw, "dispatchId") || raw.dispatchId === dispatchId)) {
+          const unit = raw.billingUnit;
+          finals.push(
+            normalizeUsage(raw.usage, {
+              billingUnit: typeof unit === "string" && /^[a-z0-9._-]{1,80}$/i.test(unit) ? `custom:${adapter}:${unit}` : null,
+              source: "custom"
+            })
+          );
+        } else if (usageFrame) {
+          dispatchMismatch = true;
+        } else if (!protocol) {
+          diagnose(line);
+        }
+        continue;
+      }
+      const type = raw.type ?? raw.kind;
+      if (typeof type !== "string") {
+        diagnose(line);
+        continue;
+      }
+      if (nested(raw)) continue;
+      if (adapter === "copilot") {
+        const eventSession = raw.sessionId ?? raw.data?.sessionId;
+        if (type === "session.start" && typeof eventSession === "string")
+          sessionId ??= eventSession;
+        if (sessionId && eventSession && sessionId !== eventSession) continue;
+      }
+      if (type === "error" || type === "turn.failed") {
+        diagnose(raw.message, raw.error?.message, raw.data?.message, raw.error);
+      }
+      if (adapter === "codex") {
+        if (type === "turn.started") turn += 1;
+        if (type === "turn.completed" && isRecord(raw.usage)) {
+          const id = raw.turn_id ?? raw.turnId ?? raw.id;
+          const key = typeof id === "string" ? `id:${id}` : `turn:${turn}`;
+          const part2 = normalizeUsage(raw.usage, {
+            aliases: { cache_read_tokens: ["cached_input_tokens"] },
+            source: "codex.turn"
+          });
+          if (!turns.has(key)) turns.set(key, []);
+          turns.get(key).push(part2);
+        }
+        if (type === "item.completed" && raw.item?.type === "agent_message") {
+          if (typeof raw.item.text === "string")
+            lastAgentMessage = raw.item.text;
+        }
+      } else if (type === "result" || adapter === "copilot" && type === "final") {
+        const reply = strings(
+          raw.result,
+          raw.text,
+          raw.message,
+          raw.data?.content,
+          raw.data?.result
+        );
+        terminalReply ||= reply.some((text2) => text2.trim() !== "");
+        diagnose(...reply);
+        const usage = raw.usage ?? raw.data?.usage;
+        if (isRecord(usage))
+          finals.push(
+            normalizeUsage(
+              usage,
+              adapter === "copilot" ? {
+                aliases: copilotAliases,
+                billingUnit: premiumRequests,
+                source: "copilot.result"
+              } : {
+                aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
+                source: "claude.result"
+              }
+            )
+          );
+      } else if (adapter === "copilot" && type === "usage") {
+        updates.push(
+          normalizeUsage(raw.usage ?? raw.data?.usage ?? raw, {
+            aliases: copilotAliases,
+            billingUnit: premiumRequests,
+            source: "copilot.usage"
+          })
+        );
+      } else if (adapter === "copilot" && (type === "assistant.message" || type === "assistant_message")) {
+        lastAgentMessage = strings(raw.data?.content, raw.text, raw.content)[0] ?? lastAgentMessage;
+      }
+    }
+  }
+  let part;
+  if (builtin && adapter === "codex" && turns.size) {
+    const summary = aggregateUsage(
+      [...turns.values()].map(
+        (values, i) => summarizePart(consensus(values, "codex.turn"), String(i))
+      )
+    );
+    part = {
+      usage: summary.values,
+      state: metricMap(
+        (metric) => summary.values[metric] === null ? "unknown" : interrupted || oversized ? "partial" : summary.coverage[metric].state
+      ),
+      source: summary.diagnostics.length ? "codex.overflow" : "codex.turn",
+      billingUnit: null
+    };
+  } else {
+    const candidates = finals.length ? finals : builtin && adapter === "copilot" ? updates : [];
+    part = consensus(
+      candidates,
+      candidates[0]?.source ?? (oversized ? "frame-limit" : dispatchMismatch ? "dispatch-mismatch" : "no-report")
+    );
+    if (oversized || interrupted && !finals.length) {
+      for (const metric of metrics)
+        if (part.usage[metric] !== null) part.state[metric] = "partial";
+    }
+  }
+  if (builtin && (adapter === "codex" || adapter === "copilot" && !terminalReply))
+    diagnose(lastAgentMessage);
+  return { ...part, diagnostic: { stale, blocked } };
+}
+
+// src/runner-usage.mjs
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { join } from "node:path";
+function ensureDirectory(path) {
+  try {
+    mkdirSync(path);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  if (!lstatSync(path).isDirectory()) throw new Error("Not a directory");
+}
+function atomicJson(dir, name, value, limit2 = usageLimit) {
+  const json = JSON.stringify(value);
+  if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
+  const tmp = join(dir, `.${randomUUID()}.tmp`);
+  const fd = openSync(tmp, "wx");
+  try {
+    try {
+      writeFileSync(fd, json);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, join(dir, name));
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+function startRunnerUsage(ledgerDir, adapter, evalId) {
+  const runnerRunId = randomUUID();
+  const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
+  const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
+  const parent = join(ledgerDir, "telemetry");
+  const root = join(parent, "runner");
+  const dir = join(root, runnerRunId);
+  const warnings = /* @__PURE__ */ new Set();
+  const parts = [];
+  let enabled = false;
+  let attemptCount = 0;
+  function persist(operation, write) {
+    try {
+      write();
+    } catch (error) {
+      const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
+      warnings.add(warning);
+    }
+  }
+  const summary = () => {
+    const observed = parts.filter(Boolean);
+    return aggregateUsage(observed, attemptCount - observed.length);
+  };
+  const manifest = (closed, usageSummary) => {
+    if (enabled)
+      persist(
+        "manifest",
+        () => atomicJson(
+          dir,
+          "run.json",
+          { ...identity, closed, attemptCount, usageSummary },
+          32 * 1024 * 1024
+        )
+      );
+  };
+  persist("initialize", () => {
+    ensureDirectory(parent);
+    ensureDirectory(root);
+    mkdirSync(dir);
+    enabled = true;
+    manifest(false, aggregateUsage([], null));
+  });
+  return {
+    reserve(count) {
+      attemptCount += count;
+      manifest(false, aggregateUsage([], null));
+    },
+    record(attemptIndex, fields) {
+      const record = { ...identity, attemptIndex, ...fields };
+      parts[attemptIndex] = summarizePart(
+        record,
+        `${runnerRunId}:${attemptIndex}`
+      );
+      if (enabled)
+        persist(
+          "attempt",
+          () => atomicJson(dir, `${attemptIndex}.json`, record)
+        );
+      return record;
+    },
+    close() {
+      const usageSummary = summary();
+      manifest(true, usageSummary);
+      return {
+        runnerRunId,
+        usageSummary,
+        ...warnings.size && { usageWarnings: [...warnings] }
+      };
+    }
+  };
+}
+
+// src/cli/runner.mjs
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
@@ -240,7 +641,7 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
     }
   });
 }
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
+function classifyDispatchOutcome(pkt, eventsAfter, diagnostic) {
   const expectedTypes = pkt.action === "propose" ? /* @__PURE__ */ new Set(["stage.proposed"]) : /* @__PURE__ */ new Set(["stage.approved", "stage.rejected"]);
   const matched = eventsAfter.find(
     (ev) => expectedTypes.has(ev.type) && ev.payload?.dispatchId === pkt.dispatchId && String(ev.payload?.taskId) === String(pkt.taskId) && ev.payload?.stageId === pkt.stageId
@@ -251,14 +652,12 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
       matchedEvent: { seq: matched.seq, type: matched.type }
     };
   }
-  const combinedErr = `${runResult.stderr}
-${runResult.stdout}`;
-  if (combinedErr.includes("STALE_DISPATCH") || eventsAfter.some(
+  if (diagnostic.stale || eventsAfter.some(
     (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId
   )) {
     return { outcome: "stale", matchedEvent: null };
   }
-  if (combinedErr.includes("CHILDREN_INCOMPLETE") || combinedErr.includes("CONFLICT")) {
+  if (diagnostic.blocked) {
     return { outcome: "blocked", matchedEvent: null };
   }
   return { outcome: "failed", matchedEvent: null };
@@ -343,11 +742,16 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
       });
       return;
     }
-    const runnerLockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
+    const runnerLockPath = join2(ledgerDir, RUNNER_LOCK_FILENAME);
     const { check } = guardProjectAccess(ledgerDir);
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID
+        );
         const dispatches = [];
         const reportedNeedUserKeys = /* @__PURE__ */ new Set();
         const failedTaskIds = /* @__PURE__ */ new Set();
@@ -436,6 +840,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
                 for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
                 throw err;
               }
+              telemetry.reserve(batch.length);
               return batch.map(
                 (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage))
               );
@@ -449,36 +854,53 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(
-                  getLedgerLockPath(ledgerDir),
-                  () => clearWorktreeInUse(ledgerDir, pkt)
-                );
-              }
-              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
-              const classification = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes
+              const { diagnostic, ...usage } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
+                pkt.dispatchId,
+                runRes.signal !== null || runRes.status !== 0 || runRes.error !== null,
+                adapterInfo.source === "builtin"
               );
-              const record = {
-                dispatchId: pkt.dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                  await withExclusiveLock(
+                    getLedgerLockPath(ledgerDir),
+                    () => clearWorktreeInUse(ledgerDir, pkt)
+                  );
+                }
+                const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
+                classification = classifyDispatchOutcome(
+                  pkt,
+                  eventsAfter,
+                  diagnostic
+                );
+                if (classification.outcome === "failed" || classification.outcome === "blocked") {
+                  failedTaskIds.add(
+                    `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
+                  );
+                }
+              } finally {
+                record = telemetry.record(steps - batch.length + i, {
+                  dispatchId: pkt.dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage
+                });
+              }
+              return {
+                ...record,
                 model: pkt.model,
-                outcome: classification.outcome,
                 matchedEvent: classification.matchedEvent,
-                exitCode: runRes.status,
                 error: runRes.error ? runRes.error.message : null
               };
-              if (classification.outcome === "failed" || classification.outcome === "blocked") {
-                failedTaskIds.add(
-                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`
-                );
-              }
-              return record;
             })
           );
           for (const result of results) {
@@ -499,6 +921,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...telemetry.close(),
           ...storageWarnings.length > 0 && { storageWarnings },
           reportedNeedUserCount: reportedNeedUserKeys.size
         };
@@ -983,7 +1406,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
 var __dirname2 = dirname2(fileURLToPath2(import.meta.url));
 var skillRoot2 = resolve2(__dirname2, "..");
 function getPackageVersion() {
-  const pkg = JSON.parse(readFileSync(join2(skillRoot2, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync(join3(skillRoot2, "package.json"), "utf8"));
   return pkg.version || "0.0.0";
 }
 function printHelp3() {
@@ -1100,10 +1523,10 @@ function readJsonArg(raw) {
   }
   return JSON.parse(readFileSync(resolve2(trimmed), "utf8"));
 }
-function parseWorkspaceFlags(flags, prefix = "workspace-") {
-  const mode = getFlagString3(flags, `${prefix}mode`, null);
-  const wsPath = getFlagString3(flags, `${prefix}path`, null);
-  const baseRef = getFlagString3(flags, `${prefix}base-ref`, null);
+function parseWorkspaceFlags(flags, prefix2 = "workspace-") {
+  const mode = getFlagString3(flags, `${prefix2}mode`, null);
+  const wsPath = getFlagString3(flags, `${prefix2}path`, null);
+  const baseRef = getFlagString3(flags, `${prefix2}base-ref`, null);
   if (!mode && !wsPath && !baseRef) return null;
   const ws = { mode: mode || "none" };
   if (wsPath) ws.path = wsPath;
@@ -1566,7 +1989,7 @@ async function main() {
         const role = state.roles.get(id);
         if (!role) throw new Error(`Unknown role "${id}".`);
         const objDir = await resolveObject(ledgerDir, role.cid);
-        const content = readFileSync(join2(objDir, "index.md"), "utf8");
+        const content = readFileSync(join3(objDir, "index.md"), "utf8");
         printOutput3(flags, { ok: true, role, objectDir: objDir, content });
         break;
       }
