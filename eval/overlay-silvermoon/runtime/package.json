@@ -1,6 +1,6 @@
 {
   "name": "silvermoon",
-  "version": "1.0.0-rc.0",
+  "version": "1.0.0-rc.1",
   "private": false,
   "description": "Silvermoon Project Spirit skill with IPAB bundle ledger, immutable object store, generic Consensus Tower engine, and unified zero-dependency CLI.",
   "type": "module",
@@ -66,6 +66,7 @@
     "publint": "0.3.25",
     "rimraf": "6.1.4",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.72.2"
+    "typescript-eslint": "8.72.2",
+    "yaml": "2.9.1"
   }
 }

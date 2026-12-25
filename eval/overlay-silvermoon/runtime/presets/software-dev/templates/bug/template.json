@@ -63,7 +63,7 @@
         "attachments": []
       },
       "review": {
-        "instructions": "Verify regression coverage.",
+        "instructions": "Verify executable regression coverage for every acceptance criterion and clear blocking gates. List all blockers with evidence in the first rejection; on re-review, check prior fixes and new blocking regressions from the revision only. Approve when coverage and gates meet these criteria; leave assertion details and polish as non-blocker suggestions in approve-stage --comment for implementation review.",
         "attachments": []
       }
     },
@@ -78,7 +78,7 @@
       "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/"],
-        "instructions": "Fix the defect and add a regression test inside the task's isolated git worktree/branch. Record root cause, diff summary, commit SHA, and test output.",
+        "instructions": "Fix the defect and add a regression test in the dedicated task worktree/branch. Record root cause, diff summary, full candidate SHA, and exact build, lint, and test output. Do not update the local or remote target branch during implementation or its review.",
         "output": "Write index.md in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
@@ -88,17 +88,41 @@
       }
     },
     {
+      "id": "landing",
+      "label": "合入交付",
+      "deliverable": "05-landing",
+      "proposer": "dev",
+      "approvers": [],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": [
+          "04-implementation/",
+          "task workspace",
+          "repository policy and current Git refs"
+        ],
+        "instructions": "After all required reviews approve the current implementation proposal, land only its reviewed SHA. Target the branch configured by task.workspace.baseRef, or main if unset. Verify repository identity, target, authorization, and policy. Integrate against the freshly fetched origin target in an isolated worktree; resolve conflicts before acceptance and obtain renewed implementation approval if the reviewed changes are altered. If permitted, run pre-push checks and push only to origin's target branch (default origin/main), without force. If protected or PR-required, create or reuse a PR to the correct target, pass required reviews and CI, and wait for actual merge. Only if origin is genuinely absent and policy permits, safely advance the local target and report 'local only; no origin; not pushed'. Never overwrite concurrent changes or modify a shared checkout. Verify the actual landed SHA is in the authoritative target history and the changes remain effective; rerun applicable build, static checks, and unit tests after landing in a clean workspace pinned to that SHA. Follow the dev role's Landing Protocol for retries and cleanup. Landing is required even if deployment is skipped. Do not propose if blocked, unverified, or checks fail: without approvers, a proposal automatically becomes consensus.",
+        "output": "Publish index.md and sanitized evidence via worker propose-stage only on success. Record the implementation consensus and reviewed SHA, repository/target and starting SHA, merge method and conflict/review status, actual landed SHA and observed target tip with containment evidence, remote confirmation or local-only status, PR details if applicable, post-landing commands/exit codes/logs tied to the landed SHA, and resources cleaned or retained.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "If reviewers are added, verify approved implementation, actual target-branch inclusion, required PR or local-only evidence, and successful post-landing checks at the landed SHA.",
+        "attachments": []
+      }
+    },
+    {
       "id": "deployment",
       "label": "修复验证",
-      "deliverable": "05-deployment",
+      "deliverable": "06-deployment",
       "proposer": "dev",
       "approvers": ["qa"],
       "allowSelfReview": false,
       "skipped": false,
       "waitForChildren": false,
       "propose": {
-        "inputs": ["04-implementation/"],
-        "instructions": "Prepare the fixed build for QA verification.",
+        "inputs": ["04-implementation/", "05-landing/"],
+        "instructions": "Prepare the QA build from the actual landed SHA or its verified artifact. Record the landing consensus, landed SHA, deployed version, and verification instructions.",
         "output": "Write index.md in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
@@ -110,15 +134,20 @@
     {
       "id": "acceptance",
       "label": "验收关闭",
-      "deliverable": "06-acceptance",
+      "deliverable": "07-acceptance",
       "proposer": "pm",
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
       "waitForChildren": true,
       "propose": {
-        "inputs": ["01-requirements/", "04-implementation/", "05-deployment/"],
-        "instructions": "Summarize root cause, fix verification evidence, and user acceptance steps.",
+        "inputs": [
+          "01-requirements/",
+          "04-implementation/",
+          "05-landing/",
+          "06-deployment/ (if enabled)"
+        ],
+        "instructions": "Verify current landing consensus and target history; do not propose if landing was skipped, evidence is missing or stale, the fix was reverted, or checks or enabled deployment do not match the actual landed SHA. Report the target branch, full landed SHA (not the task or PR head unless that exact SHA landed), remote confirmation or local-only status, applicable PR, root cause, regression evidence, user acceptance steps, and caveats or follow-ups.",
         "output": "Write index.md in draftDir and publish via worker propose-stage.",
         "attachments": []
       },

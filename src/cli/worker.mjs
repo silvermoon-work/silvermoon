@@ -50,6 +50,8 @@ Commands:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+    Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
+    Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]

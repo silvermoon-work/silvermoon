@@ -115,13 +115,19 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 
 ## 6. Directives & Stale Dispatches
 
-- Always follow unacknowledged Directives included in your dispatch prompt and
-  pass `--ack-directives <maxSeq>` (or let the Runner-injected environment
-  variables carry it).
-- If your submission returns `STALE_DISPATCH`, the task/tower/directives changed
-  while you were working. Your `draftDir` is preserved; exit cleanly so the
-  Runner can recompute. Closed tasks will not be re-dispatched. `close-task` is
-  Master-only; Workers cannot close tasks.
+- Follow both `[NEW]` (not yet acknowledged by your task and role) and
+  `[ACTIVE]` (previously acknowledged and still in effect). You do not need to
+  copy directives into your role note to keep them visible.
+- Use the dispatched `directiveWatermarkSeq` for `--ack-directives` or let the
+  Runner-injected environment carry it. It records the latest applicable
+  addition, including retired entries, and can be higher than the last visible
+  directive. Acknowledgment does not retire a directive.
+- If submission returns `STALE_DISPATCH`, preserve your `draftDir` and exit
+  cleanly so the Runner can recompute. Do not retry with a fabricated watermark
+  or `--manual`. New applicable directives can make your dispatch stale even if
+  they are retired before you submit. Retirement alone only changes future
+  prompt visibility. Workers cannot run Master-only `retire-directive` or
+  `close-task`; closed tasks are not re-dispatched.
 
 ## 7. File-Task-on-Discovery
 

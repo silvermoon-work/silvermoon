@@ -11,12 +11,16 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   addDirective,
+  applyEventToRawState,
   approveStage,
   commitContextFromDraft,
+  composeDispatchPrompt,
   computeNextAction,
   configureTower,
   createTask,
   deactivateTask,
+  deserializeRawState,
+  getDirectiveDispatchState,
   getPendingDirectives,
   importPreset,
   initProject,
@@ -25,6 +29,10 @@ import {
   loadLedgerState,
   prepareDraftDir,
   proposeStage,
+  readEvents,
+  rejectStage,
+  retireDirective,
+  serializeRawState,
   setRoleModel,
   setStageApprovers,
   setWorkspace,
@@ -45,6 +53,245 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+it("keeps all active directives visible across rework with per-task and per-role acknowledgments", async () => {
+  const ledgerDir = join(tmpRoot, "active-directives");
+  await initProject({ ledgerDir, slug: "active-directives" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+  await setRoleModel({
+    ledgerDir,
+    harness: "copilot",
+    role: "pm",
+    model: "test",
+  });
+  await setRoleModel({
+    ledgerDir,
+    harness: "copilot",
+    role: "qa",
+    model: "test",
+  });
+  const task = await createTask({
+    ledgerDir,
+    title: "Rework me",
+    activate: true,
+    towerJson: {
+      stages: [
+        {
+          id: "draft",
+          deliverable: "01-draft",
+          proposer: "pm",
+          approvers: ["qa"],
+        },
+      ],
+    },
+  });
+  const other = await createTask({ ledgerDir, title: "Unrelated" });
+  const dispatch = async () =>
+    (
+      await computeNextAction(loadLedgerState(ledgerDir), {
+        ledgerDir,
+        skillRoot,
+        adapter: "copilot",
+        maxRejections: 4,
+      })
+    ).parallelizable[0];
+  const project = await addDirective({
+    ledgerDir,
+    scope: "project",
+    text: "Shared rule\nSecond line",
+  });
+  const write = (from, options = {}) =>
+    proposeStage({
+      ledgerDir,
+      role: "pm",
+      taskId: task.id,
+      stageId: "draft",
+      fromDir: makeDraft(join(tmpRoot, from), from),
+      ...options,
+    });
+  const p1 = await write("active-p1", {
+    dispatchPreconditions: await dispatch(),
+  });
+  const scoped = await addDirective({
+    ledgerDir,
+    taskId: task.id,
+    text: "Task rule",
+  });
+  const directed = await addDirective({
+    ledgerDir,
+    taskId: task.id,
+    role: "qa",
+    text: "QA rule",
+  });
+  await addDirective({ ledgerDir, taskId: other.id, text: "Other task rule" });
+  const review = await dispatch();
+  assert.deepEqual(
+    review.activeDirectives.map(({ seq, acknowledged }) => [seq, acknowledged]),
+    [
+      [project.seq, false],
+      [scoped.seq, false],
+      [directed.seq, false],
+    ],
+  );
+  assert.match(composeDispatchPrompt(review), /scope=task role=qa: QA rule/);
+  const reject = (proposalId, options = {}) =>
+    rejectStage({
+      ledgerDir,
+      actor: "qa",
+      approver: "qa",
+      taskId: task.id,
+      stageId: "draft",
+      proposalId,
+      reason: "Revise example",
+      ...options,
+    });
+  await reject(p1.proposalId);
+  const mixed = await dispatch();
+  assert.deepEqual(
+    mixed.activeDirectives.map(({ seq, acknowledged }) => [seq, acknowledged]),
+    [
+      [project.seq, true],
+      [scoped.seq, false],
+    ],
+  );
+  assert.deepEqual(
+    mixed.pendingDirectives.map((d) => d.seq),
+    [scoped.seq],
+  );
+  assert.equal("acknowledged" in mixed.pendingDirectives[0], false);
+  assert.equal(mixed.directiveWatermarkSeq, scoped.seq);
+  const prompt = composeDispatchPrompt(mixed);
+  assert.ok(
+    prompt.includes(
+      `[ACTIVE] seq=${project.seq} ${project.id} scope=project: Shared rule\nSecond line`,
+    ),
+  );
+  assert.ok(
+    prompt.includes(
+      `[NEW] seq=${scoped.seq} ${scoped.id} scope=task: Task rule`,
+    ),
+  );
+  assert.doesNotMatch(prompt, /QA rule|Other task rule/);
+  const state = loadLedgerState(ledgerDir);
+  const crossTask = getDirectiveDispatchState(state, other.id, "pm");
+  assert.deepEqual(
+    crossTask.activeDirectives.map(({ text, acknowledged }) => [
+      text,
+      acknowledged,
+    ]),
+    [
+      ["Shared rule\nSecond line", false],
+      ["Other task rule", false],
+    ],
+  );
+  assert.deepEqual(
+    getDirectiveDispatchState(state, other.id, "qa").pendingDirectives,
+    crossTask.pendingDirectives,
+  );
+  const p2 = await write("active-p2", { dispatchPreconditions: mixed });
+  await reject(p2.proposalId);
+  const rework = await dispatch();
+  assert.ok(rework.activeDirectives.every((d) => d.acknowledged));
+  assert.equal(rework.activeDirectives.length, 2);
+  assert.deepEqual(rework.pendingDirectives, []);
+  assert.equal(
+    existsSync(join(ledgerDir, "tasks", task.id, "context", "pm.md")),
+    false,
+  );
+
+  await retireDirective({ ledgerDir, id: scoped.id });
+  const p3 = await write("active-p3", { dispatchPreconditions: rework });
+  await reject(p3.proposalId);
+  const retired = await dispatch();
+  assert.deepEqual(
+    retired.activeDirectives.map((d) => d.id),
+    [project.id],
+  );
+  assert.equal(retired.directiveWatermarkSeq, scoped.seq);
+  assert.match(
+    composeDispatchPrompt(retired),
+    new RegExp(`--ack-directives ${scoped.seq}\\b`),
+  );
+  await retireDirective({ ledgerDir, id: project.id });
+  const empty = await dispatch();
+  assert.deepEqual(empty.activeDirectives, []);
+  assert.deepEqual(empty.pendingDirectives, []);
+  assert.equal(empty.directiveWatermarkSeq, scoped.seq);
+  assert.doesNotMatch(composeDispatchPrompt(empty), /## 3\./);
+  const legacy = { ...mixed };
+  delete legacy.activeDirectives;
+  assert.match(composeDispatchPrompt(legacy), /Task rule/);
+  assert.doesNotMatch(
+    composeDispatchPrompt({ ...legacy, activeDirectives: [] }),
+    /Task rule/,
+  );
+});
+
+it("retirement is atomic and strictly replayed over both old snapshots and the full ledger", async () => {
+  const ledgerDir = join(tmpRoot, "retirement-replay");
+  await initProject({ ledgerDir, slug: "retirement-replay" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+  const original = await addDirective({
+    ledgerDir,
+    scope: "project",
+    text: "Old rule",
+  });
+  const targeted = await addDirective({
+    ledgerDir,
+    scope: "project",
+    role: "pm",
+    text: "Role rule",
+  });
+  const old = serializeRawState(loadLedgerState(ledgerDir)._raw);
+  const fromOld = () => deserializeRawState(old);
+  assert.deepEqual(
+    getDirectiveDispatchState(fromOld(), "1", "qa").activeDirectives.map(
+      (d) => d.id,
+    ),
+    [original.id],
+  );
+  assert.equal(
+    getDirectiveDispatchState(fromOld(), "1", "arch").directiveWatermarkSeq,
+    original.seq,
+  );
+  const results = await Promise.allSettled([
+    retireDirective({ ledgerDir, id: original.id }),
+    retireDirective({ ledgerDir, id: original.id }),
+  ]);
+  assert.equal(
+    results.filter((result) => result.status === "fulfilled").length,
+    1,
+  );
+  assert.equal(
+    results.find((result) => result.status === "rejected").reason.code,
+    "DIRECTIVE_ALREADY_RETIRED",
+  );
+  const events = readEvents(ledgerDir);
+  const [event] = events.filter((ev) => ev.type === "directive.retired");
+  assert.equal(events.at(-1), event);
+  const raw = fromOld();
+  applyEventToRawState(raw, event);
+  assert.deepEqual(raw.directives, loadLedgerState(ledgerDir)._raw.directives);
+  assert.equal(raw.directives.get(original.id).retiredSeq, event.seq);
+  assert.equal(raw.directives.get(original.id).text, "Old rule");
+  assert.deepEqual(raw.directiveWatermarks, fromOld().directiveWatermarks);
+  assert.deepEqual(
+    getDirectiveDispatchState(raw, "1", "qa").activeDirectives,
+    [],
+  );
+  for (const bad of [
+    { ...event, actor: "pm" },
+    { ...event, seq: original.seq },
+    { ...event, payload: { id: "dir-999", addedSeq: 999 } },
+    { ...event, payload: { ...event.payload, addedSeq: original.seq + 1 } },
+    { ...event, payload: { id: targeted.id, addedSeq: targeted.seq } },
+  ])
+    assert.throws(() => applyEventToRawState(fromOld(), bad));
+  assert.throws(
+    () => applyEventToRawState(raw, { ...event, seq: event.seq + 1 }),
+    { code: "DIRECTIVE_ALREADY_RETIRED" },
+  );
+});
 
 describe("Phase 4.2 — Consensus Identity, Approver Policy, Stale Dispatch & Context CAS", () => {
   it("never resurrects old approvals when re-proposing the exact same CID after update-stage --reopen", async () => {

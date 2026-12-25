@@ -62,6 +62,7 @@ import {
   resolveStorage,
   restoreProject,
   resumeRunner,
+  retireDirective,
   retireRole,
   runDoctor,
   selectListedTasks,
@@ -179,6 +180,8 @@ Master Commands:
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
+      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
@@ -410,6 +413,27 @@ function validateCloseTaskOptions(flags, args) {
   const resolution = getStrictOptionalString(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+
+function validateRetireDirectiveOptions(flags, args) {
+  if (
+    args.length ||
+    Object.keys(flags).some(
+      (key) => !["id", "ledger", "project", "json"].includes(key),
+    ) ||
+    typeof flags.id !== "string"
+  ) {
+    throw Object.assign(
+      new Error(
+        "Specify one --id <dir-N> with only ledger selection and --json options.",
+      ),
+      { code: "INVALID_DIRECTIVE_ID" },
+    );
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  return flags.id;
 }
 
 async function runProjectArchiveCli(command, args) {
@@ -1210,6 +1234,16 @@ async function main() {
           text: textInputs.text,
         });
         printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "retire-directive": {
+        const id = validateRetireDirectiveOptions(flags, args);
+        const result = await retireDirective({
+          ledgerDir: getLedger(flags),
+          id,
+        });
+        printOutput(flags, { ok: true, ...result });
         break;
       }
 

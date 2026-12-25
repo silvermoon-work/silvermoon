@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  addDirective,
   createTask,
   closeTask,
   importPreset,
@@ -29,6 +30,7 @@ import {
   proposeStage,
   readEvents,
   resolveObject,
+  retireDirective,
   transact,
   withOsMutex,
 } from "../lib/core.mjs";
@@ -130,13 +132,24 @@ test("verified archive preserves multisegment history, pending work, old objects
   const deliverable = join(f.root, "deliverable");
   mkdirSync(deliverable);
   writeFileSync(join(deliverable, "index.md"), "Historical draft\n");
+  const directive = await addDirective({
+    ledgerDir: f.ledger,
+    taskId: task.id,
+    text: "Historical guidance",
+  });
   const first = await proposeStage({
     ledgerDir: f.ledger,
     taskId: task.id,
     stageId: "review",
     role: "dev",
     fromDir: deliverable,
+    ackDirectiveSeq: directive.seq,
   });
+  const retirement = await retireDirective({
+    ledgerDir: f.ledger,
+    id: directive.id,
+  });
+  const beforeRetired = loadLedgerState(f.ledger);
   await transact(
     f.ledger,
     () => ({ events: [{ type: "runner.paused", actor: "silvermoon" }] }),
@@ -181,6 +194,16 @@ test("verified archive preserves multisegment history, pending work, old objects
   assert.deepEqual(listFiles(join(renamed.ledgerDir, "events")), before);
   assert.deepEqual(readdirSync(join(renamed.ledgerDir, "snapshots")), []);
   assert.equal(loadLedgerState(renamed.ledgerDir).project.slug, "new-name");
+  const replayed = loadLedgerState(renamed.ledgerDir);
+  assert.deepEqual(replayed.directives, beforeRetired.directives);
+  assert.deepEqual(
+    replayed.directiveWatermarks,
+    beforeRetired.directiveWatermarks,
+  );
+  assert.equal(
+    replayed.directives.get(directive.id).retiredSeq,
+    retirement.retiredSeq,
+  );
   assert.equal(
     (await transact(renamed.ledgerDir, () => ({}))).state.project.slug,
     "new-name",

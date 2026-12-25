@@ -64,6 +64,7 @@ import {
   resolveStorage as resolveStorage2,
   restoreProject,
   resumeRunner,
+  retireDirective,
   retireRole,
   runDoctor as runDoctor2,
   selectListedTasks as selectListedTasks2,
@@ -632,6 +633,8 @@ Commands:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+    Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
+    Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
@@ -1075,6 +1078,8 @@ Master Commands:
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
+      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
@@ -1287,6 +1292,22 @@ function validateCloseTaskOptions(flags, args) {
   const resolution = getStrictOptionalString(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+function validateRetireDirectiveOptions(flags, args) {
+  if (args.length || Object.keys(flags).some(
+    (key) => !["id", "ledger", "project", "json"].includes(key)
+  ) || typeof flags.id !== "string") {
+    throw Object.assign(
+      new Error(
+        "Specify one --id <dir-N> with only ledger selection and --json options."
+      ),
+      { code: "INVALID_DIRECTIVE_ID" }
+    );
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  return flags.id;
 }
 async function runProjectArchiveCli(command, args) {
   const archiving = command === "archive-project";
@@ -2004,6 +2025,15 @@ removed=${report.removed}, pruned=${report.pruned}`
           text: textInputs.text
         });
         printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "retire-directive": {
+        const id = validateRetireDirectiveOptions(flags, args);
+        const result = await retireDirective({
+          ledgerDir: getLedger(flags),
+          id
+        });
+        printOutput3(flags, { ok: true, ...result });
         break;
       }
       case "pause-runner": {

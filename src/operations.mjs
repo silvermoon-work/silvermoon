@@ -31,7 +31,9 @@ import {
   assertTaskNotClosed,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
+  getMaxRelevantDirectiveSeq,
   getNearestActiveUpstreamConsensusId,
+  getRetirableDirective,
   isStageConsensusValid,
   isTerminalStatus,
   parseTaskResolution,
@@ -46,20 +48,6 @@ import {
   validateRoleId,
   validateTowerSpec,
 } from "./validate.mjs";
-
-function getMaxRelevantDirectiveSeq(state, taskId, role) {
-  let maxSeq = 0;
-  for (const d of state.directives.values()) {
-    const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
-    const roleMatch = !d.role || d.role === role;
-    if (scopeMatch && roleMatch && d.seq > maxSeq) {
-      maxSeq = d.seq;
-    }
-  }
-  return maxSeq;
-}
 
 function assertWaitForChildrenGate(state, task, stageIdx) {
   const blockingChildren = getBlockingChildren(state._raw, task.id);
@@ -111,7 +99,7 @@ function resolveValidatedAckDirectiveSeq(
         requiredWatermark > maxRelevant
           ? "INVALID_DIRECTIVE_ACK"
           : "STALE_DISPATCH",
-        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match current latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
         { requiredWatermark, maxRelevant },
       );
     }
@@ -121,7 +109,7 @@ function resolveValidatedAckDirectiveSeq(
       Number(ackDirectiveSeq) !== requiredWatermark
     ) {
       throw makeError(
-        "FORBIDDEN",
+        "INVALID_DIRECTIVE_ACK",
         `Cannot override Runner directiveWatermarkSeq=${requiredWatermark} with --ack-directives ${ackDirectiveSeq}.`,
         {
           requiredWatermark,
@@ -146,7 +134,7 @@ function resolveValidatedAckDirectiveSeq(
   if (num > maxRelevant) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `--ack-directives ${num} exceeds latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+      `--ack-directives ${num} exceeds latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
       { provided: num, maxRelevant },
     );
   }
@@ -292,7 +280,7 @@ function assertDispatchPreconditions(
   if (dispatchedWatermark > actualMaxDir) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds current latest visible directive seq=${actualMaxDir} for (${task.id}, ${role}).`,
+      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds latest applicable directive addition seq=${actualMaxDir} for (${task.id}, ${role}).`,
       { dispatchedWatermark, actualMaxDir },
     );
   }
@@ -1562,6 +1550,24 @@ export async function addDirective({
     taskId: scope === "project" ? null : String(taskId),
     role: role || null,
   };
+}
+
+export async function retireDirective({ ledgerDir, id }) {
+  const {
+    events: [event],
+  } = await transact(resolve(ledgerDir), (state) => {
+    const directive = getRetirableDirective(state, id);
+    return {
+      events: [
+        {
+          type: "directive.retired",
+          actor: "silvermoon",
+          payload: { id: directive.id, addedSeq: directive.seq },
+        },
+      ],
+    };
+  });
+  return { ...event.payload, retiredSeq: event.seq };
 }
 
 export async function pauseRunner({ ledgerDir, reason = null }) {
