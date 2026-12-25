@@ -61,13 +61,14 @@ function fixture(name) {
   return { dir, fakeHome, home, path, run, ok };
 }
 
-function shown(path, present, effective = "") {
-  return { ok: true, path, present, active: effective !== "", effective };
+async function shown(path, present, effective = "") {
+  const cid = present ? await core.computeFileCid(path) : null;
+  return { ok: true, path, present, active: effective !== "", effective, cid };
 }
 
-it("reports unset, empty and cleared user Soul without creating a home on clear", () => {
+it("reports unset, empty and cleared user Soul without creating a home on clear", async () => {
   const { home, path, ok } = fixture("unset");
-  assert.deepEqual(ok(["show-soul", "--json"]), shown(path, false));
+  assert.deepEqual(ok(["show-soul", "--json"]), await shown(path, false));
   assert.equal(
     ok(["show-soul"]).trimEnd(),
     `User soul: ${path}\nStatus:    未启用`,
@@ -80,7 +81,7 @@ it("reports unset, empty and cleared user Soul without creating a home on clear"
   assert.equal(existsSync(home), false);
   mkdirSync(home);
   writeFileSync(path, " \r\n\t");
-  assert.deepEqual(ok(["show-soul", "--json"]), shown(path, true));
+  assert.deepEqual(ok(["show-soul", "--json"]), await shown(path, true));
   assert.deepEqual(
     ok(["set-soul", "--from", "-", "--json"], { input: " \r\n\t" }),
     {
@@ -90,10 +91,10 @@ it("reports unset, empty and cleared user Soul without creating a home on clear"
     },
   );
   assert.equal(existsSync(path), false);
-  assert.deepEqual(ok(["show-soul", "--json"]), shown(path, false));
+  assert.deepEqual(ok(["show-soul", "--json"]), await shown(path, false));
   ok(["set-soul", "--from", "-"], { input: "tone" });
   ok(["set-soul", "--clear"]);
-  assert.deepEqual(ok(["show-soul", "--json"]), shown(path, false));
+  assert.deepEqual(ok(["show-soul", "--json"]), await shown(path, false));
 });
 
 it("shows the same user Soul across projects and replaces it without touching legacy files", async () => {
@@ -131,20 +132,18 @@ it("shows the same user Soul across projects and replaces it without touching le
   });
   assert.equal(ok(mutation).includes("First"), false);
   assert.deepEqual(readFileSync(path), Buffer.from(`${first}\n`));
-  const check = (body, contexts) => {
+  const check = async (body, contexts) => {
+    const expected = await shown(path, true, body);
     for (const ledger of contexts) {
       const options = { overrides: { SILVERMOON_LEDGER: ledger } };
-      assert.deepEqual(
-        ok(["show-soul", "--json"], options),
-        shown(path, true, body),
-      );
+      assert.deepEqual(ok(["show-soul", "--json"], options), expected);
       assert.equal(
         ok(["show-soul"], options).trimEnd(),
         `User soul: ${path}\nStatus:    已启用\n\n${body}`,
       );
     }
   };
-  check(first, [undefined, ...ledgers]);
+  await check(first, [undefined, ...ledgers]);
   const second = "Replacement user tone";
   assert.deepEqual(
     ok(["set-soul", "--from", "-", "--json"], {
@@ -153,12 +152,12 @@ it("shows the same user Soul across projects and replaces it without touching le
     }),
     { ok: true, path, cleared: false },
   );
-  check(second, ledgers);
+  await check(second, ledgers);
 
   for (const mode of ["replace", "invalid"]) {
     const body = `<!-- silvermoon-soul-mode: ${mode} -->\nOrdinary Markdown`;
     writeFileSync(path, body);
-    check(body, ledgers);
+    await check(body, ledgers);
   }
   const malformedPath = join(ledgers[1], "soul.md");
   const malformed = Buffer.from([0xff, 0xfe, 0x80]);
@@ -166,12 +165,12 @@ it("shows the same user Soul across projects and replaces it without touching le
   legacy.set(malformedPath, malformed);
   const selected = { overrides: { SILVERMOON_LEDGER: ledgers[1] } };
   ok(["set-soul", "--from", "-"], { ...selected, input: second });
-  check(second, ledgers);
+  await check(second, ledgers);
   ok(["set-soul", "--clear"], selected);
   for (const ledger of ledgers) {
     assert.deepEqual(
       ok(["show-soul", "--json"], { overrides: { SILVERMOON_LEDGER: ledger } }),
-      shown(path, false),
+      await shown(path, false),
     );
   }
   for (const [file, bytes] of legacy)
@@ -200,7 +199,10 @@ it("defaults to the isolated home and never falls back to the ledger", async () 
   const options = {
     overrides: { SILVERMOON_HOME: undefined, SILVERMOON_LEDGER: ledger },
   };
-  assert.deepEqual(ok(["show-soul", "--json"], options), shown(path, false));
+  assert.deepEqual(
+    ok(["show-soul", "--json"], options),
+    await shown(path, false),
+  );
   assert.deepEqual(
     ok(["set-soul", "--from", "-", "--json"], {
       ...options,
@@ -210,7 +212,7 @@ it("defaults to the isolated home and never falls back to the ledger", async () 
   );
   assert.deepEqual(
     ok(["show-soul", "--json"], options),
-    shown(path, true, "User persona"),
+    await shown(path, true, "User persona"),
   );
   assert.deepEqual(ok(["set-soul", "--clear", "--json"], options), {
     ok: true,
@@ -218,7 +220,10 @@ it("defaults to the isolated home and never falls back to the ledger", async () 
     cleared: true,
   });
   assert.equal(existsSync(path), false);
-  assert.deepEqual(ok(["show-soul", "--json"], options), shown(path, false));
+  assert.deepEqual(
+    ok(["show-soul", "--json"], options),
+    await shown(path, false),
+  );
   assert.deepEqual(readFileSync(legacyPath), legacy);
 });
 

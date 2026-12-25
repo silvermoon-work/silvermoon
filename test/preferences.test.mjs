@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  computeFileCid,
   initProject,
   loadLedgerState,
   preparePreferencesUpdate,
@@ -35,7 +36,13 @@ const show = "show-preferences";
 const set = "set-preferences";
 const name = "preferences.md";
 const legacyHeader = "<!-- silvermoon-preferences-mode: replace -->";
-const absent = { ok: true, present: false, active: false, effective: "" };
+const absent = {
+  ok: true,
+  present: false,
+  active: false,
+  effective: "",
+  cid: null,
+};
 const invalidBytes = Buffer.from([0xe2, 0x82]);
 const hash = (file) =>
   createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -122,7 +129,7 @@ function assertOwnerOnly(file) {
   }
 }
 
-test("TC-B1-01–04 / TC-B2-03: absent, default home, invalid home, empty and idempotent clear", (t) => {
+test("TC-B1-01–04 / TC-B2-03: absent, default home, invalid home, empty and idempotent clear", async (t) => {
   const { dir, home, userFile, run, json } = fixture(t);
   assert.deepEqual(json([show]), absent);
   assert.equal(run([show]).stdout.trim(), "Preferences: absent");
@@ -161,7 +168,12 @@ test("TC-B1-01–04 / TC-B2-03: absent, default home, invalid home, empty and id
     ["  \r\n\t ", "  \n\t "],
   ]) {
     json([set, "--from=-"], input);
-    assert.deepEqual(json([show]), { ...absent, present: true, effective });
+    assert.deepEqual(json([show]), {
+      ...absent,
+      present: true,
+      effective,
+      cid: await computeFileCid(userFile),
+    });
     assert.equal(run([show]).stdout.trimEnd(), "Preferences: present (empty)");
     assert.equal(readFileSync(userFile, "utf8"), effective);
   }
@@ -200,6 +212,7 @@ test("TC-B1-05/06 / TC-B3-07: same user preferences across projects; legacy file
       present: true,
       active: true,
       effective,
+      cid: await computeFileCid(userFile),
     });
     probe.assertUserOnly("show");
   }
@@ -215,7 +228,7 @@ test("TC-B1-05/06 / TC-B3-07: same user preferences across projects; legacy file
   assert.deepEqual(old.map(hash), before);
 });
 
-test("TC-B2-01/02: file and stdin preserve Markdown; creation and replacement are owner-only", (t) => {
+test("TC-B2-01/02: file and stdin preserve Markdown; creation and replacement are owner-only", async (t) => {
   const { dir, userFile, json, run } = fixture(t);
   const source = join(dir, "source.md");
   const input = "\uFEFF  first  \r\n\r- `detail` $var\r\n\tlast\r\n";
@@ -229,6 +242,7 @@ test("TC-B2-01/02: file and stdin preserve Markdown; creation and replacement ar
     present: true,
     active: true,
     effective: expected,
+    cid: await computeFileCid(userFile),
   });
   assert.ok(run([show]).stdout.includes(expected));
   if (process.platform !== "win32") chmodSync(userFile, 0o644);

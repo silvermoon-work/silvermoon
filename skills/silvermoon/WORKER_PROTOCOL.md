@@ -14,6 +14,15 @@ rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
 - Author your deliverable inside `<draftDir>/deliverable/` (starting with
   `index.md` plus any supporting files), and update your working note inside
   `<draftDir>/context/draft.md`.
+- For rework, verify the prior `proposalId`, artifact CID, and feedback using
+  `worker show-task`. `prepare-draft` may seed a different version or a
+  skeleton; restore the needed files from the relevant immutable bundle into the
+  isolated draft before editing. Preserve unchanged passages, files, and bundle
+  metadata. For feedback on one paragraph of `index.md`, change only that
+  paragraph and leave a companion `diagram.svg` byte-for-byte unchanged. Use
+  `ipab bundle diff` where available to check which files changed, then check
+  the text diff. Explain the reason and impact of any necessary full rewrite in
+  the proposal summary.
 - Submit your deliverable via:
   `propose-stage --task <id> --stage <stageId> --from <draftDir>/deliverable --summary "<concise summary>"`
 - Commit your context note and clean up the draft via:
@@ -105,11 +114,14 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 - Never edit the shared `<ledger>/wiki/` working view in place. Always prepare
   an isolated Wiki draft first:
   1. `prepare-wiki-draft` → returns `{ draftDir, baseCid }`
-  2. Edit Markdown/files inside `<draftDir>/`
+  2. Edit only the affected passages/files inside `<draftDir>/`. Preserve
+     unchanged content; explain the reason and impact of any full rewrite in the
+     summary.
   3. Commit via
      `update-wiki --from <draftDir> --expected-cid <baseCid> --summary "<note>"`
 - On `WIKI_CAS_CONFLICT`, the shared `wiki/` view remains untouched; prepare a
-  fresh draft from the new head CID, merge your changes, and retry.
+  fresh draft from the new head CID, reconcile and reapply only the necessary
+  changes, and retry.
 - Do **not** re-propose an already-approved stage for informational additions;
   that irreversibly invalidates downstream consensus.
 
