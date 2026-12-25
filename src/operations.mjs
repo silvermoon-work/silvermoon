@@ -409,6 +409,14 @@ function parseRenameMap(renames = []) {
     }
     const oldId = entry.slice(0, idx).trim();
     const newId = entry.slice(idx + 1).trim();
+    if (!oldId || !newId) {
+      throw new Error(
+        `Invalid --rename "${entry}". Expected format: oldId=newId.`,
+      );
+    }
+    if (map.has(oldId) && map.get(oldId) !== newId) {
+      throw new Error(`Conflicting --rename targets for "${oldId}".`);
+    }
     map.set(oldId, newId);
   }
   return map;
@@ -551,6 +559,14 @@ async function importPresetImpl({
   }
 
   const renameMap = parseRenameMap(renames);
+  const presetIds = new Set([...(pack.roles || []), ...(pack.templates || [])]);
+  for (const id of renameMap.keys()) {
+    if (!presetIds.has(id)) {
+      throw new Error(
+        `Unknown --rename source "${id}". Use an ID from the preset.`,
+      );
+    }
+  }
   const roleDirectories = validatePresetRoleTrees(presetDir);
   for (const rId of pack.roles || []) {
     if (!roleDirectories.has(rId)) {
@@ -1094,12 +1110,12 @@ async function createTaskImpl({
 
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
-        throw new Error(`Unknown dependency task "${dep}".`);
+        throw new Error(`Unknown dependency task "${dep}" (--depends-on).`);
       }
     }
     for (const rel of relatedTo) {
       if (!state.tasks.has(String(rel))) {
-        throw new Error(`Unknown related task "${rel}".`);
+        throw new Error(`Unknown related task "${rel}" (--related).`);
       }
     }
 
@@ -1633,9 +1649,16 @@ export async function configureTower({
     }
 
     const stageIds = new Set(task.tower.stages.map((s) => s.stageId));
-    for (const sId of [...skip, ...enable]) {
-      if (!stageIds.has(sId)) {
-        throw new Error(`Unknown stage "${sId}" on task ${task.id}.`);
+    for (const [option, stages] of [
+      ["--skip", skip],
+      [monotonicOnly ? "--stage" : "--enable", enable],
+    ]) {
+      for (const sId of stages) {
+        if (!stageIds.has(sId)) {
+          throw new Error(
+            `${option}: Unknown stage "${sId}" on task ${task.id}.`,
+          );
+        }
       }
     }
 
@@ -1709,10 +1732,16 @@ export async function setStageApprovers({
 
     const simulated = taskStagesToSpec(task);
     simulated[idx].approvers = nextApprovers;
-    await validateTowerSpec(
-      { stages: simulated },
-      { roles: st.roles, ledgerDir: absLedger },
-    );
+    try {
+      await validateTowerSpec(
+        { stages: simulated },
+        { roles: st.roles, ledgerDir: absLedger },
+      );
+    } catch (error) {
+      const option = addOnly ? "--approver" : "--approvers";
+      error.message = `${option}: ${error.message}`;
+      throw error;
+    }
 
     // If reducing approvers would auto-reach consensus on a waitForChildren stage, enforce gate!
     if (stage.currentProposalId !== null) {

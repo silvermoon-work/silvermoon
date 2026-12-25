@@ -125,6 +125,15 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 
 ## 7. File-Task-on-Discovery
 
+Worker 多值选项每次只接收一个值。`create-task` 的 `--tags`、`--depends-on`
+和 `--related`，`enable-stage` 的 `--stage`，以及 `add-approver` 的
+`--approver` 均可重复传入；`add-approver --stage` 仍为单值。
+在 Windows PowerShell 中也请逐项写选项名，不要使用逗号列表（即使加引号）。
+
+```sh
+silvermoon worker --as dev --ledger ledger create-task --title "Update docs" --tags api --tags docs --related 1 --related 2
+```
+
 - Section 3 takes precedence for review findings and rework. Outside review,
   record independent reproducible defects that will not be fixed in the current
   task via

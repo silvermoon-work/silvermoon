@@ -78,6 +78,36 @@ async function fixture(t) {
       timeout: 15_000,
       windowsHide: true,
     });
+  const powerShell = (shell, options) => {
+    const shim = join(root, "silvermoon.ps1");
+    writeFileSync(
+      shim,
+      "& $env:SILVERMOON_TEST_NODE $env:SILVERMOON_TEST_BIN @args\nexit $LASTEXITCODE\n",
+    );
+    return spawnSync(
+      shell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `& $env:SILVERMOON_TEST_SHIM wait-event --project demo --adapter copilot --tag api ${options} --json`,
+      ],
+      {
+        cwd: repoA,
+        env: {
+          ...env,
+          SILVERMOON_TEST_NODE: process.execPath,
+          SILVERMOON_TEST_BIN: bin,
+          SILVERMOON_TEST_SHIM: shim,
+        },
+        encoding: "utf8",
+        timeout: 15_000,
+        windowsHide: true,
+      },
+    );
+  };
   const run = (...command) => {
     const result = raw(...command);
     assert.ifError(result.error);
@@ -121,6 +151,7 @@ async function fixture(t) {
     run,
     cli,
     worker,
+    powerShell,
     asynchronous,
     add,
     setupModel,
@@ -256,7 +287,6 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
   const propose = makeProposal(f);
   const proposal = await propose(gate.id, "requirements");
   const terminal = await propose(complete.id);
-  const on = " task-terminal , NEED-USER , need-user ";
   const wait = (...args) =>
     f.cli(
       "wait-event",
@@ -267,7 +297,10 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
       "--tag",
       "api",
       "--on",
-      on,
+      " task-terminal ",
+      "--on=NEED-USER",
+      "--on",
+      "need-user",
       "--timeout-ms",
       "10",
       ...args,
@@ -286,6 +319,34 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
   );
   assert.equal(batch.latestSeq, terminal.proposalId);
   assert.deepEqual(batch.reasons, ["need-user", "task-terminal"]);
+  if (process.platform === "win32") {
+    for (const shell of ["powershell.exe", "pwsh.exe"]) {
+      await t.test(`${shell} script shim accepts repeated --on`, (subtest) => {
+        const good = f.powerShell(
+          shell,
+          `--on need-user --on task-terminal --on runner-stopped --after-seq ${cursor} --timeout-ms 100`,
+        );
+        if (good.error?.code === "ENOENT") {
+          assert.equal(shell, "pwsh.exe");
+          subtest.skip("PowerShell 7 is not installed");
+          return;
+        }
+        assert.ifError(good.error);
+        assert.equal(good.status, 0, good.stderr);
+        assert.deepEqual(JSON.parse(good.stdout).reasons, batch.reasons);
+        for (const value of [
+          "need-user,task-terminal,runner-stopped",
+          "'need-user,task-terminal,runner-stopped'",
+        ]) {
+          const bad = f.powerShell(shell, `--on ${value} --timeout-ms 100`);
+          assert.ifError(bad.error);
+          assert.equal(bad.status, 1, bad.stderr);
+          assert.equal(bad.stdout, "");
+          assert.match(bad.stderr, /Repeat (?:the option \(--on\)|--on)/);
+        }
+      });
+    }
+  }
   assert.deepEqual(ids(batch), [gate.id, complete.id]);
   assert.deepEqual(batch.tasks[1], {
     id: complete.id,
@@ -329,7 +390,13 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
       "--task",
       gate.id,
       "--on",
-      "need-user,task-change,task-terminal,runner-stopped",
+      "need-user",
+      "--on",
+      "task-change",
+      "--on",
+      "task-terminal",
+      "--on",
+      "runner-stopped",
       "--timeout-ms",
       "10",
       ...args,
@@ -735,7 +802,13 @@ test("Built CLI follows the Skill workflow, discovers counts and keeps Worker ta
     "--workspace-path",
     ".",
     "--tags",
-    " API, api, b-2, a.1 ",
+    " API ",
+    "--tags",
+    "api",
+    "--tags",
+    "b-2",
+    "--tags",
+    "a.1",
   );
   const b = f.worker(
     "create-task",
@@ -743,7 +816,13 @@ test("Built CLI follows the Skill workflow, discovers counts and keeps Worker ta
     "Worker backlog",
     "--activate",
     "--tags",
-    "API, api, b-2, a.1",
+    "API",
+    "--tags",
+    "api",
+    "--tags",
+    "b-2",
+    "--tags",
+    "a.1",
   );
   const old = f.cli("create-task", "--title", "No tags");
   assert.equal(b.status, "backlog");
@@ -856,7 +935,6 @@ test("Invalid tag and workspace flags fail without changing ledger state (B05/B0
     tag,
     [...tag, "--add"],
     [...tag, "--remove"],
-    [...tag, "--add", "x", "--add", "y"],
     [...tag, "--add", "valid", "--remove", "bad/"],
     ["create-task", "--title", "X", "--tags"],
     ...[
@@ -893,6 +971,202 @@ test("Invalid tag and workspace flags fail without changing ledger state (B05/B0
     );
     assert.equal(out.stdout, "");
   }
+  assert.deepEqual(readEvents(f.ledger), before);
+});
+
+test("Master and Worker apply every repeatable list item to the ledger", async (t) => {
+  const f = await fixture(t);
+  const imported = f.cli(
+    "import-preset",
+    "--preset",
+    "software-dev",
+    "--rename",
+    "bug=defect",
+    "--rename",
+    "feature=enhancement",
+  );
+  assert.deepEqual(
+    imported.templateMappings.map(({ targetId }) => targetId).sort(),
+    ["defect", "enhancement"],
+  );
+  const first = await f.add("First", { tags: ["old", "stale"] });
+  const second = await f.add("Second");
+  assert.deepEqual(
+    f.cli(
+      "tag-task",
+      "--task",
+      first.id,
+      "--add",
+      "new",
+      "--add",
+      "api",
+      "--remove",
+      "old",
+      "--remove",
+      "stale",
+    ).tags,
+    ["api", "new"],
+  );
+
+  for (const create of [f.cli, f.worker]) {
+    for (const links of [[first.id], [first.id, second.id]]) {
+      const { id } = create(
+        "create-task",
+        "--title",
+        "Links",
+        "--tags",
+        "docs",
+        ...links.flatMap((id) => ["--depends-on", id, "--related", id]),
+      );
+      const task = loadLedgerState(f.ledger).tasks.get(id);
+      assert.deepEqual(task.dependsOn, links);
+      assert.deepEqual(task.relatedTo, links);
+      assert.deepEqual(task.tags, ["docs"]);
+    }
+  }
+
+  const task = await f.add("Tower", {
+    towerJson: {
+      stages: ["work", "a", "b", "c", "d"].map((id) => ({
+        ...tower().stages[0],
+        id,
+        deliverable: id,
+        skipped: id === "c" || id === "d",
+      })),
+    },
+  });
+  const target = ["--task", task.id];
+  const stages = () =>
+    loadLedgerState(f.ledger).tasks.get(task.id).tower.stages;
+  const skipped = () =>
+    stages()
+      .filter((stage) => stage.skipped)
+      .map((stage) => stage.stageId);
+  f.cli(
+    "configure-tower",
+    ...target,
+    "--skip",
+    "a",
+    "--skip",
+    "b",
+    "--enable",
+    "c",
+    "--enable",
+    "d",
+  );
+  assert.deepEqual(skipped(), ["a", "b"]);
+  f.worker("enable-stage", ...target, "--stage", "a", "--stage", "b");
+  assert.deepEqual(skipped(), []);
+  f.cli("configure-tower", ...target, "--skip", "c");
+  f.cli("configure-tower", ...target, "--enable", "c");
+  assert.deepEqual(skipped(), []);
+  f.cli("configure-tower", ...target, "--skip", "d");
+  f.worker("enable-stage", ...target, "--stage", "d");
+  assert.deepEqual(skipped(), []);
+
+  const work = [...target, "--stage", "work"];
+  f.cli(
+    "set-stage-approvers",
+    ...work,
+    "--approvers",
+    "arch",
+    "--approvers",
+    "qa",
+  );
+  assert.deepEqual(stages()[0].approvers, ["arch", "qa"]);
+  f.cli("set-stage-approvers", ...work, "--approvers", "user");
+  assert.deepEqual(stages()[0].approvers, ["user"]);
+  f.worker("add-approver", ...work, "--approver", "qa", "--approver", "arch");
+  assert.deepEqual(stages()[0].approvers, ["user", "qa", "arch"]);
+  const single = f.cli(
+    "import-preset",
+    "--preset",
+    "software-dev",
+    "--rename",
+    "bug=issue",
+  );
+  assert.ok(
+    single.templateMappings.some(({ targetId }) => targetId === "issue"),
+  );
+});
+
+test("Every repeatable option rejects malformed and mixed values without appending events", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const task = await f.add("Existing", {
+    tags: ["api", "docs"],
+    towerJson: tower(),
+  });
+  const target = ["--task", task.id];
+  const worker = ["worker", "--as", "dev"];
+  const create = ["create-task", "--title", "Must not create"];
+  const towerOptions = ["configure-tower", ...target];
+  const cases = [
+    [["wait-event", "--timeout-ms", "1"], "--on", "need-user", "bad-event"],
+    [["tag-task", ...target], "--add", "new", "bad/tag"],
+    [["tag-task", ...target], "--remove", "api", "bad/tag"],
+    [towerOptions, "--skip", "work", "unknown"],
+    [towerOptions, "--enable", "work", "unknown"],
+    [
+      ["set-stage-approvers", ...target, "--stage", "work"],
+      "--approvers",
+      "arch",
+      "unknown",
+    ],
+    [
+      ["import-preset", "--preset", "software-dev"],
+      "--rename",
+      "bug=defect",
+      "unknown=invalid",
+    ],
+    [[...worker, "enable-stage", ...target], "--stage", "work", "unknown"],
+    [
+      [...worker, "add-approver", ...target, "--stage", "work"],
+      "--approver",
+      "arch",
+      "unknown",
+    ],
+    ...[create, [...worker, ...create]].flatMap((base) => [
+      [base, "--tags", "api", "bad/tag"],
+      [base, "--depends-on", task.id, "999"],
+      [base, "--related", task.id, "999"],
+    ]),
+  ];
+  const before = readEvents(f.ledger);
+  for (const [command, key, valid, invalid] of cases) {
+    for (const [tail, hint] of [
+      [[key, `${valid},${valid}`], /Repeat/],
+      [[key, `${valid},`], /Repeat/],
+      [[key, valid, valid], /Repeat/],
+      [[key, valid, key], /non-empty/],
+      [[key, valid, `${key}=`], /non-empty/],
+      [[key, valid, key, "   "], /non-empty/],
+      [[key, valid, key, invalid], null],
+    ]) {
+      const result = f.raw(...command, ...tail, "--json");
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, [...command, ...tail].join(" "));
+      assert.equal(result.stdout, "");
+      const { error } = JSON.parse(result.stderr);
+      assert.ok(error.includes(key), error);
+      if (hint) assert.match(error, hint);
+    }
+  }
+  const conflict = f.raw(
+    "import-preset",
+    "--preset",
+    "software-dev",
+    "--rename",
+    "bug=defect",
+    "--rename",
+    "bug=issue",
+    "--json",
+  );
+  assert.equal(conflict.status, 1);
+  assert.match(
+    JSON.parse(conflict.stderr).error,
+    /Conflicting --rename targets/,
+  );
   assert.deepEqual(readEvents(f.ledger), before);
 });
 

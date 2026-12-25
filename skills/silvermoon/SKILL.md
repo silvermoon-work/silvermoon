@@ -165,7 +165,7 @@ your session's tasks and pending gates:
 ```sh
 silvermoon list-tasks --project demo --workspace . --tag api
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
-silvermoon create-task --project demo --title "Update API docs" --tags api,docs
+silvermoon create-task --project demo --title "Update API docs" --tags api --tags docs
 silvermoon tag-task --project demo --task 1 --add review --remove docs
 ```
 
@@ -173,9 +173,14 @@ silvermoon tag-task --project demo --task 1 --add review --remove docs
 not a prefix or the temporary task worktree. Relative paths start at the
 invoking shell's working directory; matching is lexical, with case folding on
 Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with a
-letter or digit, then use letters, digits, `.`, `_` or `-`. Comma-separated tag
-lists trim surrounding whitespace, lowercase and deduplicate entries; `--tag`
-matches one whole tag. Both filters together require both matches.
+letter or digit, then use letters, digits, `.`, `_` or `-`. Tag lists trim
+surrounding whitespace, lowercase and deduplicate entries; `--tag` matches one
+whole tag. Both filters together require both matches.
+
+在 Windows PowerShell 或其他 Shell 中，可重复选项每次只接收一个值。
+请重复写出选项名（如 `--tags api --tags docs` 或
+`--on need-user --on task-terminal`），不要使用逗号拼接，即使加引号也不支持。
+`--help` 用 `...` 标识可重复选项；`--tag` 等单值选项和 JSON/文件输入不变。
 
 Each topic session listens to its own scope. Combine workspace, tag and exact
 task ID to intersect them, or omit any filter to broaden the view. For example
@@ -183,10 +188,10 @@ from the `api` repository (replace task, proposal and cursor with actual
 values):
 
 ```sh
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --timeout-ms 60000 --json
 silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
 silvermoon run --project demo --adapter copilot --if-not-running --json
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --after-seq 48 --timeout-ms 60000 --json
 ```
 
 These are conditional steps, not a script: inspect `reasons`, `tasks`, and

@@ -26,13 +26,12 @@ import {
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
   formatRunnerStatus,
-  getFlagArray as getFlagArray2,
   getFlagBool as getFlagBool2,
   getFlagInt as getFlagInt3,
   getFlagString as getFlagString3,
   getLatestSeq as getLatestSeq2,
-  getStrictOptionalString,
-  getTaskTagList as getTaskTagList2,
+  getStrictOptionalString as getStrictOptionalString2,
+  readRepeatableOptions as readRepeatableOptions2,
   handleCliError as handleCliError3,
   importPreset,
   initProject,
@@ -661,11 +660,10 @@ import {
   configureTower,
   createTask,
   deriveStageStatus,
-  getFlagArray,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString2,
-  getTaskTagList,
+  getStrictOptionalString,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
   parseArgs as parseArgs2,
@@ -675,6 +673,7 @@ import {
   printOutput as printOutput2,
   proposeStage,
   readContextNote,
+  readRepeatableOptions,
   readTextInputs,
   rejectStage,
   resolveLedgerDir,
@@ -694,11 +693,11 @@ Usage:
 Commands:
   Task Creation (backlog only):
     create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                    [--depends-on <id1,id2>] [--related <id1,id2>] [--tags <t1,t2>]
+                    [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
-    enable-stage    --task <id> --stage <s1,s2>
-    add-approver    --task <id> --stage <stage> --approver <r1,r2>
+    enable-stage    --task <id> --stage <stage> [--stage <stage>]...
+    add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
@@ -717,6 +716,9 @@ Commands:
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -837,12 +839,13 @@ function formatTask(task) {
   };
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, flags } = parseArgs2(argv);
+  const { command, args, flags } = parseArgs2(argv);
   if (!command || flags.help) {
     printHelp2();
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
@@ -856,12 +859,12 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           // forced backlog
           title: getFlagString2(flags, "title"),
           kind: getFlagString2(flags, "kind", "bug"),
-          tags: getTaskTagList(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString2(flags, "parent"),
           blocksParent: !flags["no-blocks-parent"],
-          dependsOn: getFlagArray(flags, "depends-on"),
-          relatedTo: getFlagArray(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           activate: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
             requireManual: false
@@ -871,12 +874,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "enable-stage": {
+        if (!lists.stage.length) {
+          throw new Error("enable-stage requires --stage <stage>.");
+        }
         const res = await configureTower({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
           skip: [],
-          enable: getFlagArray(flags, "stage"),
+          enable: lists.stage,
           reopen: false,
           monotonicOnly: true,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -887,12 +893,15 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "add-approver": {
+        if (!lists.approver.length) {
+          throw new Error("add-approver requires --approver <role>.");
+        }
         const res = await setStageApprovers({
           ledgerDir,
           actor: role,
           taskId: getFlagString2(flags, "task"),
-          stageId: getFlagString2(flags, "stage"),
-          approvers: getFlagArray(flags, "approver"),
+          stageId: getStrictOptionalString(flags, "stage"),
+          approvers: lists.approver,
           addOnly: true,
           reopen: false,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
@@ -1077,7 +1086,7 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
-    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
+    import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename <old=new>]...
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
 
@@ -1111,10 +1120,10 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
-                        [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
+                        [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent] [--tags <t1,t2>]
-    tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+                        [--activate] [--reopen-parent] [--tags <tag>]...
+    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -1125,8 +1134,8 @@ Master Commands:
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
   Tower Adjustments:
-    configure-tower     --task <id> [--skip <s1,s2>] [--enable <s1,s2>] [--reopen]
-    set-stage-approvers --task <id> --stage <stage> [--approvers <r1,r2> | --clear] [--reopen]
+    configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
+    set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
@@ -1151,8 +1160,12 @@ Master Commands:
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
     wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
-                        [--on need-user,task-change,task-terminal,runner-stopped]
+                        [--on <event>]...
                         [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+Repeatable options (...): pass one value each time, never a comma-separated list.
+  --on events: ${WAIT_REASONS.join(" | ")}
+  silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -1201,7 +1214,7 @@ function getStrictBoolFlag(flags, key) {
     `Flag --${key} does not accept a value; pass --${key} alone.`
   );
 }
-function getWaitOptions(flags, args) {
+function getWaitOptions(flags, events) {
   const allowed = /* @__PURE__ */ new Set([
     "ledger",
     "project",
@@ -1215,27 +1228,28 @@ function getWaitOptions(flags, args) {
     "json"
   ]);
   try {
-    if (args.length || Object.keys(flags).some((key) => !allowed.has(key))) {
+    if (Object.keys(flags).some((key) => !allowed.has(key))) {
       throw new Error("Invalid wait-event arguments. See silvermoon --help.");
     }
     const focus = parseTaskFocus(flags);
-    const taskId = getStrictOptionalString(flags, "task");
+    const taskId = getStrictOptionalString2(flags, "task");
     if (taskId !== void 0 && !isCanonicalTaskId(taskId)) {
       throw new Error("--task must be a canonical task ID.");
     }
-    const on = (getStrictOptionalString(flags, "on") ?? "task-change").split(",").map((event) => event.trim().toLowerCase());
-    if (on.some((event) => !WAIT_REASONS.includes(event))) {
+    const selected = new Set(events.map((event) => event.toLowerCase()));
+    if ([...selected].some((event) => !WAIT_REASONS.includes(event))) {
       throw new Error(`--on accepts only: ${WAIT_REASONS.join(", ")}.`);
     }
+    const on = selected.size ? WAIT_REASONS.filter((event) => selected.has(event)) : ["task-change"];
     const integer = (key) => {
-      const raw = getStrictOptionalString(flags, key);
+      const raw = getStrictOptionalString2(flags, key);
       if (raw === void 0) return void 0;
       if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
         throw new Error(`--${key} must be a non-negative safe integer.`);
       }
       return Number(raw);
     };
-    const adapterId = getStrictOptionalString(flags, "adapter");
+    const adapterId = getStrictOptionalString2(flags, "adapter");
     const afterSeq = integer("after-seq");
     const timeoutMs = integer("timeout-ms") ?? 0;
     getStrictBoolFlag(flags, "json");
@@ -1393,15 +1407,15 @@ function validateCloseTaskOptions(flags, args) {
     }
   }
   getStrictBoolFlag(flags, "json");
-  getStrictOptionalString(flags, "ledger");
-  getStrictOptionalString(flags, "project");
-  const taskId = getStrictOptionalString(flags, "task");
+  getStrictOptionalString2(flags, "ledger");
+  getStrictOptionalString2(flags, "project");
+  const taskId = getStrictOptionalString2(flags, "task");
   if (!isCanonicalTaskId(taskId)) {
     throw new Error(
       "close-task requires --task <id> with a positive decimal task ID."
     );
   }
-  const resolution = getStrictOptionalString(flags, "resolution");
+  const resolution = getStrictOptionalString2(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
 }
@@ -1541,13 +1555,14 @@ async function main() {
     process.exit(0);
   }
   try {
+    const lists = readRepeatableOptions2("master", command, flags, args);
     const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
     const textPlan = planTextInputs2("master", command, flags);
     const clearSoul = (command === "show-soul" || command === "set-soul") && validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "init-project": {
-        const name = getStrictOptionalString(flags, "slug") ?? getStrictOptionalString(flags, "project");
+        const name = getStrictOptionalString2(flags, "slug") ?? getStrictOptionalString2(flags, "project");
         if (name === void 0)
           throw new Error("init-project requires --slug <slug>.");
         const slug = slugifyProjectName(name);
@@ -1593,7 +1608,7 @@ async function main() {
         if (!presetRef)
           throw new Error("import-preset requires --preset <id-or-path>.");
         const onConflict = getFlagString3(flags, "on-conflict", "fail");
-        const renames = getFlagArray2(flags, "rename");
+        const renames = lists.rename;
         const res = await importPreset({
           ledgerDir,
           presetRef,
@@ -1776,12 +1791,12 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
-          tags: getTaskTagList2(flags, "tags"),
+          tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
           blocksParent: !getFlagBool2(flags, "no-blocks-parent", false),
-          dependsOn: getFlagArray2(flags, "depends-on"),
-          relatedTo: getFlagArray2(flags, "related"),
+          dependsOn: lists["depends-on"],
+          relatedTo: lists.related,
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
@@ -1854,8 +1869,8 @@ async function main() {
           ledgerDir,
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
-          skip: getFlagArray2(flags, "skip"),
-          enable: getFlagArray2(flags, "enable"),
+          skip: lists.skip,
+          enable: lists.enable,
           reopen: getFlagBool2(flags, "reopen", false),
           monotonicOnly: false
         });
@@ -1868,24 +1883,18 @@ async function main() {
         const hasClear = clearProvided ? getFlagBool2(flags, "clear") : false;
         if (clearProvided && !hasClear) {
           throw new Error(
-            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <r1,r2> instead."
+            "set-stage-approvers: --clear=false is not allowed; omit --clear and pass --approvers <role> instead."
           );
         }
         const hasApprovers = flags.approvers !== void 0;
         if (hasClear && hasApprovers) {
           throw new Error(
-            "set-stage-approvers: specify either --approvers <r1,r2> or --clear, not both."
+            "set-stage-approvers: specify either --approvers <role> or --clear, not both."
           );
         }
         if (!hasClear && !hasApprovers) {
           throw new Error(
-            "set-stage-approvers requires either --approvers <r1,r2> or --clear."
-          );
-        }
-        const approvers = hasClear ? [] : getFlagArray2(flags, "approvers");
-        if (!hasClear && approvers.length === 0) {
-          throw new Error(
-            "set-stage-approvers: --approvers must be non-empty (use --clear to remove all approvers)."
+            "set-stage-approvers requires either --approvers <role> or --clear."
           );
         }
         const res = await setStageApprovers2({
@@ -1893,7 +1902,7 @@ async function main() {
           actor: "silvermoon",
           taskId: getFlagString3(flags, "task"),
           stageId: getFlagString3(flags, "stage"),
-          approvers,
+          approvers: lists.approvers,
           addOnly: false,
           reopen: getFlagBool2(flags, "reopen", false)
         });
@@ -1996,9 +2005,9 @@ async function main() {
         const ledgerDir = getLedger(flags);
         const res = await tagTask({
           ledgerDir,
-          taskId: getStrictOptionalString(flags, "task"),
-          add: getTaskTagList2(flags, "add"),
-          remove: getTaskTagList2(flags, "remove")
+          taskId: getStrictOptionalString2(flags, "task"),
+          add: lists.add,
+          remove: lists.remove
         });
         printOutput3(flags, res);
         break;
@@ -2099,7 +2108,7 @@ async function main() {
         }
         const res = await pruneTaskWorktree({
           storage: getStorage(flags),
-          taskId: getStrictOptionalString(flags, "task") ?? null,
+          taskId: getStrictOptionalString2(flags, "task") ?? null,
           dryRun: getStrictBoolFlag(flags, "dry-run")
         });
         printOutput3(
@@ -2158,7 +2167,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         if (["tag", "workspace", "task", "on"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
-          const options = getWaitOptions(flags, args);
+          const options = getWaitOptions(flags, lists.on);
           const storage = getStorage(flags);
           const ledgerDir2 = requireLedger2(storage);
           let adapter = null;
