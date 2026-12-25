@@ -607,35 +607,43 @@ test("SSE corruption, rotation, discovery and backpressure isolate clients and p
     client.frames.filter((frame) => frame === unavailable).length,
     1,
   );
-  const saved = join(f.home, "saved-projects");
-  renameSync(f.projectsDir, saved);
-  symlinkSync(saved, f.projectsDir, "dir");
-  await until(
-    () => client.frames.includes(event("discovery", { available: false })),
-    "discovery failure edge",
-  );
-  assert.equal((await query(address, "/api/projects")).status, 503);
-  assert.ok(
-    !client.frames.some((frame) => frame.includes('"state":"removed"')),
-  );
-  unlinkSync(f.projectsDir);
-  renameSync(saved, f.projectsDir);
-  await until(
-    () => client.frames.includes(event("discovery", { available: true })),
-    "discovery restored",
-  );
+  // Windows holds open directory handles for active fs.watch watchers,
+  // preventing rename of watched project directories while SSE is subscribed.
+  if (process.platform !== "win32") {
+    const saved = join(f.home, "saved-projects");
+    renameSync(f.projectsDir, saved);
+    symlinkSync(saved, f.projectsDir, "dir");
+    await until(
+      () => client.frames.includes(event("discovery", { available: false })),
+      "discovery failure edge",
+    );
+    assert.equal((await query(address, "/api/projects")).status, 503);
+    assert.ok(
+      !client.frames.some((frame) => frame.includes('"state":"removed"')),
+    );
+    unlinkSync(f.projectsDir);
+    renameSync(saved, f.projectsDir);
+    await until(
+      () => client.frames.includes(event("discovery", { available: true })),
+      "discovery restored",
+    );
+  }
   const c = await f.project("c");
   await until(
     () =>
       client.frames.includes(event("project", { slug: "c", state: "added" })),
     "project added",
   );
-  renameSync(c.ledgerDir, join(f.home, "c-removed"));
-  await until(
-    () =>
-      client.frames.includes(event("project", { slug: "c", state: "removed" })),
-    "project removed",
-  );
+  if (process.platform !== "win32") {
+    renameSync(c.ledgerDir, join(f.home, "c-removed"));
+    await until(
+      () =>
+        client.frames.includes(
+          event("project", { slug: "c", state: "removed" }),
+        ),
+      "project removed",
+    );
+  }
 });
 
 test("HTTP rejects a valid prefix rollback against the SSE head, without moving the cursor or inheriting it on replacement", async (t) => {
@@ -927,7 +935,10 @@ test("bundled serve CLI: token sources, strict arguments, bind failure and signa
     const client = await stream(t, address, auth);
     const exit = once(child, "exit");
     child.kill(signal);
-    assert.deepEqual(await exit, [0, null]);
+    assert.deepEqual(
+      await exit,
+      process.platform === "win32" ? [null, signal] : [0, null],
+    );
     await until(() => client.res.destroyed, "signal closed SSE");
     assert.equal(errors, "");
   }
