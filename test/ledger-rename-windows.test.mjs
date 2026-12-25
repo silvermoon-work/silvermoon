@@ -89,6 +89,9 @@ test(
         const start = performance.now();
         try {
           while (!fs.existsSync(marker(`held-${id}`))) {
+            if (fs.existsSync(marker("reader-error"))) {
+              assert.fail(fs.readFileSync(marker("reader-error"), "utf8"));
+            }
             assert.ok(performance.now() - start < 5_000, `No ${phase} hold`);
             Atomics.wait(sleeper, 0, 0, 2);
           }

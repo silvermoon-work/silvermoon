@@ -5,16 +5,27 @@ $ProgressPreference = 'SilentlyContinue'
 $observations = 0
 $lastHold = 0
 $deadline = [Diagnostics.Stopwatch]::StartNew()
+trap {
+    [IO.File]::WriteAllText((Join-Path $Control 'reader-error'), $_.ToString())
+    break
+}
 
 while (![IO.File]::Exists((Join-Path $Control 'stop'))) {
     if ($deadline.Elapsed.TotalSeconds -ge 35) { throw 'Reader timed out' }
     $next = $lastHold + 1
     $hold = [IO.File]::Exists((Join-Path $Control "request-$next"))
+    $share = [IO.FileShare]::ReadWrite
+    if (!$hold) { $share = $share -bor [IO.FileShare]::Delete }
     try {
-        # Node readers normally allow delete-sharing. Withhold it to force a real NTFS conflict.
-        $file = [IO.File]::Open($Current, 'Open', 'Read', 'ReadWrite')
+        # Match Node's delete-sharing except when forcing a real NTFS conflict.
+        $file = [IO.File]::Open($Current, 'Open', 'Read', $share)
     } catch [IO.FileNotFoundException] {
         # Rotation can move current.jsonl before the empty successor is created.
+        Start-Sleep -Milliseconds 1
+        continue
+    } catch [IO.IOException] {
+        # A concurrent rename can hold DELETE access while opening the controlled handle.
+        if (($_.Exception.HResult -band 0xffff) -notin 32, 33) { throw }
         Start-Sleep -Milliseconds 1
         continue
     }
