@@ -1,5 +1,6 @@
 import {
   approveStage,
+  assertMasterTaskPriority,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
@@ -61,6 +62,7 @@ Commands:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -166,6 +168,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -213,6 +216,8 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
 
     switch (command) {
       case "create-task": {
+        if (Object.hasOwn(flags, "priority"))
+          assertMasterTaskPriority(role, true);
         const res = await createTask({
           ledgerDir,
           actor: role,

@@ -10,6 +10,7 @@ import {
 import { getContextFilePath } from "./context.mjs";
 import { getEventsDir, getLatestSeq } from "./events.mjs";
 import { resolveObject } from "./objects.mjs";
+import { taskPriorityRank } from "./task-priority.mjs";
 import {
   compareTaskIds,
   deriveStageStatus,
@@ -496,6 +497,12 @@ export async function computeNextAction(
   }
 
   if (parallelizable.length > 0) {
+    parallelizable.sort(
+      (a, b) =>
+        taskPriorityRank(state.tasks.get(a.taskId).priority) -
+          taskPriorityRank(state.tasks.get(b.taskId).priority) ||
+        compareTaskIds(a.taskId, b.taskId),
+    );
     return {
       kind: "dispatch",
       latestSeq,

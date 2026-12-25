@@ -41,6 +41,7 @@ import {
   loadLedgerState,
   matchesTaskFocus,
   parseArgs,
+  parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
@@ -70,6 +71,7 @@ import {
   setRoleModel,
   setSoul,
   setStageApprovers,
+  setTaskPriority,
   setTower,
   setWorkspace,
   slugifyProjectName,
@@ -146,10 +148,12 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--priority <level>]
                         [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <t1,t2>]
     tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+    set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -173,11 +177,18 @@ Master Commands:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
     runner-status       [--json]
+
+  任务优先级：
+    urgent > high > normal > low（默认 normal，含历史任务）。
+    list-tasks / show-status 的 --priority 精确筛选，只影响查询；任务列表仍按 ID 排序。
+    Runner 同级按数字 ID 升序派发，不抢占在途工作；依赖与资源锁不变。
+    首次写入优先级前请备份并统一升级账本读写端及 Runner；不保证旧版能读取新账本。
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -379,6 +390,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -879,6 +891,9 @@ async function main() {
           isWorker: false,
           title: getFlagString(flags, "title"),
           kind: getFlagString(flags, "kind", "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true,
+          }),
           tags: getTaskTagList(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
@@ -1126,6 +1141,23 @@ async function main() {
         break;
       }
 
+      case "set-task-priority": {
+        const res = await setTaskPriority({
+          ledgerDir: getLedger(flags),
+          taskId: getStrictOptionalString(flags, "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true,
+          }),
+        });
+        printOutput(
+          flags,
+          res,
+          ({ taskId, priority, changed, seq }) =>
+            `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`,
+        );
+        break;
+      }
+
       case "list-tags": {
         const state = loadLedgerState(getLedger(flags));
         const tags = countTaskTags(state.tasks.values());
@@ -1160,7 +1192,7 @@ async function main() {
       }
 
       case "show-status": {
-        const focus = parseTaskFocus(flags);
+        const focus = parsePriorityTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger(storage);
         const state = loadLedgerState(ledgerDir);
@@ -1184,6 +1216,7 @@ async function main() {
             id: t.id,
             title: t.title,
             kind: t.kind,
+            priority: t.priority,
             tags: t.tags,
             status: t.status,
             parentId: t.parentId,
@@ -1200,7 +1233,11 @@ async function main() {
           roles,
           templatesCount: state.templates.size,
           tasks,
-          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace)),
+          ...statusTaskView(
+            next,
+            tasks,
+            Boolean(focus.tag || focus.workspace || focus.priority),
+          ),
         });
         break;
       }
@@ -1303,7 +1340,7 @@ async function main() {
 
       case "wait-event": {
         if (
-          ["tag", "workspace", "task", "on"].some((key) =>
+          ["tag", "workspace", "task", "on", "priority"].some((key) =>
             Object.hasOwn(flags, key),
           )
         ) {

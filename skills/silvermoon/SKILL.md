@@ -210,6 +210,28 @@ coordinate a Runner stop, back up a consistent ledger and upgrade all readers
 and writers. Older readers cannot replay tag update events; do not remove
 history to downgrade.
 
+### 任务优先级
+
+可选级别从高到低为 `urgent`、`high`、`normal`、`low`；省略时（含历史任务）默认为
+`normal`。仅 Master 可在创建时指定级别，或调整 `backlog`、`active`
+任务；Worker 创建使用默认值，不得改级。
+
+```sh
+silvermoon create-task --project demo --title "解锁构建" --priority high
+silvermoon set-task-priority --project demo --task 10 --priority urgent
+silvermoon list-tasks --project demo --priority urgent
+silvermoon show-status --project demo --adapter copilot --priority urgent
+```
+
+将 `10` 替换为创建返回的 ID。`list-tasks`、`show-task`、`show-status` 的文本和
+`--json` 均显示有效级别。列表和状态的 `--priority`
+精确筛选，可与其它范围条件取交集，只影响视图。
+
+Runner 对符合原有依赖、阻塞子任务和工作区锁条件的候选按级别分配下一批槽位；同级按数字 ID 升序（`2`
+先于
+`10`）。改级不抢占已启动的工作，也不预留槽位。首次写入前停止 Runner 和其它写入，备份一致账本并统一升级所有读写端及归档恢复工具。新版兼容旧历史；旧版不保证能读取新历史，改回
+`normal` 不能恢复旧版兼容性。
+
 ### Close a task without delivery
 
 Only the Master can run

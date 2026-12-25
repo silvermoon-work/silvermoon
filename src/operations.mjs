@@ -28,6 +28,11 @@ import {
 } from "./objects.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
+  assertMasterTaskPriority,
+  DEFAULT_TASK_PRIORITY,
+  validateTaskPriority,
+} from "./task-priority.mjs";
+import {
   assertTaskNotClosed,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
@@ -35,6 +40,7 @@ import {
   isStageConsensusValid,
   isTerminalStatus,
   parseTaskResolution,
+  validateTaskPriorityChange,
 } from "./tower.mjs";
 import {
   detectJointDependencyCycle,
@@ -1045,6 +1051,7 @@ async function createTaskImpl({
   kind = "task",
   description = "",
   tags = [],
+  priority,
   parentId = null,
   blocksParent = true,
   dependsOn = [],
@@ -1062,6 +1069,11 @@ async function createTaskImpl({
   }
   const effectiveActivate = isWorker ? false : Boolean(activate);
   const initialTags = normalizeTaskTags(tags);
+  const effectivePriority =
+    priority === undefined
+      ? DEFAULT_TASK_PRIORITY
+      : validateTaskPriority(priority);
+  if (priority !== undefined) assertMasterTaskPriority(actor, isWorker);
 
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
@@ -1150,6 +1162,7 @@ async function createTaskImpl({
             kind,
             description,
             tags: initialTags,
+            ...(priority === undefined ? {} : { priority }),
             parentId: candidateTask.parentId,
             blocksParent: candidateTask.blocksParent,
             dependsOn: candidateTask.dependsOn,
@@ -1166,6 +1179,7 @@ async function createTaskImpl({
         id,
         title: String(title).trim(),
         tags: initialTags,
+        priority: effectivePriority,
         status: effectiveActivate ? "active" : "backlog",
         hasTower: Boolean(resolvedTower),
       },
@@ -1181,6 +1195,34 @@ async function createTaskImpl({
   });
 
   return { ...result, seq: events[0].seq };
+}
+
+export async function setTaskPriority({
+  ledgerDir,
+  taskId,
+  priority,
+  actor = "silvermoon",
+  isWorker = false,
+}) {
+  assertMasterTaskPriority(actor, isWorker);
+  validateTaskPriority(priority);
+  const payload = { taskId, priority };
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = validateTaskPriorityChange(current, "silvermoon", payload);
+    return {
+      events:
+        task.priority === priority
+          ? []
+          : [{ type: "task.priority.set", actor: "silvermoon", payload }],
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    priority: state.tasks.get(taskId).priority,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
 }
 
 export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {

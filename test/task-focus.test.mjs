@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -14,8 +15,12 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {
   approveStage,
+  closeTask,
+  computeNextAction,
   configureTower,
   createTask,
+  getCurrentSegmentPath,
+  getEventsDir,
   guardProjectAccess,
   importPreset,
   initProject,
@@ -126,6 +131,328 @@ async function fixture(t) {
     setupModel,
   };
 }
+
+test("TP-B01–B06, D01: built CLI writes, replays and filters priority without changing global planning", async (t) => {
+  const f = await fixture(t);
+  const old = await f.add("Legacy task");
+  const oldLine = readFileSync(getCurrentSegmentPath(f.ledger), "utf8")
+    .split("\n")
+    .find((line) => line.includes('"type":"task.created"'));
+  assert.equal(Object.hasOwn(JSON.parse(oldLine).payload, "priority"), false);
+
+  const checkViews = (priority) => {
+    for (const command of [
+      ["list-tasks"],
+      ["show-task", "--task", old.id],
+      ["show-status", "--adapter", "copilot"],
+    ]) {
+      for (const flags of [[], ["--json"]]) {
+        const result = JSON.parse(f.run(...command, ...flags));
+        assert.equal(
+          (result.task ?? result.tasks.find(({ id }) => id === old.id))
+            .priority,
+          priority,
+        );
+      }
+    }
+  };
+  checkViews("normal");
+  assert.equal(f.worker("show-task", "--task", old.id).task.priority, "normal");
+  const changed = f.cli(
+    "set-task-priority",
+    "--task",
+    old.id,
+    "--priority",
+    "high",
+  );
+  assert.deepEqual(changed, {
+    ok: true,
+    taskId: old.id,
+    priority: "high",
+    changed: true,
+    seq: old.seq + 1,
+  });
+  checkViews("high");
+  const event = readEvents(f.ledger).at(-1);
+  assert.equal(event.type, "task.priority.set");
+  assert.deepEqual(event.payload, { taskId: old.id, priority: "high" });
+  assert.ok(
+    readdirSync(getEventsDir(f.ledger))
+      .filter((name) => name.endsWith(".jsonl"))
+      .some((name) =>
+        readFileSync(join(getEventsDir(f.ledger), name), "utf8")
+          .split("\n")
+          .includes(oldLine),
+      ),
+  );
+  assert.match(
+    f.run("set-task-priority", "--task", old.id, "--priority", "high"),
+    /priority high \(unchanged, seq=null\)/,
+  );
+
+  const created = f.cli(
+    "create-task",
+    "--title",
+    "解锁构建",
+    "--priority",
+    "high",
+  );
+  assert.equal(created.priority, "high");
+  assert.match(
+    f.run("set-task-priority", "--task", created.id, "--priority", "urgent"),
+    /priority urgent \(changed, seq=\d+\)/,
+  );
+  assert.deepEqual(
+    ids(JSON.parse(f.run("list-tasks", "--priority", "urgent"))),
+    [created.id],
+  );
+  assert.deepEqual(
+    ids(
+      JSON.parse(
+        f.run("show-status", "--adapter", "copilot", "--priority", "urgent"),
+      ),
+    ),
+    [created.id],
+  );
+  assert.match(f.run("--help"), /urgent > high > normal > low/);
+
+  await f.setupModel();
+  const child = await f.add("Matching", {
+    priority: "high",
+    kind: "bug",
+    parentId: old.id,
+    tags: ["api"],
+    workspace: { mode: "dir", path: f.repoA },
+    towerJson: tower(),
+    activate: true,
+  });
+  const done = await f.add("Completed", {
+    priority: "high",
+    kind: "bug",
+    parentId: old.id,
+    tags: ["api"],
+    workspace: { mode: "dir", path: f.repoA },
+    towerJson: tower(),
+    activate: true,
+  });
+  const fromDir = join(f.root, "done");
+  mkdirSync(fromDir);
+  writeFileSync(join(fromDir, "index.md"), "# Done\n");
+  await proposeStage({
+    ledgerDir: f.ledger,
+    taskId: done.id,
+    stageId: "work",
+    role: "pm",
+    fromDir,
+  });
+  const urgent = await f.add("Outside scope", {
+    priority: "urgent",
+    towerJson: tower(),
+    activate: true,
+  });
+  const gated = await f.add("Outside gate scope", {
+    priority: "urgent",
+    towerJson: tower({ approvers: ["user"] }),
+    activate: true,
+  });
+  await proposeStage({
+    ledgerDir: f.ledger,
+    taskId: gated.id,
+    stageId: "work",
+    role: "pm",
+    fromDir,
+  });
+  await closeTask({
+    ledgerDir: f.ledger,
+    taskId: created.id,
+    resolution: "obsolete",
+    reason: "Example complete",
+  });
+
+  const scope = ["--priority", "high", "--tag", "api", "--workspace", f.repoA];
+  assert.deepEqual(
+    ids(
+      f.cli(
+        "list-tasks",
+        ...scope,
+        "--kind",
+        "bug",
+        "--parent",
+        old.id,
+        "--status",
+        "active",
+        "--incomplete",
+      ),
+    ),
+    [child.id],
+  );
+  assert.deepEqual(ids(f.cli("list-tasks", ...scope, "--incomplete")), [
+    child.id,
+  ]);
+  assert.deepEqual(
+    ids(f.cli("list-tasks", "--priority", "urgent", "--status", "closed")),
+    [created.id],
+  );
+  assert.deepEqual(
+    ids(f.cli("show-status", "--adapter", "copilot", ...scope)),
+    [child.id, done.id],
+  );
+  assert.deepEqual(ids(f.worker("list-tasks", "--priority", "high")), [
+    old.id,
+    child.id,
+    done.id,
+  ]);
+  const nextIds = (next) => next.parallelizable.map(({ taskId }) => taskId);
+  const state = loadLedgerState(f.ledger);
+  const planned = () =>
+    computeNextAction(loadLedgerState(f.ledger), {
+      ledgerDir: f.ledger,
+      skillRoot: repo,
+      adapter: "copilot",
+    });
+  const allIds = [...state.tasks.keys()];
+  assert.deepEqual(ids(f.cli("list-tasks")), allIds);
+  assert.deepEqual(ids(f.cli("show-status", "--adapter", "copilot")), allIds);
+  const scoped = f.cli(
+    "show-status",
+    "--adapter",
+    "copilot",
+    "--priority",
+    "high",
+  );
+  assert.deepEqual(nextIds(scoped.nextAction), [child.id]);
+  assert.deepEqual(scoped.nextAction.needUserItems, []);
+  const globalPlan = await planned();
+  assert.deepEqual(nextIds(globalPlan), [urgent.id, child.id]);
+  assert.ok(globalPlan.needUserItems.some(({ taskId }) => taskId === gated.id));
+  const empty = f.cli(
+    "show-status",
+    "--adapter",
+    "copilot",
+    "--priority",
+    "low",
+  );
+  assert.deepEqual(empty.tasks, []);
+  assert.deepEqual(empty.taskCounts, {
+    total: 0,
+    backlog: 0,
+    active: 0,
+    completed: 0,
+    closed: 0,
+  });
+  assert.equal(empty.nextAction.kind, "empty");
+  assert.deepEqual(f.cli("list-tasks", "--priority", "low").tasks, []);
+  await pauseRunner({ ledgerDir: f.ledger, reason: "Priority status scope" });
+  assert.equal(
+    f.cli("show-status", "--adapter", "copilot", "--priority", "low")
+      .projectBlocker.kind,
+    "paused",
+  );
+  const seq = loadLedgerState(f.ledger).latestSeq;
+  const denied = (args, code, message) => {
+    const result = f.raw(...args, "--json");
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0, result.stdout);
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.code, code);
+    assert.match(error.error, message);
+  };
+  const set = ["set-task-priority", "--task", old.id];
+  denied(
+    ["set-task-priority", "--priority", "high"],
+    "INVALID_ARGUMENT",
+    /--task/,
+  );
+  denied(set, "INVALID_ARGUMENT", /urgent, high, normal, low/);
+  denied([...set, "--priority"], "ERROR", /requires a value/);
+  denied(
+    [...set, "--priority", "high", "--priority", "low"],
+    "ERROR",
+    /more than once/,
+  );
+  denied(
+    [...set, "--priority", " "],
+    "INVALID_ARGUMENT",
+    /urgent, high, normal, low/,
+  );
+  denied(
+    [...set, "--priority", "HIGH"],
+    "INVALID_ARGUMENT",
+    /urgent, high, normal, low/,
+  );
+  denied(
+    ["create-task", "--title", "Invalid", "--priority", "HIGH"],
+    "INVALID_ARGUMENT",
+    /urgent, high, normal, low/,
+  );
+  for (const [task, priority, code, message] of [
+    ["999", "high", "TASK_NOT_FOUND", /999/],
+    [done.id, "high", "INVALID_STATE", /completed/],
+    [created.id, "urgent", "INVALID_STATE", /closed/],
+  ])
+    denied(
+      ["set-task-priority", "--task", task, "--priority", priority],
+      code,
+      message,
+    );
+  denied(
+    ["worker", "--as", "dev", ...set, "--priority", "low"],
+    "ERROR",
+    /Unknown worker command/,
+  );
+  denied(
+    [
+      "worker",
+      "--as",
+      "dev",
+      "create-task",
+      "--title",
+      "Forbidden",
+      "--priority",
+      "high",
+    ],
+    "FORBIDDEN",
+    /Master/,
+  );
+  denied(
+    ["wait-event", "--priority", "high"],
+    "INVALID_ARGUMENT",
+    /Invalid wait-event arguments/,
+  );
+  assert.equal(loadLedgerState(f.ledger).latestSeq, seq);
+
+  const emptyLedger = join(f.root, "empty");
+  await initProject({
+    ledgerDir: emptyLedger,
+    slug: "empty",
+    goal: "Validate filters",
+  });
+  for (const args of [
+    ["list-tasks"],
+    ["show-status", "--adapter", "copilot"],
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        bin,
+        ...args,
+        "--ledger",
+        emptyLedger,
+        "--priority",
+        "unknown",
+        "--json",
+      ],
+      {
+        encoding: "utf8",
+        env: cliEnv(),
+        timeout: 15_000,
+      },
+    );
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.equal(JSON.parse(result.stderr).code, "INVALID_ARGUMENT");
+  }
+});
 
 test("Scoped waits match independent filters and their intersection, including scope entry and exit", async (t) => {
   const f = await fixture(t);

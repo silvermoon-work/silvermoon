@@ -43,6 +43,7 @@ import {
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
   parseArgs as parseArgs3,
+  parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
@@ -72,6 +73,7 @@ import {
   setRoleModel,
   setSoul,
   setStageApprovers as setStageApprovers2,
+  setTaskPriority,
   setTower,
   setWorkspace,
   slugifyProjectName,
@@ -307,7 +309,7 @@ async function observeContendedRunner(observe) {
     await delay(Math.min(25, remaining));
   }
 }
-async function runRunnerCli(argv = process.argv.slice(2)) {
+async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } = {}) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -462,6 +464,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
+          if (onBeforeBatchLock) await onBeforeBatchLock(next.latestSeq, batch);
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
             async () => {
@@ -655,6 +658,7 @@ function statusTaskView(next, tasks, focused) {
 // src/cli/worker.mjs
 import {
   approveStage,
+  assertMasterTaskPriority,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
@@ -715,6 +719,7 @@ Commands:
     prepare-wiki-draft [--draft-dir <dir>]
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -807,6 +812,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -849,6 +855,8 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
     const textInputs = await readTextInputs(textPlan);
     switch (command) {
       case "create-task": {
+        if (Object.hasOwn(flags, "priority"))
+          assertMasterTaskPriority(role, true);
         const res = await createTask({
           ledgerDir,
           actor: role,
@@ -1111,10 +1119,12 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--priority <level>]
                         [--depends-on <id1,id2>] [--related <id1,id2>] [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <t1,t2>]
     tag-task            --task <id> [--add <t1,t2>] [--remove <t3>]
+    set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -1138,11 +1148,18 @@ Master Commands:
     prepare-wiki-draft  [--draft-dir <dir>]
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
     runner-status       [--json]
+
+  \u4EFB\u52A1\u4F18\u5148\u7EA7\uFF1A
+    urgent > high > normal > low\uFF08\u9ED8\u8BA4 normal\uFF0C\u542B\u5386\u53F2\u4EFB\u52A1\uFF09\u3002
+    list-tasks / show-status \u7684 --priority \u7CBE\u786E\u7B5B\u9009\uFF0C\u53EA\u5F71\u54CD\u67E5\u8BE2\uFF1B\u4EFB\u52A1\u5217\u8868\u4ECD\u6309 ID \u6392\u5E8F\u3002
+    Runner \u540C\u7EA7\u6309\u6570\u5B57 ID \u5347\u5E8F\u6D3E\u53D1\uFF0C\u4E0D\u62A2\u5360\u5728\u9014\u5DE5\u4F5C\uFF1B\u4F9D\u8D56\u4E0E\u8D44\u6E90\u9501\u4E0D\u53D8\u3002
+    \u9996\u6B21\u5199\u5165\u4F18\u5148\u7EA7\u524D\u8BF7\u5907\u4EFD\u5E76\u7EDF\u4E00\u5347\u7EA7\u8D26\u672C\u8BFB\u5199\u7AEF\u53CA Runner\uFF1B\u4E0D\u4FDD\u8BC1\u65E7\u7248\u80FD\u8BFB\u53D6\u65B0\u8D26\u672C\u3002
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -1329,6 +1346,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -1776,6 +1794,9 @@ async function main() {
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true
+          }),
           tags: getTaskTagList2(flags, "tags"),
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
@@ -2003,6 +2024,21 @@ async function main() {
         printOutput3(flags, res);
         break;
       }
+      case "set-task-priority": {
+        const res = await setTaskPriority({
+          ledgerDir: getLedger(flags),
+          taskId: getStrictOptionalString(flags, "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true
+          })
+        });
+        printOutput3(
+          flags,
+          res,
+          ({ taskId, priority, changed, seq }) => `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`
+        );
+        break;
+      }
       case "list-tags": {
         const state = loadLedgerState3(getLedger(flags));
         const tags = countTaskTags(state.tasks.values());
@@ -2031,7 +2067,7 @@ async function main() {
         break;
       }
       case "show-status": {
-        const focus = parseTaskFocus(flags);
+        const focus = parsePriorityTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger2(storage);
         const state = loadLedgerState3(ledgerDir);
@@ -2050,6 +2086,7 @@ async function main() {
           id: t.id,
           title: t.title,
           kind: t.kind,
+          priority: t.priority,
           tags: t.tags,
           status: t.status,
           parentId: t.parentId,
@@ -2066,7 +2103,11 @@ async function main() {
           roles,
           templatesCount: state.templates.size,
           tasks,
-          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace))
+          ...statusTaskView(
+            next,
+            tasks,
+            Boolean(focus.tag || focus.workspace || focus.priority)
+          )
         });
         break;
       }
@@ -2155,7 +2196,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         break;
       }
       case "wait-event": {
-        if (["tag", "workspace", "task", "on"].some(
+        if (["tag", "workspace", "task", "on", "priority"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
           const options = getWaitOptions(flags, args);

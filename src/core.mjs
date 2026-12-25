@@ -33,3 +33,4 @@ export * from "./dual-loop.mjs";
 export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";
+export * from "./task-priority.mjs";

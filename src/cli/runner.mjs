@@ -253,7 +253,10 @@ async function observeContendedRunner(observe) {
   }
 }
 
-export async function runRunnerCli(argv = process.argv.slice(2)) {
+export async function runRunnerCli(
+  argv = process.argv.slice(2),
+  { onBeforeBatchLock } = {},
+) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -431,6 +434,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             batch.push(pkt);
           }
 
+          if (onBeforeBatchLock) await onBeforeBatchLock(next.latestSeq, batch);
           // Serialize the freshness check and process start, not the workers' execution.
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
