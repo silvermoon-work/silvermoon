@@ -283,6 +283,37 @@ modelProfile: reasoning
 5. Stage 声明的 `attachments` 必须能在对应 `objects/<templateCid>/`
    中解析，并在实例化到 Task 时冻结为 `{ path, sourceCid }` 引用。
 
+#### 按阶段和角色配置评审焦点
+
+在模板或自定义塔的阶段中，为已获审批权限的不同角色追加不同焦点：
+
+```json
+{
+  "id": "verification",
+  "proposer": "dev",
+  "approvers": ["pm", "qa"],
+  "review": {
+    "instructions": "首审列齐阻断；复审核对原阻断和本次修订新增的阻断。",
+    "byRole": {
+      "pm": "核对验收标准和用户可观察结果。",
+      "qa": "核对运行版本、环境和实测证据。"
+    }
+  }
+}
+```
+
+- 只在 `review` 派发时，先渲染通用
+  `Review Instructions`，再追加当前阶段和当前角色精确匹配的
+  `Review Focus (<role>)`，不覆盖通用规则。缺省、空对象或未命中时仅沿用通用说明；不读取其他角色或阶段，不影响
+  `propose`。
+- 键必须是无首尾空格的合法小写 Worker 角色 ID（不接受
+  `user`、`silvermoon`），值必须是非空白字符串。允许为未注册、已停用或不在
+  `approvers`
+  的合法角色预置焦点，但这不授予审批权限，也不改变人工门禁或拒绝上限。
+- 预设导入的角色改名同步调整焦点键；键冲突时拒绝导入。`update-stage` 省略
+  `byRole` 时保留，提供时整表替换，`{}` 清空，`null` 无效。跳过阶段也会校验。
+- 先升级 Runner 和 CLI，再显式导入新版预设并用新任务验证。旧契约仍可使用；已有冻结塔不会自动迁移，修改现有任务仍遵循原有契约修订与失效规则。
+
 ### 4.4 Workspace 声明与运行生命周期（单 Task 单 Workspace）
 
 v1 支持**同项目下不同 Task 操作不同 repo
@@ -722,6 +753,13 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
   `PASS/FAIL/BLOCKED/NOT_RUN`、`acceptance` `waitForChildren: true`）。
 - **`templates/bug/template.json`**：精简 Bug 塔（默认跳过 `tech-design` 与
   `test-plan`，`requirements` 无 approver）。
+- **两模板的评审分工**：`test-plan` 的 `qa` 用与风险相称的标准手段规划覆盖，
+  不为局部属性发明重型 OS 追踪器；`pm` 只判断业务覆盖、用户可见场景和
+  必过门禁是否可执行、可裁定，不指定探针或夹具。首审一次列齐有证据的
+  阻断，复审不提高证明标准，只阻断未解决的问题或修订引入的新回归。
+  `implementation` 的 `arch` 核对候选 SHA、真实差异与回归证据；
+  `deployment` 的 `qa` 核对落地版本和四态实测结果；跳过部署时由实施
+  承接必过运行证据。
 - **两模板的 `landing`**：实现获全部必要评审后，由 `dev` 在隔离集成工作区处理
   冲突、按仓库策略合入并确认 `origin/main`（或 `baseRef` 对应分支）；受保护或
   要求 PR 时须完成必需评审、CI 与实际合并，无 `origin` 才可按策略记录本地合入。
