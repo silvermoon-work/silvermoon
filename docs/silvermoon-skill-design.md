@@ -451,6 +451,41 @@ Review (by stage.approved / stage.rejected)
 
 ### 5.4 闭合的 Task 状态机与防死锁规则
 
+#### 创建后调整显式依赖
+
+仅 Master 能修改本项目 `backlog` 或 `active` 任务的显式前置任务。每个
+`--add` / `--remove` 只接受一个 ID；批量操作用重复选项，不用逗号列表。
+
+```sh
+silvermoon set-task-deps --project demo --task 8 --add 2 --add 3 --json
+silvermoon set-task-deps --project demo --task 8 --remove 2 --remove 3 --add 4
+silvermoon set-task-deps --project demo --task 8 --clear
+```
+
+`--clear` 不可与增删混用，同一 ID 不可同时增删。重复添加已有项或移除未关联
+的现存任务是无变化操作，但目标不存在、自依赖或联合图成环会拒绝整批请求。
+例如已有 `2 -> 3 -> 1` 时，为任务 `1` 添加依赖 `2` 会返回
+`DEPENDENCY_CYCLE`，消息与 JSON `details.cycle` 均给出 `1 -> 2 -> 3 -> 1`
+（箭头指向被等待的任务）。阻塞子任务同样参与环检测；清空不影响父子等待。
+
+JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":true,"seq":57}`。
+重复执行同一请求时，最终集合不变，`changed` 为 `false`、`seq` 为 `null`。
+每次实际更新在事务内追加一条 `task.dependencies.updated`，记录完整的新集合，
+不改写历史，不改变任务状态、塔或有效共识。
+
+`completed` 和 `closed` 不可被修改，但可作为已满足的前置。新增未满足前置后，
+正在运行的 Runner 下次调度不再派发该任务，仍受阻时在途结果也不能推进阶段。
+`next-action` 和 `show-status` 的 `dependencyBlocks`
+列出受阻任务及其未满足的 ID。
+移除、清空或完成／核销最后一项未满足前置会解除依赖门禁，其余门禁仍有效；
+已启动的进程不会被强制终止。
+
+旧账本无需迁移，新版本可重放旧历史和包含新事件的历史。旧版不能识别新事件；
+首次写入前，请协调停止 Runner 与写入者、一致备份、升级所有读写端及 Runner，
+再恢复运行。首次写入后不要混用旧版或删除事件降级。
+
+#### 状态与联合防环
+
 - **显式状态**：`status: "backlog" | "active" | "completed" | "closed"`。
   - `set-tower`：仅允许 `status === "backlog" && tower === null`。
   - `activate-task`：要求塔合法、至少 1 个启用层、Workspace 可解析、联合依赖图无环；`activate-task --template/--tower`
@@ -623,6 +658,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `list-templates`      |          ✓           |        —         | 列出项目可用 Template                                                                         |
 |                   | `show-template`       |          ✓           |        —         | 查看指定 Template 的 `template.json` 与附件                                                   |
 | **Task 与工作区** | `create-task`         |          ✓           |        ✓         | 创建任务；主控支持 `--template / --tower / --activate`，Worker 强制落入 `backlog`（可不绑塔） |
+|                   | `set-task-deps`       |          ✓           |        —         | 原子增删或清空既有非终态任务的显式依赖，拒绝联合图成环                                        |
 |                   | `set-tower`           |          ✓           |        —         | 为 `backlog && tower === null` 的任务绑定规范化 Tower                                         |
 |                   | `set-workspace`       |          ✓           |        —         | 设置或更新任务的 `workspace`（递增 `workspaceRevision`）                                      |
 |                   | `activate-task`       |          ✓           |        —         | 激活任务（支持 `--template / --tower` 原子绑定并激活）                                        |

@@ -128,6 +128,14 @@ baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 For persistent dispatch stalls and explicit recovery, see
 [阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
 
+### Update task dependencies
+
+The Master can add, remove, or clear an existing non-terminal task's explicit
+dependencies with `silvermoon set-task-deps`. Repeat `--add` or `--remove` for
+each task ID. See
+[创建后调整显式依赖](docs/silvermoon-skill-design.md#创建后调整显式依赖) for
+examples, cycle errors, and ledger upgrade guidance.
+
 ## Structure
 
 - Repository root (`silvermoon@1.0.0-rc.1`) — deliverable

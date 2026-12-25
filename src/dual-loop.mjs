@@ -17,6 +17,7 @@ import {
   deriveStageStatus,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
+  getIncompleteDependencies,
   getNearestActiveUpstreamConsensusId,
   getPendingDirectives,
   isTerminalStatus,
@@ -204,16 +205,10 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
   }
 }
 
-function orderedReadyTasks(raw, activeTasks) {
+function orderedReadyTasks(raw, readyTasks) {
   const leaves = [];
   const parents = [];
-  for (const task of activeTasks) {
-    if (
-      !(task.dependsOn || []).every((id) =>
-        isTerminalStatus(raw.tasks.get(String(id))?.status),
-      )
-    )
-      continue;
+  for (const task of readyTasks) {
     const hasIncompleteChild = getBlockingChildren(raw, task.id).some(
       (child) => !isTerminalStatus(child.status),
     );
@@ -226,7 +221,8 @@ export function* projectTaskGates(raw, adapter) {
   yield* projectDispatchBlocks(raw, adapter);
   if (raw.runner.paused) return;
   const active = [...raw.tasks.values()].filter(
-    (task) => task.status === "active",
+    (task) =>
+      task.status === "active" && !getIncompleteDependencies(raw, task).length,
   );
   for (const plan of planTaskActions(
     raw,
@@ -269,6 +265,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: dispatchBlocks,
+      dependencyBlocks: [],
     };
   }
 
@@ -299,6 +296,7 @@ export async function computeNextAction(
         latestSeq,
         parallelizable: [],
         needUserItems: [...dispatchBlocks, item],
+        dependencyBlocks: [],
       };
     }
   }
@@ -316,6 +314,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [],
+      dependencyBlocks: [],
     };
   }
 
@@ -330,6 +329,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [],
+      dependencyBlocks: [],
     };
   }
 
@@ -355,11 +355,22 @@ export async function computeNextAction(
       latestSeq,
       parallelizable: [],
       needUserItems: [item],
+      dependencyBlocks: [],
     };
   }
 
   const parallelizable = [];
   const needUserItems = [...dispatchBlocks];
+  const dependencyBlocks = [];
+  const readyTasks = [];
+  for (const task of activeIncomplete) {
+    const incompleteDeps = getIncompleteDependencies(state, task);
+    if (incompleteDeps.length) {
+      dependencyBlocks.push({ taskId: task.id, incompleteDeps });
+    } else {
+      readyTasks.push(task);
+    }
+  }
   const seenNeedUserKeys = new Set(dispatchBlocks.map((item) => item.dedupKey));
 
   const pushNeedUser = (item) => {
@@ -372,7 +383,7 @@ export async function computeNextAction(
 
   for (const plan of planTaskActions(
     state._raw,
-    orderedReadyTasks(state._raw, activeIncomplete),
+    orderedReadyTasks(state._raw, readyTasks),
     adapter,
     maxRejections,
   )) {
@@ -559,6 +570,7 @@ export async function computeNextAction(
       latestSeq,
       parallelizable,
       needUserItems,
+      dependencyBlocks,
     };
   }
 
@@ -571,6 +583,7 @@ export async function computeNextAction(
     latestSeq,
     parallelizable: [],
     needUserItems,
+    dependencyBlocks,
   };
 }
 

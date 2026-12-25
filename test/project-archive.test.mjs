@@ -29,6 +29,7 @@ import {
   proposeStage,
   readEvents,
   resolveObject,
+  setTaskDeps,
   transact,
   withOsMutex,
 } from "../lib/core.mjs";
@@ -103,6 +104,35 @@ function manifest(path) {
   const size = Number.parseInt(tar.toString("ascii", 124, 135), 8);
   return JSON.parse(tar.toString("utf8", 512, 512 + size));
 }
+
+test("archive --keep-source and restore preserve dependency update events and their task references", async (t) => {
+  const f = await fixture(t);
+  const source = await createTask({ ledgerDir: f.ledger, title: "Source" });
+  const dependency = await createTask({
+    ledgerDir: f.ledger,
+    title: "Dependency",
+  });
+  await setTaskDeps({
+    ledgerDir: f.ledger,
+    taskId: source.id,
+    add: [dependency.id],
+  });
+  const before = readEvents(f.ledger);
+  const archived = f.archive(["--keep-source"]);
+  assert.equal(archived.exit, 0, JSON.stringify(archived));
+  assert.equal(archived.sourceRemoved, false);
+  assert.deepEqual(readEvents(f.ledger), before);
+  const restored = f.restore(archived.archivePath, [
+    "--slug",
+    "dependency-restored",
+  ]);
+  assert.equal(restored.exit, 0, JSON.stringify(restored));
+  assert.deepEqual(readEvents(restored.ledgerDir), before);
+  assert.deepEqual(
+    loadLedgerState(restored.ledgerDir).tasks.get(source.id).dependsOn,
+    [dependency.id],
+  );
+});
 
 test("verified archive preserves multisegment history, pending work, old objects and empty folders across renamed restores", async (t) => {
   const f = await fixture(t);

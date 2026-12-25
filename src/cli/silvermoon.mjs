@@ -68,6 +68,7 @@ import {
   selectListedTasks,
   setRoleModel,
   setStageApprovers,
+  setTaskDeps,
   setTower,
   setWorkspace,
   showInteractionDocument,
@@ -160,6 +161,8 @@ Master Commands:
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+                        Master only; repeat --add or --remove for each ID (no comma lists).
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -469,6 +472,35 @@ function validateCloseTaskOptions(flags, args) {
   return { taskId, resolution };
 }
 
+function validateSetTaskDepsOptions(flags, args) {
+  if (args.length)
+    throw new Error("set-task-deps does not accept positional arguments.");
+  for (const key of Object.keys(flags)) {
+    if (
+      !["task", "add", "remove", "clear", "ledger", "project", "json"].includes(
+        key,
+      )
+    ) {
+      throw new Error(`set-task-deps does not accept --${key}.`);
+    }
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString(flags, "ledger");
+  getStrictOptionalString(flags, "project");
+  const taskId = getStrictOptionalString(flags, "task");
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error(
+      "set-task-deps requires --task <id> with a positive decimal task ID.",
+    );
+  }
+  return {
+    taskId,
+    add: [flags.add ?? []].flat(),
+    remove: [flags.remove ?? []].flat(),
+    clear: getStrictBoolFlag(flags, "clear"),
+  };
+}
+
 async function runProjectArchiveCli(command, args) {
   const archiving = command === "archive-project";
   const json = args.includes("--json");
@@ -629,7 +661,18 @@ async function main() {
     );
     return;
   }
-  if (!command || flags.help) {
+  if (
+    command === "set-task-deps" &&
+    rawArgv.length === 2 &&
+    ["--help", "-h"].includes(rawArgv[1])
+  ) {
+    console.log(`Usage: silvermoon set-task-deps [--project <slug> | --ledger <path>] --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+Master only. Repeat --add or --remove for each ID; do not use comma lists.
+Use --clear alone to remove all explicit dependencies. Completed and closed tasks cannot be changed.
+A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
+    return;
+  }
+  if (!command || (flags.help && command !== "set-task-deps")) {
     printHelp();
     process.exit(0);
   }
@@ -1146,6 +1189,21 @@ async function main() {
           remove: lists.remove,
         });
         printOutput(flags, res);
+        break;
+      }
+
+      case "set-task-deps": {
+        const options = validateSetTaskDepsOptions(flags, args);
+        const result = await setTaskDeps({
+          ledgerDir: getLedger(flags),
+          ...options,
+        });
+        printOutput(
+          flags,
+          result,
+          ({ taskId, dependsOn, changed }) =>
+            `Task ${taskId}: ${changed ? "dependencies updated" : "no change"}; dependsOn: [${dependsOn.join(", ")}]`,
+        );
         break;
       }
 
