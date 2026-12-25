@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runDirectivePersistence } from "./scenarios/silvermoon-directive-persistence-v1/setup.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const evalRoot = __dirname;
@@ -18,6 +19,7 @@ const ipabEvalRoot = process.env.IPAB_EVAL_ROOT
 const ipabEvalCli = join(ipabEvalRoot, "dist", "cli.mjs");
 const imageDir = join(ipabEvalRoot, "images", "copilot-base");
 const overlayDir = join(evalRoot, "overlay-silvermoon");
+const persistenceId = "silvermoon-directive-persistence-v1";
 
 const ALL_SCENARIOS = [
   "silvermoon-custom-tower-v1",
@@ -25,15 +27,18 @@ const ALL_SCENARIOS = [
   "silvermoon-dynamic-steering-v1",
   "silvermoon-doctor-and-recovery-v1",
   "silvermoon-bootstrap-and-upgrade-v1",
+  persistenceId,
 ];
 
 function parseCliArgs(argv) {
   let adapter = "mock";
   let outDir = null;
   let only = null;
+  let model = null;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--adapter") adapter = argv[++i] || "mock";
+    else if (a === "--model") model = argv[++i] || null;
     else if (a === "--out") outDir = argv[++i] || null;
     else if (a === "--only") {
       only = (argv[++i] || "")
@@ -42,7 +47,7 @@ function parseCliArgs(argv) {
         .filter(Boolean);
     } else if (a === "--help" || a === "-h") {
       console.log(
-        "Usage: node eval/run-taskset.mjs --adapter mock|copilot --out <dir> [--only <id1,id2>]",
+        "Usage: node eval/run-taskset.mjs --adapter mock|copilot --out <dir> [--only <id1,id2>] [--model <id>]",
       );
       process.exit(0);
     }
@@ -57,17 +62,27 @@ function parseCliArgs(argv) {
     console.error("Missing required --out <dir>.");
     process.exit(2);
   }
-  return { adapter, outDir: resolve(outDir), only };
+  return { adapter, outDir: resolve(outDir), only, model };
 }
 
-function main() {
-  const { adapter, outDir, only } = parseCliArgs(process.argv.slice(2));
+async function main() {
+  const { adapter, outDir, only, model } = parseCliArgs(process.argv.slice(2));
   const selected = only
     ? ALL_SCENARIOS.filter((id) => only.includes(id))
-    : [...ALL_SCENARIOS];
+    : ALL_SCENARIOS.filter((id) => id !== persistenceId);
   if (selected.length === 0) {
     console.error(
       `No matching scenarios. Available: ${ALL_SCENARIOS.join(", ")}`,
+    );
+    process.exit(2);
+  }
+  if (
+    (selected.includes(persistenceId) &&
+      (adapter !== "copilot" || !model || model === "auto")) ||
+    (model && (selected.length !== 1 || selected[0] !== persistenceId))
+  ) {
+    console.error(
+      `Select --only ${persistenceId} with --adapter copilot and a fixed --model.`,
     );
     process.exit(2);
   }
@@ -90,11 +105,28 @@ function main() {
     const graderDir = join(evalRoot, "graders", id);
     const runOut = join(outDir, `${id}-run`);
     const scoreOut = join(outDir, `${id}-score`);
-    rmSync(runOut, { recursive: true, force: true });
-    rmSync(scoreOut, { recursive: true, force: true });
-
     console.log(`\n=== [${adapter}] Running ${id} ===`);
     const t0 = Date.now();
+    if (id === persistenceId) {
+      const result = await runDirectivePersistence({
+        overlayDir,
+        runOut,
+        scoreOut,
+        model,
+      });
+      results.push({
+        ...result,
+        scenario: id,
+        adapter,
+        ratings: {},
+        elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+        runDir: runOut,
+        scoreDir: scoreOut,
+      });
+      continue;
+    }
+    rmSync(runOut, { recursive: true, force: true });
+    rmSync(scoreOut, { recursive: true, force: true });
     const runRes = spawnSync(
       process.execPath,
       [
@@ -111,7 +143,7 @@ function main() {
         "--out",
         runOut,
       ],
-      { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+      { cwd: evalRoot, stdio: "inherit", env: process.env },
     );
 
     let scoreJson = null;
@@ -127,7 +159,7 @@ function main() {
           "--out",
           scoreOut,
         ],
-        { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+        { cwd: evalRoot, stdio: "inherit", env: process.env },
       );
       if (existsSync(join(scoreOut, "score.json"))) {
         scoreJson = JSON.parse(
@@ -198,4 +230,4 @@ function main() {
   }
 }
 
-main();
+await main();
