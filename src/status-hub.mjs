@@ -1,9 +1,8 @@
 import { createEventWakeup } from "./event-wakeup.mjs";
-import { discoverProjects, sampleStatusProject } from "./status-projects.mjs";
 
 export function createStatusHub(
-  projectsDir,
-  { watchEvents, sampleRunner, discoveryMs = 2000, heartbeatMs = 15000 } = {},
+  projectsSource,
+  { watchEvents, discoveryMs = 2000, heartbeatMs = 15000 } = {},
 ) {
   const subscribers = new Set();
   const observers = new Map();
@@ -23,7 +22,10 @@ export function createStatusHub(
   function stop() {
     clearInterval(discoveryTimer);
     clearInterval(heartbeat);
-    for (const observer of observers.values()) observer.wakeup?.close();
+    for (const [slug, observer] of observers) {
+      observer.wakeup?.close();
+      projectsSource.unpin(slug);
+    }
     observers.clear();
     available = true;
   }
@@ -40,42 +42,50 @@ export function createStatusHub(
       unavailable: false,
     };
     observers.set(slug, observer);
+    projectsSource.pin(slug);
+    function unavailable(initial) {
+      if (observer.unavailable) return;
+      observer.unavailable = true;
+      if (initial && baselineNotices) baselineNotices.push(slug);
+      else projectEvent(slug, "unavailable");
+    }
+    observer.unavailableNotice = unavailable;
     function scan(dirty, initial = false) {
+      if (observer.discoveryFailed) return;
       let next;
+      const previous = observer.previous;
       try {
-        next = sampleStatusProject(project, observer.previous, {
+        next = projectsSource.sample(project, {
           dirty: dirty || observer.unavailable,
-          sampleRunner,
+          afterSeq: previous?.latestSeq,
         });
       } catch {
-        if (!observer.unavailable) {
-          observer.unavailable = true;
-          if (initial && baselineNotices) baselineNotices.push(slug);
-          else projectEvent(slug, "unavailable");
-        }
+        unavailable(initial);
         return;
       }
-      const previous = observer.previous;
-      observer.previous = next;
+      const { entry, delta, runnerKey, runner } = next;
+      const { historyId, latestSeq, gateKey } = entry;
+      observer.previous = { historyId, latestSeq, runnerKey, gateKey };
+      if (previous && previous.historyId !== historyId) {
+        observer.unavailable = false;
+        projectEvent(slug, "removed");
+        projectEvent(slug, "added");
+        return;
+      }
       if (observer.unavailable) {
         observer.unavailable = false;
         projectEvent(slug, "recovered");
       }
       if (!previous) return;
-      for (
-        let seq = previous.latestSeq + 1;
-        seq <= next.latestSeq && subscribers.size;
-        seq++
-      ) {
-        emit("ledger", { slug, seq });
+      for (const event of delta) {
+        if (!subscribers.size) break;
+        emit("ledger", { slug, seq: event.seq, historyId, event });
       }
-      if (previous.runnerKey !== next.runnerKey) {
-        emit("runner", {
-          slug,
-          latestSeq: next.latestSeq,
-          runner: next.runner,
-        });
+      if (previous.runnerKey !== runnerKey) {
+        emit("runner", { slug, latestSeq, runner });
       }
+      if (previous.gateKey !== gateKey)
+        emit("gates", { slug, historyId, latestSeq });
     }
 
     if (announce) projectEvent(slug, "added");
@@ -98,7 +108,7 @@ export function createStatusHub(
   function discover(baselineNotices) {
     let projects;
     try {
-      projects = discoverProjects(projectsDir);
+      projects = projectsSource.discover();
     } catch {
       if (available) {
         available = false;
@@ -111,14 +121,18 @@ export function createStatusHub(
       emit("discovery", { available });
     }
     for (const [slug, observer] of observers) {
+      const candidate = projects.get(slug);
       if (
         !projects.has(slug) ||
-        (projects.get(slug) &&
-          projects.get(slug).identity !== observer.project.identity)
+        (candidate && candidate.identity !== observer.project.identity)
       ) {
         observer.wakeup?.close();
         observers.delete(slug);
+        projectsSource.unpin(slug);
         projectEvent(slug, "removed");
+      } else {
+        observer.discoveryFailed = candidate === null;
+        if (observer.discoveryFailed) observer.unavailableNotice();
       }
     }
     for (const [slug, project] of projects) {
@@ -132,13 +146,6 @@ export function createStatusHub(
   return {
     get size() {
       return subscribers.size;
-    },
-    knownHead({ slug, identity }) {
-      const observer = observers.get(slug);
-      if (observer?.project.identity === identity) {
-        return observer.previous?.latestSeq;
-      }
-      return undefined;
     },
     subscribe(subscriber) {
       subscribers.add(subscriber);

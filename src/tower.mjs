@@ -601,7 +601,7 @@ function nextDispatchEpoch(task) {
   return task.dispatchEpoch + 1;
 }
 
-function* blockingAncestors(rawState, childTask) {
+export function* blockingAncestors(rawState, childTask) {
   let cur = childTask;
   const visited = new Set([cur.id]);
   while (cur && cur.parentId && cur.blocksParent) {
