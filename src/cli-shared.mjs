@@ -31,6 +31,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "close-task": Object.freeze([
       Object.freeze({ key: "reason", required: true }),
     ]),
+    "reopen-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true }),
+    ]),
     "pause-runner": Object.freeze([
       Object.freeze({ key: "reason", required: false }),
     ]),
@@ -47,6 +50,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     ]),
   }),
   worker: Object.freeze({
+    "block-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true }),
+    ]),
     "create-task": Object.freeze([
       Object.freeze({ key: "description", required: false }),
     ]),

@@ -96,6 +96,10 @@ dual-loop Runner (`silvermoon run`).
      `activate-task`.
    - `missing-role-model`: bind the missing `(harness, role)` via
      `set-role-model`.
+   - `worker-blocked` / `dispatch-stalled`: inspect the blocker in `show-status`
+     or `wait-event --on need-user`. After verifying the target, use
+     `reopen-stage --task <id> --stage <stage> --reason <file|->`. Reopening
+     requires fresh consensus without rewriting the audit history.
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
    - Promote durable cross-task knowledge via isolated Wiki drafts: run
@@ -285,12 +289,12 @@ arguments are **not** accepted (and `--*-file` suffixes are not used).
 - **Master CLI `<file|->` options**: `init-project --goal`,
   `export-preset --description`, `create-task --description`,
   `add-directive --text`, `approve-stage --confirmation` / `--comment`,
-  `reject-stage --reason` / `--confirmation`, `deactivate-task --reason`,
-  `close-task --reason`, `pause-runner --reason`, `set-role-model --reason`,
-  `set-soul --from` (`set-soul --text` was removed), `set-preferences --from`,
-  and `--patch` on both commands.
+  `reject-stage --reason` / `--confirmation`, `reopen-stage --reason`,
+  `deactivate-task --reason`, `close-task --reason`, `pause-runner --reason`,
+  `set-role-model --reason`, `set-soul --from` (`set-soul --text` was removed),
+  `set-preferences --from`, and `--patch` on both commands.
 - **Worker CLI `<file|->` options**: `create-task --description`,
-  `approve-stage --comment`, `reject-stage --reason`.
+  `approve-stage --comment`, `reject-stage --reason`, `block-stage --reason`.
 - **Single-stdin invariant**: At most **one** parameter per command invocation
   may use `-` (stdin). Passing `-` to two parameters in the same command (e.g.
   `reject-stage --reason - --confirmation -` or

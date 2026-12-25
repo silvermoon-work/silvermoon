@@ -55,6 +55,7 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage,
+  reopenStage,
   resolveAdapter,
   resolveBoundModel,
   resolveLedgerDir,
@@ -81,6 +82,7 @@ import {
   waitForSelection,
 } from "../lib/core.mjs";
 import { runRunnerCli } from "./runner.mjs";
+import { getStageRecoveryOptions } from "./stage-recovery.mjs";
 import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
@@ -162,6 +164,7 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
+    reopen-stage        --task <id> --stage <stage> --reason <file|->
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -409,6 +412,7 @@ function formatTaskSummary(task) {
     workspaceRevision: task.workspaceRevision,
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...(task.latestReopen && { latestReopen: task.latestReopen }),
     hasTower: Boolean(task.tower),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
@@ -622,6 +626,20 @@ async function main() {
   try {
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
+    let reopenOptions;
+    if (command === "reopen-stage") {
+      if (
+        process.env.SILVERMOON_ROLE !== undefined ||
+        Object.keys(process.env).some((key) =>
+          key.startsWith("SILVERMOON_DISPATCH"),
+        )
+      ) {
+        const error = new Error("Only the Master can reopen a stage.");
+        error.code = "FORBIDDEN";
+        throw error;
+      }
+      reopenOptions = getStageRecoveryOptions(command, flags, args);
+    }
     const textPlan = planTextInputs("master", command, flags);
     const textInputs = await readTextInputs(textPlan);
 
@@ -1017,6 +1035,16 @@ async function main() {
           afterStageId: getFlagString(flags, "after"),
           index: getFlagInt(flags, "index", null),
           reopen: getFlagBool(flags, "reopen", false),
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "reopen-stage": {
+        const res = await reopenStage({
+          ledgerDir: getLedger(flags),
+          ...reopenOptions,
+          reason: textInputs.reason,
         });
         printOutput(flags, { ok: true, ...res });
         break;

@@ -3,6 +3,7 @@ import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
 export const SNAPSHOT_SCHEMA_VERSION = 1;
+export const DISPATCH_FAILURE_THRESHOLD = 2;
 
 export const KNOWN_EVENT_TYPES = new Set([
   "project.initialized",
@@ -23,6 +24,9 @@ export const KNOWN_EVENT_TYPES = new Set([
   "task.stage.approvers.set",
   "task.stage.inserted",
   "task.stage.updated",
+  "task.stage.reopened",
+  "stage.dispatch.failed",
+  "stage.blocked",
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
@@ -251,13 +255,193 @@ export function isStageConsensusValid(task, stageIndex) {
   return true;
 }
 
+function clearDispatchBlock(task, matches = () => true) {
+  for (const key of ["dispatchFailure", "stageBlock"]) {
+    if (task[key] && matches(task[key].stageId)) delete task[key];
+  }
+}
+
 function invalidateStagesFrom(task, startIndex) {
   if (!task?.tower?.stages) return;
   for (let i = startIndex; i < task.tower.stages.length; i += 1) {
     const s = task.tower.stages[i];
+    clearDispatchBlock(task, (id) => id === s.stageId);
     s.currentProposalId = null;
     s.currentConsensusId = null;
     s.consensusPolicyRevision = null;
+  }
+}
+
+export function currentStageIndex(task) {
+  return (
+    task?.tower?.stages.findIndex(
+      (stage, i) => !stage.skipped && !isStageConsensusValid(task, i),
+    ) ?? -1
+  );
+}
+
+export function currentWorkerAction(task, stageIndex, role) {
+  if (
+    task?.status !== "active" ||
+    stageIndex < 0 ||
+    stageIndex !== currentStageIndex(task) ||
+    role === "user"
+  )
+    return null;
+  const stage = task.tower.stages[stageIndex];
+  const status = deriveStageStatus(task, stageIndex);
+  if (status === "pending" || status === "rejected") {
+    return role === stage.proposer ? "propose" : null;
+  }
+  if (
+    status === "proposed" &&
+    stage.approvers.includes(role) &&
+    !stage.reviews.some(
+      (r) =>
+        r.proposalId === stage.currentProposalId &&
+        r.approver === role &&
+        r.decision === "approved",
+    )
+  )
+    return "review";
+  return null;
+}
+
+export function validateStageReason(reason) {
+  if (
+    typeof reason !== "string" ||
+    !reason.trim() ||
+    Buffer.byteLength(reason, "utf8") > 4096
+  ) {
+    throw makeError(
+      "INVALID_TEXT_INPUT",
+      "--reason must contain non-blank UTF-8 text (at most 4096 bytes).",
+    );
+  }
+}
+
+export function validateBlockTarget(task, stageIndex, targetStageId) {
+  if (targetStageId === null) return;
+  const index = task.tower.stages.findIndex((s) => s.stageId === targetStageId);
+  if (
+    index < 0 ||
+    index > stageIndex ||
+    (index !== stageIndex && !isStageConsensusValid(task, index)) ||
+    task.tower.stages[index].skipped
+  ) {
+    throw makeError(
+      "INVALID_STAGE",
+      "The suggested target must be this stage or a valid, non-skipped upstream stage.",
+    );
+  }
+}
+
+export function stageReopenInfo(task, stageId) {
+  const index =
+    task?.tower?.stages.findIndex((s) => s.stageId === stageId) ?? -1;
+  if (!task) throw makeError("TASK_NOT_FOUND", "Unknown task.");
+  if (index < 0)
+    throw makeError("INVALID_STAGE", `Unknown stage "${stageId}".`);
+  const stage = task.tower.stages[index];
+  const current = currentStageIndex(task);
+  if (
+    (task.status !== "active" && task.status !== "completed") ||
+    stage.skipped ||
+    !(
+      isStageConsensusValid(task, index) ||
+      (index === current &&
+        (stage.currentProposalId !== null ||
+          task.stageBlock?.stageId === stageId))
+    )
+  ) {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${task.id} stage "${stageId}" has no current work or consensus to reopen.`,
+    );
+  }
+  const blockedIndex = task.tower.stages.findIndex(
+    (s) => s.stageId === task.stageBlock?.stageId,
+  );
+  return {
+    index,
+    previousProposalId: stage.currentProposalId,
+    previousConsensusId: stage.currentConsensusId,
+    blockSeq: blockedIndex >= index ? task.stageBlock.seq : null,
+  };
+}
+
+function applyDispatchBlock(state, ev, p) {
+  const task = state.tasks.get(p.taskId);
+  const idx = currentStageIndex(task);
+  const stage = task?.tower?.stages[idx];
+  const failed = ev.type === "stage.dispatch.failed";
+  const attempts = task?.dispatchFailure;
+  if (
+    !isCanonicalTaskId(p.taskId) ||
+    !stage ||
+    stage.stageId !== p.stageId ||
+    !state.roles.has(p.role) ||
+    !["propose", "review"].includes(p.action) ||
+    currentWorkerAction(task, idx, p.role) !== p.action ||
+    task.stageBlock ||
+    task.dispatchEpoch !== p.dispatchEpoch ||
+    stage.currentProposalId !== p.proposalId ||
+    typeof p.dispatchId !== "string" ||
+    !p.dispatchId.trim() ||
+    attempts?.dispatchId === p.dispatchId ||
+    ev.actor !== (failed ? "silvermoon" : p.role) ||
+    (idx === getEffectiveWaitStageIndex(task) &&
+      !areAllBlockingChildrenTerminal(state, task.id)) ||
+    !(task.dependsOn || []).every((id) =>
+      isTerminalStatus(state.tasks.get(id)?.status),
+    )
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "Cannot record a block or failure for this dispatch.",
+    );
+  }
+  if (failed) {
+    if (
+      !["blocked", "failed"].includes(p.outcome) ||
+      !(p.exitCode === null || Number.isSafeInteger(p.exitCode)) ||
+      !(
+        p.signal === null ||
+        (typeof p.signal === "string" && /^SIG[A-Z0-9]+$/.test(p.signal))
+      )
+    ) {
+      throw makeError("INVALID_STATE", "Invalid dispatch failure outcome.");
+    }
+    const count =
+      (attempts?.stageId === p.stageId && attempts.action === p.action
+        ? attempts.count
+        : 0) + 1;
+    task.dispatchFailure = { ...p, count, seq: ev.seq };
+    if (count === DISPATCH_FAILURE_THRESHOLD) {
+      task.stageBlock = {
+        stageId: p.stageId,
+        action: p.action,
+        role: p.role,
+        seq: ev.seq,
+        source: "dispatch-stalled",
+        targetStageId: null,
+        lastOutcome: p.outcome,
+      };
+    }
+  } else {
+    validateStageReason(p.reason);
+    validateBlockTarget(task, idx, p.targetStageId);
+    delete task.dispatchFailure;
+    task.stageBlock = {
+      stageId: p.stageId,
+      action: p.action,
+      role: p.role,
+      dispatchId: p.dispatchId,
+      seq: ev.seq,
+      source: "worker-blocked",
+      targetStageId: p.targetStageId,
+      reason: p.reason,
+    };
   }
 }
 
@@ -467,9 +651,6 @@ export function applyEventToRawState(rawState, ev) {
   } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
     assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
   }
-  rawState.latestSeq = ev.seq;
-  rawState.eventCount += 1;
-
   switch (ev.type) {
     case "project.initialized": {
       rawState.project = {
@@ -654,6 +835,7 @@ export function applyEventToRawState(rawState, ev) {
         p.origin,
         p.assetReferences,
       );
+      clearDispatchBlock(task);
       task.towerRevision += 1;
       task.updatedAt = ev.ts;
       break;
@@ -666,6 +848,7 @@ export function applyEventToRawState(rawState, ev) {
       }
       task.workspace = cloneJson(p.workspace);
       task.workspaceRevision += 1;
+      clearDispatchBlock(task);
       task.updatedAt = ev.ts;
       break;
     }
@@ -676,6 +859,7 @@ export function applyEventToRawState(rawState, ev) {
         throw new Error(`Unknown task "${p.taskId}" in task.activated.`);
       }
       const wasCompleted = task.status === "completed";
+      clearDispatchBlock(task);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -689,6 +873,7 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       task.status = "backlog";
+      clearDispatchBlock(task);
       task.dispatchEpoch += 1;
       task.updatedAt = ev.ts;
       if (wasCompleted && task.parentId && task.blocksParent) {
@@ -701,6 +886,7 @@ export function applyEventToRawState(rawState, ev) {
       if (closingTask.status === "active")
         closingTask.dispatchEpoch = nextDispatchEpoch(closingTask);
       closingTask.status = "closed";
+      clearDispatchBlock(closingTask);
       closingTask.closure = {
         resolution: p.resolution,
         targetTaskId: p.targetTaskId,
@@ -776,6 +962,7 @@ export function applyEventToRawState(rawState, ev) {
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
       stage.approvers = [...(p.approvers || [])];
+      clearDispatchBlock(task, (id) => id === stage.stageId);
       stage.approvalPolicyRevision += 1;
       task.towerRevision += 1;
 
@@ -918,6 +1105,49 @@ export function applyEventToRawState(rawState, ev) {
       break;
     }
 
+    case "stage.dispatch.failed":
+    case "stage.blocked":
+      applyDispatchBlock(rawState, ev, p);
+      break;
+
+    case "task.stage.reopened": {
+      if (ev.actor !== "silvermoon")
+        throw makeError("FORBIDDEN", "Only the Master can reopen a stage.");
+      validateStageReason(p.reason);
+      const task = rawState.tasks.get(p.taskId);
+      const { index, previousProposalId, previousConsensusId, blockSeq } =
+        stageReopenInfo(task, p.stageId);
+      if (
+        p.previousProposalId !== previousProposalId ||
+        p.previousConsensusId !== previousConsensusId ||
+        p.blockSeq !== blockSeq
+      ) {
+        throw makeError(
+          "INVALID_STATE",
+          "Stage reopen references do not match current state.",
+        );
+      }
+      const wasCompleted = task.status === "completed";
+      if (wasCompleted) {
+        for (const parent of blockingAncestors(rawState, task))
+          nextDispatchEpoch(parent);
+      }
+      task.dispatchEpoch = nextDispatchEpoch(task);
+      invalidateStagesFrom(task, index);
+      task.latestReopen = {
+        stageId: p.stageId,
+        reason: p.reason,
+        seq: ev.seq,
+        previousProposalId,
+        previousConsensusId,
+        blockSeq,
+      };
+      task.status = "active";
+      finalizeTaskStateTransition(rawState, task, wasCompleted);
+      task.updatedAt = ev.ts;
+      break;
+    }
+
     case "stage.proposed": {
       const task = rawState.tasks.get(String(p.taskId));
       if (!task || !task.tower) {
@@ -933,6 +1163,7 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      clearDispatchBlock(task, (id) => id === stage.stageId);
       const proposal = {
         proposalId: ev.seq,
         artifactCid: p.artifactCid,
@@ -997,6 +1228,7 @@ export function applyEventToRawState(rawState, ev) {
       stage.reviews.push(review);
 
       if (stage.currentProposalId === p.proposalId) {
+        clearDispatchBlock(task, (id) => id === stage.stageId);
         const proposalReviews = stage.reviews.filter(
           (r) => r.proposalId === stage.currentProposalId,
         );
@@ -1051,6 +1283,7 @@ export function applyEventToRawState(rawState, ev) {
         ts: ev.ts,
       });
       if (stage.currentProposalId === p.proposalId) {
+        clearDispatchBlock(task, (id) => id === stage.stageId);
         stage.currentConsensusId = null;
         stage.consensusPolicyRevision = null;
         invalidateStagesFrom(task, idx + 1);
@@ -1097,6 +1330,8 @@ export function applyEventToRawState(rawState, ev) {
     default:
       throw new Error(`Unhandled event type: "${ev.type}".`);
   }
+  rawState.latestSeq = ev.seq;
+  rawState.eventCount += 1;
 }
 
 export function applyEventsToRawState(rawState, events) {

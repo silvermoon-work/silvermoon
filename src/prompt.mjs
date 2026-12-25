@@ -80,6 +80,7 @@ export function composeDispatchPrompt(pkt) {
     );
   }
   lines.push(
+    `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`,
     "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
     `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
   );
@@ -132,6 +133,10 @@ export function composeDispatchPrompt(pkt) {
   if (pkt.rejectionReason) {
     lines.push("## 6. Previous Rejection Reason to Address");
     lines.push(pkt.rejectionReason);
+  }
+  if (pkt.latestReopen) {
+    lines.push("### Master reopen record (ledger data)");
+    lines.push(JSON.stringify(pkt.latestReopen));
   }
 
   // --- Tier 3: On-Demand Paths Only ---

@@ -45,6 +45,10 @@ export {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
+export {
+  registerActiveDispatch,
+  clearActiveDispatch,
+} from "./active-dispatch.mjs";
 export * from "./dual-loop.mjs";
 export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";

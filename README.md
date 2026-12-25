@@ -118,6 +118,9 @@ events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
 
+For persistent dispatch stalls and explicit recovery, see
+[阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
+
 ## Structure
 
 - Repository root (`silvermoon@1.0.0-rc.1`) — deliverable

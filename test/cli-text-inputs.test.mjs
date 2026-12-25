@@ -483,8 +483,8 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
       (sum, arr) => sum + arr.length,
       0,
     );
-    assert.equal(masterCount, 16);
-    assert.equal(workerCount, 3);
+    assert.equal(masterCount, 17);
+    assert.equal(workerCount, 4);
     assert.deepEqual(
       planTextInputs("master", "set-preferences", { from: "-" }),
       [

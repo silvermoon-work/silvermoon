@@ -1,5 +1,7 @@
+import { resolve } from "node:path";
 import {
   approveStage,
+  blockStage,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
@@ -28,6 +30,7 @@ import {
   updateWiki,
   validateRoleId,
 } from "../lib/core.mjs";
+import { getStageRecoveryOptions } from "./stage-recovery.mjs";
 
 function printHelp() {
   console.log(`Silvermoon Worker CLI (Perspective-Isolated Role Entrypoint)
@@ -50,6 +53,7 @@ Commands:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
+    block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
@@ -180,6 +184,7 @@ function formatTask(task) {
     workspace: task.workspace,
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...(task.latestReopen && { latestReopen: task.latestReopen }),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
           stageId: s.stageId,
@@ -202,7 +207,7 @@ function formatTask(task) {
 }
 
 export async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, flags } = parseArgs(argv);
+  const { command, args, flags } = parseArgs(argv);
   if (!command || flags.help) {
     printHelp();
     process.exit(0);
@@ -212,9 +217,44 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
+    let blockOptions;
+    if (command === "block-stage") {
+      blockOptions = getStageRecoveryOptions(command, flags, args);
+      const pre = readDispatchPreconditionsStrict(flags, {
+        requireManual: false,
+      });
+      if (
+        !pre ||
+        !process.env.SILVERMOON_LEDGER ||
+        resolve(process.env.SILVERMOON_LEDGER) !== ledgerDir ||
+        process.env.SILVERMOON_ROLE !== role ||
+        process.env.SILVERMOON_TASK_ID !== blockOptions.taskId ||
+        process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId ||
+        process.env.SILVERMOON_ACTION !== pre.action ||
+        process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId
+      ) {
+        const error = new Error(
+          "block-stage requires the Worker's own active Runner dispatch.",
+        );
+        error.code = "FORBIDDEN";
+        throw error;
+      }
+      blockOptions.dispatchPreconditions = pre;
+    }
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
+      case "block-stage": {
+        const res = await blockStage({
+          ledgerDir,
+          role,
+          ...blockOptions,
+          reason: textInputs.reason,
+        });
+        printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
       case "create-task": {
         const res = await createTask({
           ledgerDir,

@@ -51,7 +51,9 @@ function project(raw, { focus, taskId, adapter }, selected) {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
-      progress: selected.has("task-change") ? JSON.stringify(stages) : null,
+      progress: selected.has("task-change")
+        ? JSON.stringify([stages, task.latestReopen?.seq])
+        : null,
     });
   }
   const gates = new Map();
@@ -66,6 +68,14 @@ function project(raw, { focus, taskId, adapter }, selected) {
         harness,
         backlogChildIds,
         rejectionCount,
+        action,
+        blockSeq,
+        targetStageId,
+        message,
+        nextStep,
+        attempts,
+        threshold,
+        lastOutcome,
       } = gate;
       if (!tasks.has(taskId)) continue;
       const key = JSON.stringify([
@@ -77,6 +87,8 @@ function project(raw, { focus, taskId, adapter }, selected) {
         harness,
         backlogChildIds?.sort(compareTaskIds),
         rejectionCount,
+        action,
+        blockSeq,
       ]);
       gates.set(key, {
         taskId,
@@ -87,6 +99,14 @@ function project(raw, { focus, taskId, adapter }, selected) {
         harness,
         ...(backlogChildIds && { backlogChildCount: backlogChildIds.length }),
         ...(rejectionCount !== undefined && { rejectionCount }),
+        ...(blockSeq !== undefined && {
+          action,
+          blockSeq,
+          targetStageId,
+          message,
+          nextStep,
+        }),
+        ...(attempts !== undefined && { attempts, threshold, lastOutcome }),
       });
     }
   }

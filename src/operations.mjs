@@ -18,8 +18,17 @@ import {
 } from "./bundle.mjs";
 import { recommendModel, readUserConfig } from "./config.mjs";
 import { assertDispatchSource } from "./dispatch-source.mjs";
+import {
+  assertActiveDispatch,
+  clearActiveDispatch,
+} from "./active-dispatch.mjs";
 import { makeError } from "./errors.mjs";
-import { isLedgerInitialized, loadLedgerState, transact } from "./events.mjs";
+import {
+  isLedgerInitialized,
+  loadLedgerState,
+  readEventsAfter,
+  transact,
+} from "./events.mjs";
 import {
   copyDirSync,
   resolveObject,
@@ -29,10 +38,16 @@ import {
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
   assertTaskNotClosed,
+  currentStageIndex,
+  currentWorkerAction,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
   getNearestActiveUpstreamConsensusId,
   isStageConsensusValid,
+  isCanonicalTaskId,
+  stageReopenInfo,
+  validateBlockTarget,
+  validateStageReason,
   isTerminalStatus,
   parseTaskResolution,
 } from "./tower.mjs";
@@ -1914,6 +1929,231 @@ export async function updateStage({
 // 6. SubmitProposal
 // ============================================================================
 
+function assertStageDispatchAvailable(ledgerDir, task, pre) {
+  if (!pre) return;
+  if (
+    task.stageBlock?.dispatchId === pre.dispatchId ||
+    (pre.dispatchStartSeq !== undefined &&
+      readEventsAfter(ledgerDir, pre.dispatchStartSeq).some(
+        (ev) =>
+          ev.type === "stage.blocked" &&
+          ev.payload.taskId === task.id &&
+          ev.payload.dispatchId === pre.dispatchId,
+      ))
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "This dispatch already reported a block.",
+    );
+  }
+}
+
+function assertCurrentWorkerDispatch(state, pre) {
+  assertDispatchSource(state, pre);
+  const task = state.tasks.get(pre.taskId);
+  const idx = currentStageIndex(task);
+  const stage = task.tower?.stages[idx];
+  if (
+    !stage ||
+    stage.stageId !== pre.stageId ||
+    task.stageBlock ||
+    currentWorkerAction(task, idx, pre.role) !== pre.action
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "The dispatched action is no longer available.",
+    );
+  }
+  assertDispatchPreconditions(
+    state,
+    task,
+    stage,
+    idx,
+    pre.action,
+    pre.role,
+    pre,
+  );
+  assertDependenciesSettled(state, task, true);
+  assertWaitForChildrenGate(state, task, idx);
+  return { task, idx, stage };
+}
+
+const STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
+
+function eventsSinceDispatch(ledgerDir, pre) {
+  return readEventsAfter(ledgerDir, pre.dispatchStartSeq).filter(
+    (ev) =>
+      ev.payload.taskId === pre.taskId && ev.payload.stageId === pre.stageId,
+  );
+}
+
+function dispatchEventPayload(pre, stage) {
+  const { taskId, stageId, action, role, dispatchId, dispatchEpoch } = pre;
+  return {
+    taskId,
+    stageId,
+    action,
+    role,
+    dispatchId,
+    dispatchEpoch,
+    proposalId: stage.currentProposalId,
+  };
+}
+
+export async function blockStage({
+  ledgerDir,
+  taskId,
+  stageId,
+  role,
+  dispatchPreconditions: pre,
+  reason,
+  targetStageId = null,
+}) {
+  validateStageReason(reason);
+  if (
+    !pre ||
+    pre.taskId !== taskId ||
+    pre.stageId !== stageId ||
+    pre.role !== role
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "block-stage requires the Worker's own active Runner dispatch.",
+    );
+  }
+  const { events, result } = await transact(ledgerDir, (state) => {
+    assertActiveDispatch(ledgerDir, state, taskId, pre);
+    const { task, idx, stage } = assertCurrentWorkerDispatch(state, pre);
+    validateBlockTarget(task, idx, targetStageId);
+    if (
+      eventsSinceDispatch(ledgerDir, pre).some(
+        (ev) => STAGE_RESULTS.includes(ev.type) || ev.type === "stage.blocked",
+      )
+    ) {
+      throw makeError(
+        "STALE_DISPATCH",
+        "The stage has progressed since dispatch.",
+      );
+    }
+    return {
+      events: [
+        {
+          type: "stage.blocked",
+          actor: role,
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            reason,
+            targetStageId,
+          },
+        },
+      ],
+      result: { taskId, stageId, action: pre.action, targetStageId },
+    };
+  });
+  return { ...result, blockSeq: events[0].seq };
+}
+
+export async function settleWorkerDispatch({
+  ledgerDir,
+  preconditions: pre,
+  ownerToken,
+  diagnostic,
+  exitCode,
+  signal,
+  onExit,
+}) {
+  const { result } = await transact(ledgerDir, (state) => {
+    clearActiveDispatch(ledgerDir, pre.taskId, pre.dispatchId, ownerToken);
+    onExit?.();
+    const stageEvents = eventsSinceDispatch(ledgerDir, pre);
+    const matched = stageEvents.find(
+      (ev) =>
+        ev.payload.dispatchId === pre.dispatchId &&
+        (ev.type === "stage.blocked" ||
+          (pre.action === "propose"
+            ? ev.type === "stage.proposed"
+            : ["stage.approved", "stage.rejected"].includes(ev.type))),
+    );
+    if (matched) {
+      return {
+        result: {
+          outcome: matched.type === "stage.blocked" ? "blocked" : "completed",
+          matchedEvent: { seq: matched.seq, type: matched.type },
+        },
+      };
+    }
+    const stale = { result: { outcome: "stale", matchedEvent: null } };
+    if (
+      diagnostic.stale ||
+      stageEvents.some(
+        (ev) =>
+          STAGE_RESULTS.includes(ev.type) ||
+          ev.payload.dispatchId === pre.dispatchId,
+      )
+    )
+      return stale;
+    let stage;
+    try {
+      ({ stage } = assertCurrentWorkerDispatch(state, pre));
+    } catch (error) {
+      if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+        return stale;
+      throw error;
+    }
+    const outcome = diagnostic.blocked ? "blocked" : "failed";
+    return {
+      events: [
+        {
+          type: "stage.dispatch.failed",
+          actor: "silvermoon",
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            outcome,
+            exitCode,
+            signal,
+          },
+        },
+      ],
+      result: { outcome, matchedEvent: null },
+    };
+  });
+  return result;
+}
+
+export async function reopenStage({ ledgerDir, taskId, stageId, reason }) {
+  validateStageReason(reason);
+  if (!isCanonicalTaskId(taskId))
+    throw makeError("INVALID_ARGUMENT", "Invalid task ID.");
+  const { events, state, result } = await transact(ledgerDir, (st) => {
+    const task = st.tasks.get(taskId);
+    const { index, ...references } = stageReopenInfo(task, stageId);
+    return {
+      events: [
+        {
+          type: "task.stage.reopened",
+          actor: "silvermoon",
+          payload: { taskId, stageId, reason, ...references },
+        },
+      ],
+      result: {
+        blockSeq: references.blockSeq,
+        invalidatedStageIds: task.tower.stages
+          .slice(index)
+          .map((s) => s.stageId),
+      },
+    };
+  });
+  const { status, dispatchEpoch } = state.tasks.get(taskId);
+  return {
+    taskId,
+    stageId,
+    seq: events[0].seq,
+    status,
+    dispatchEpoch,
+    ...result,
+  };
+}
+
 async function proposeStageImpl({
   ledgerDir,
   role,
@@ -1979,6 +2219,7 @@ async function proposeStageImpl({
       role,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     // Re-check all dependsOn tasks are completed inside the transaction
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
@@ -2123,6 +2364,7 @@ export async function approveStage({
       approver,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
@@ -2263,6 +2505,7 @@ export async function rejectStage({
       approver,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
