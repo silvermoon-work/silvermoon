@@ -167,11 +167,63 @@ test("Copilot prefers the root terminal usage and ignores nested usage and tool 
   });
   assert.equal(report.billingUnit, premiumRequests);
   assert.deepEqual(report.diagnostic, { blocked: false, stale: false });
-  assert.equal(
-    collect("copilot", '{"type":"final","text":"STALE_DISPATCH"}').diagnostic
-      .stale,
-    true,
-  );
+  const toolNoise = {
+    type: "assistant.message",
+    parentId: "previous",
+    data: { parentToolCallId: "tool", content: "CONFLICT STALE_DISPATCH" },
+  };
+  for (const [reply, expected] of [
+    [
+      { type: "final", text: "STALE_DISPATCH" },
+      { stale: true, blocked: false },
+    ],
+    [
+      { type: "final", content: "CONFLICT" },
+      { stale: false, blocked: true },
+    ],
+    [
+      {
+        type: "assistant.message",
+        parentId: "previous",
+        data: { content: "STALE_DISPATCH" },
+      },
+      { stale: true, blocked: false },
+    ],
+    [
+      { type: "final", data: { content: "Done" } },
+      { stale: false, blocked: false },
+    ],
+  ])
+    assert.deepEqual(
+      collect("copilot", [reply, toolNoise].map(JSON.stringify).join("\n"))
+        .diagnostic,
+      expected,
+    );
+});
+
+test("Copilot keeps unverified billing separate from premium requests on both report paths", () => {
+  for (const type of ["result", "usage"]) {
+    const report = (usage) =>
+      collect("copilot", JSON.stringify({ type, usage }));
+    const summary = aggregateUsage([
+      summarizePart(report({ billing_units: 4 }), "generic"),
+      summarizePart(report({ premiumRequests: 1 }), "premium"),
+    ]);
+    assert.equal(summary.values.billing_units, null);
+    assert.deepEqual(summary.coverage.billing_units, {
+      state: "incomparable",
+      known: 2,
+      expected: 2,
+    });
+    assert.deepEqual(summary.billingParts, [
+      { unit: null, value: 4, sourceId: "generic" },
+      { unit: premiumRequests, value: 1, sourceId: "premium" },
+    ]);
+    assert.equal(
+      report({ billing_units: 1, premiumRequests: 1 }).billingUnit,
+      null,
+    );
+  }
 });
 
 test("Codex deduplicates turns by identity and retains completed turns on interruption", () => {
@@ -205,6 +257,76 @@ test("Codex deduplicates turns by identity and retains completed turns on interr
   });
   assert.equal(report.state.input_tokens, "partial");
   assert.equal(report.state.cache_read_tokens, "partial");
+});
+
+test("Codex keeps completed turns with missing or invalid usage in coverage", () => {
+  const good = { type: "turn.completed", usage: { input_tokens: 20 } };
+  for (const bad of [
+    { type: "turn.completed" },
+    { type: "turn.completed", usage: [] },
+  ]) {
+    const from = (frames, stderr = "") =>
+      collect("codex", frames.map(JSON.stringify).join("\n"), stderr);
+    const a = { ...good, turn_id: "a" };
+    const b = { ...bad, turn_id: "b" };
+    for (const [frames, duplicate] of [
+      [[a, b], b],
+      [[{ type: "turn.started" }, good, { type: "turn.started" }, bad], null],
+    ]) {
+      const report = from(frames, duplicate ? JSON.stringify(duplicate) : "");
+      assert.equal(report.usage.input_tokens, 20);
+      assert.equal(report.state.input_tokens, "partial");
+    }
+    assert.equal(
+      from([a, { ...bad, turn_id: "a" }]).state.input_tokens,
+      "complete",
+    );
+    assert.deepEqual(
+      from([b, b]).usage,
+      metricMap(() => null),
+    );
+    assert.deepEqual(
+      from([b, b]).state,
+      metricMap(() => "unknown"),
+    );
+  }
+});
+
+test("built-in usage and diagnostics reject explicit mismatched dispatch IDs", () => {
+  for (const [adapter, type] of [
+    ["copilot", "result"],
+    ["copilot", "usage"],
+    ["claude", "result"],
+    ["codex", "turn.completed"],
+  ]) {
+    const report = collect(
+      adapter,
+      JSON.stringify({
+        type,
+        dispatchId: "wrong",
+        result: "CONFLICT STALE_DISPATCH",
+        usage: { input_tokens: 999 },
+      }),
+    );
+    assert.equal(report.source, "dispatch-mismatch");
+    assert.equal(report.usage.input_tokens, null);
+    assert.deepEqual(report.diagnostic, { stale: false, blocked: false });
+    const ownReport = collect(
+      adapter,
+      JSON.stringify({
+        type,
+        dispatchId: "dispatch",
+        usage: { input_tokens: 20 },
+      }),
+      JSON.stringify({
+        type,
+        dispatchId: "dispatch",
+        data: { dispatchId: "wrong", usage: { input_tokens: 999 } },
+      }),
+    );
+    assert.equal(ownReport.usage.input_tokens, 20);
+    assert.equal(ownReport.state.input_tokens, "complete");
+  }
 });
 
 test("Claude reads its JSON result, not cache creation, costs or repeated model usage", () => {

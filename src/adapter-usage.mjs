@@ -4,6 +4,7 @@ import {
   metricMap,
   metrics,
   normalizeUsage,
+  own,
   premiumRequests,
   summarizePart,
 } from "./usage.mjs";
@@ -60,8 +61,6 @@ const nested = (record) =>
       value?.agentId != null ||
       value?.agent_id != null ||
       value?.parentAgentId != null ||
-      value?.parentId != null ||
-      value?.parent_id != null ||
       value?.parentToolCallId != null ||
       value?.toolCallId != null ||
       value?.tool_call_id != null ||
@@ -69,6 +68,16 @@ const nested = (record) =>
       value?.role === "subagent",
   );
 const strings = (...values) => values.filter((x) => typeof x === "string");
+
+function copilotUsage(usage, source) {
+  // The explicitly named premium-request counters establish a unit, not
+  // the generic billing field, even when both report the same number.
+  return normalizeUsage(usage, {
+    aliases: copilotAliases,
+    billingUnit: own(usage, "billing_units") == null ? premiumRequests : null,
+    source,
+  });
+}
 
 function consensus(parts, source) {
   const result = normalizeUsage(null, { source });
@@ -122,6 +131,8 @@ export function collectUsage(
     // Implicit Codex boundaries are stream-local; the same ordinal on two
     // pipes is not proof of two separate turns.
     let turn = 0;
+    let activeTurnId;
+    let completed = true;
     for (const { raw, line, protocol, document, oversized: large } of frames(
       text,
     )) {
@@ -160,6 +171,17 @@ export function collectUsage(
         continue;
       }
 
+      if (
+        [raw, raw.data].some(
+          (value) =>
+            isRecord(value) &&
+            Object.hasOwn(value, "dispatchId") &&
+            value.dispatchId !== dispatchId,
+        )
+      ) {
+        dispatchMismatch = true;
+        continue;
+      }
       const type = raw.type ?? raw.kind;
       if (typeof type !== "string") {
         diagnose(line);
@@ -176,16 +198,27 @@ export function collectUsage(
         diagnose(raw.message, raw.error?.message, raw.data?.message, raw.error);
       }
       if (adapter === "codex") {
-        if (type === "turn.started") turn += 1;
-        if (type === "turn.completed" && isRecord(raw.usage)) {
-          const id = raw.turn_id ?? raw.turnId ?? raw.id;
-          const key = typeof id === "string" ? `id:${id}` : `turn:${turn}`;
-          const part = normalizeUsage(raw.usage, {
-            aliases: { cache_read_tokens: ["cached_input_tokens"] },
-            source: "codex.turn",
-          });
+        const id = strings(raw.turn_id, raw.turnId, raw.id).find(Boolean);
+        if (type === "turn.started") {
+          if (completed) {
+            turn += 1;
+            activeTurnId = undefined;
+          }
+          activeTurnId = id ?? activeTurnId;
+          completed = false;
+        }
+        if (type === "turn.completed") {
+          activeTurnId = id ?? activeTurnId;
+          const key = activeTurnId ? `id:${activeTurnId}` : `turn:${turn}`;
           if (!turns.has(key)) turns.set(key, []);
-          turns.get(key).push(part);
+          if (isRecord(raw.usage))
+            turns.get(key).push(
+              normalizeUsage(raw.usage, {
+                aliases: { cache_read_tokens: ["cached_input_tokens"] },
+                source: "codex.turn",
+              }),
+            );
+          completed = true;
         }
         if (type === "item.completed" && raw.item?.type === "agent_message") {
           // Codex has no separate final-reply frame: only the last agent message
@@ -200,6 +233,7 @@ export function collectUsage(
         const reply = strings(
           raw.result,
           raw.text,
+          raw.content,
           raw.message,
           raw.data?.content,
           raw.data?.result,
@@ -209,27 +243,16 @@ export function collectUsage(
         const usage = raw.usage ?? raw.data?.usage;
         if (isRecord(usage))
           finals.push(
-            normalizeUsage(
-              usage,
-              adapter === "copilot"
-                ? {
-                    aliases: copilotAliases,
-                    billingUnit: premiumRequests,
-                    source: "copilot.result",
-                  }
-                : {
-                    aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
-                    source: "claude.result",
-                  },
-            ),
+            adapter === "copilot"
+              ? copilotUsage(usage, "copilot.result")
+              : normalizeUsage(usage, {
+                  aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
+                  source: "claude.result",
+                }),
           );
       } else if (adapter === "copilot" && type === "usage") {
         updates.push(
-          normalizeUsage(raw.usage ?? raw.data?.usage ?? raw, {
-            aliases: copilotAliases,
-            billingUnit: premiumRequests,
-            source: "copilot.usage",
-          }),
+          copilotUsage(raw.usage ?? raw.data?.usage ?? raw, "copilot.usage"),
         );
       } else if (
         adapter === "copilot" &&

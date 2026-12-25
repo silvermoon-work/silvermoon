@@ -11,7 +11,13 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { aggregateUsage, groups, metrics, usageView } from "../src/usage.mjs";
+import {
+  aggregateUsage,
+  groups,
+  isRecord,
+  metrics,
+  usageView,
+} from "../src/usage.mjs";
 import {
   batchUsage,
   findUsageLedger,
@@ -80,6 +86,36 @@ function readArtifact(path, diagnostics, label) {
     );
     return null;
   }
+}
+
+function validScoreDetails(score) {
+  const hasId = (row) =>
+    isRecord(row) && typeof row.id === "string" && row.id.length > 0;
+  return (
+    Number.isSafeInteger(score.gatePassCount) &&
+    Number.isSafeInteger(score.gateTotalCount) &&
+    score.gatePassCount >= 0 &&
+    score.gatePassCount <= score.gateTotalCount &&
+    Array.isArray(score.hardGates) &&
+    score.hardGates.every(
+      (gate) =>
+        hasId(gate) &&
+        typeof gate.passed === "boolean" &&
+        typeof gate.reason === "string",
+    ) &&
+    Array.isArray(score.dimensions) &&
+    score.dimensions.every(
+      (dim) =>
+        hasId(dim) &&
+        ["rating", "number", "boolean"].includes(dim.type) &&
+        (dim.value === null ||
+          (dim.type === "rating"
+            ? Number.isInteger(dim.value) && dim.value >= 1 && dim.value <= 5
+            : dim.type === "number"
+              ? Number.isFinite(dim.value)
+              : typeof dim.value === "boolean")),
+    )
+  );
 }
 
 async function main() {
@@ -240,8 +276,7 @@ async function runTaskset(adapter, outDir, selected) {
         else if (
           ![0, 1].includes(scored.status) ||
           !["PASS", "FAIL"].includes(score.verdict) ||
-          !Array.isArray(score.dimensions) ||
-          !Array.isArray(score.hardGates)
+          !validScoreDetails(score)
         )
           usageDiagnostics.push("score-invalid");
         else {

@@ -125,8 +125,8 @@ using System.IO;
 using System.Text;
 public class Capture {
   public static void Main(string[] args) {
-    if (Array.IndexOf(args, "--help") >= 0 && Environment.GetEnvironmentVariable("SM_STRUCTURED") == "yes") {
-      Console.WriteLine("--json --output-format <format>");
+    if (Array.IndexOf(args, "--help") >= 0) {
+      Console.WriteLine(Environment.GetEnvironmentVariable("SM_HELP"));
       return;
     }
     Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(Environment.CurrentDirectory)));
@@ -175,8 +175,8 @@ public class Capture {
   const script = `#!/usr/bin/env node
 import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (args.includes("--help") && process.env.SM_STRUCTURED === "yes") {
-  console.log("--json --output-format <format>");
+if (args.includes("--help")) {
+  console.log(process.env.SM_HELP ?? "");
   process.exit(0);
 }
 const stdin = args.includes("--no-ask-user") ? readFileSync(0, "utf8") : "";
@@ -232,7 +232,21 @@ test("the three real adapters transport the same full prompt to isolated local h
   const decode = makeShims(shims);
   const env = shimEnv(shims);
   for (const name of ["copilot", "codex", "claude"]) {
-    for (const enabled of [false, true]) {
+    for (const [help, enabled] of [
+      ["", false],
+      [
+        "  --json-schema <file>  Supply a schema\n  --output-format <format>  [possible values: text, yaml]\nExamples:\n  harness --output-format json",
+        false,
+      ],
+      [
+        "  --output-format <format>  Output format: 'text' or 'stream-json'",
+        false,
+      ],
+      [
+        "  --json  Emit JSONL\n  --output-format <format>\n    Output format: 'text' or 'json' [possible values: text, json]",
+        true,
+      ],
+    ]) {
       const structured = enabled
         ? name === "codex"
           ? ["--json"]
@@ -242,7 +256,7 @@ test("the three real adapters transport the same full prompt to isolated local h
         process.execPath,
         [join(repo, "adapters", `${name}.mjs`)],
         {
-          env: { ...env, SM_STRUCTURED: enabled ? "yes" : "no" },
+          env: { ...env, SM_HELP: help },
           input: JSON.stringify(pkt),
         },
       );
@@ -299,7 +313,7 @@ test(
       join(shims, "capture.mjs"),
       `import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-if (args.includes("--help")) console.log("--json --output-format <format>");
+if (args.includes("--help")) console.log("  --json  Emit JSONL\\n  --output-format <format>  Output format: \\"text\\" (default), \\"json\\" (single result), or \\"stream-json\\"");
 else console.log(JSON.stringify({ args, stdin: readFileSync(0, "utf8") }));`,
     );
     for (const [name, args] of [
@@ -682,17 +696,90 @@ if (String(packet.taskId) === ${JSON.stringify(first)}) {
   assert.deepEqual(events(), before);
 });
 
+function writeHarnessShim(shims, name, source) {
+  mkdirSync(shims);
+  writeFileSync(join(shims, "harness.mjs"), source);
+  if (win)
+    writeFileSync(
+      join(shims, `${name}.cmd`),
+      '@echo off\r\nnode "%~dp0harness.mjs" %*\r\n',
+    );
+  else
+    writeFileSync(
+      join(shims, name),
+      '#!/bin/sh\nexec node "$(dirname "$0")/harness.mjs" "$@"\n',
+      { mode: 0o755 },
+    );
+}
+
+test("Runner reschedules a structured Copilot stale reply and stops on conflict", async (t) => {
+  const { root, ledgerDir } = await setup(t, { harness: "copilot" });
+  const shims = join(root, "copilot-bin");
+  const marker = join(root, "first-ran");
+  writeHarnessShim(
+    shims,
+    "copilot",
+    `
+import { existsSync, writeFileSync } from "node:fs";
+if (process.argv.includes("--version")) console.log("GitHub Copilot CLI 1.0.129");
+else if (process.argv.includes("--help")) {
+  console.log("  --output-format <format>  [possible values: text, json]");
+} else {
+  if (!process.argv.includes("json")) process.exit(9);
+  const marker = ${JSON.stringify(marker)};
+  const first = !existsSync(marker);
+  writeFileSync(marker, "done");
+  console.log(JSON.stringify({ type: "tool.execution_complete", data: { result: first ? "CONFLICT" : "STALE_DISPATCH" } }));
+  console.log(JSON.stringify(first
+    ? { type: "assistant.message", parentId: "previous", data: { content: "STALE_DISPATCH" } }
+    : { type: "final", content: "CONFLICT" }));
+  process.exitCode = 4;
+}
+`,
+  );
+  const home = join(root, "home");
+  mkdirSync(home);
+  const output = JSON.parse(
+    success(
+      run(
+        process.execPath,
+        [
+          bin,
+          "run",
+          "--ledger",
+          ledgerDir,
+          "--adapter",
+          "copilot",
+          "--max-steps",
+          "3",
+          "--json",
+        ],
+        {
+          env: {
+            ...shimEnv(shims),
+            SILVERMOON_HOME: home,
+          },
+        },
+      ),
+    ),
+  );
+  assert.deepEqual(
+    output.dispatches.map(({ outcome }) => outcome),
+    ["stale", "blocked"],
+  );
+  usageFiles(ledgerDir, output);
+});
+
 test(
   "Runner closes and preserves Codex usage after a timed harness termination",
   { timeout: 30_000 },
   async (t) => {
     const { root, ledgerDir } = await setup(t, { harness: "codex" });
     const shims = join(root, "codex-bin");
-    mkdirSync(shims);
     const ready = join(root, "ready");
-    const harness = join(shims, "harness.mjs");
-    writeFileSync(
-      harness,
+    writeHarnessShim(
+      shims,
+      "codex",
       `
 import { writeFileSync } from "node:fs";
 if (process.argv.includes("--version")) {
@@ -707,17 +794,6 @@ if (process.argv.includes("--version")) {
 }
 `,
     );
-    if (win)
-      writeFileSync(
-        join(shims, "codex.cmd"),
-        '@echo off\r\nnode "%~dp0harness.mjs" %*\r\n',
-      );
-    else
-      writeFileSync(
-        join(shims, "codex"),
-        '#!/bin/sh\nexec node "$(dirname "$0")/harness.mjs" "$@"\n',
-        { mode: 0o755 },
-      );
     const home = join(root, "home");
     mkdirSync(home);
     const child = spawn(

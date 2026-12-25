@@ -209,9 +209,16 @@ function* frames(text) {
   }
 }
 var nested = (record) => [record, record.data].some(
-  (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentId != null || value?.parent_id != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
+  (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
 );
 var strings = (...values) => values.filter((x) => typeof x === "string");
+function copilotUsage(usage, source) {
+  return normalizeUsage(usage, {
+    aliases: copilotAliases,
+    billingUnit: own(usage, "billing_units") == null ? premiumRequests : null,
+    source
+  });
+}
 function consensus(parts, source) {
   const result = normalizeUsage(null, { source });
   const first = parts[0];
@@ -247,6 +254,8 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
   let sessionId;
   for (const text of [stdout, stderr]) {
     let turn = 0;
+    let activeTurnId;
+    let completed = true;
     for (const { raw, line, protocol, document, oversized: large } of frames(
       text
     )) {
@@ -275,6 +284,12 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         }
         continue;
       }
+      if ([raw, raw.data].some(
+        (value) => isRecord(value) && Object.hasOwn(value, "dispatchId") && value.dispatchId !== dispatchId
+      )) {
+        dispatchMismatch = true;
+        continue;
+      }
       const type = raw.type ?? raw.kind;
       if (typeof type !== "string") {
         diagnose(line);
@@ -291,16 +306,27 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         diagnose(raw.message, raw.error?.message, raw.data?.message, raw.error);
       }
       if (adapter === "codex") {
-        if (type === "turn.started") turn += 1;
-        if (type === "turn.completed" && isRecord(raw.usage)) {
-          const id = raw.turn_id ?? raw.turnId ?? raw.id;
-          const key = typeof id === "string" ? `id:${id}` : `turn:${turn}`;
-          const part2 = normalizeUsage(raw.usage, {
-            aliases: { cache_read_tokens: ["cached_input_tokens"] },
-            source: "codex.turn"
-          });
+        const id = strings(raw.turn_id, raw.turnId, raw.id).find(Boolean);
+        if (type === "turn.started") {
+          if (completed) {
+            turn += 1;
+            activeTurnId = void 0;
+          }
+          activeTurnId = id ?? activeTurnId;
+          completed = false;
+        }
+        if (type === "turn.completed") {
+          activeTurnId = id ?? activeTurnId;
+          const key = activeTurnId ? `id:${activeTurnId}` : `turn:${turn}`;
           if (!turns.has(key)) turns.set(key, []);
-          turns.get(key).push(part2);
+          if (isRecord(raw.usage))
+            turns.get(key).push(
+              normalizeUsage(raw.usage, {
+                aliases: { cache_read_tokens: ["cached_input_tokens"] },
+                source: "codex.turn"
+              })
+            );
+          completed = true;
         }
         if (type === "item.completed" && raw.item?.type === "agent_message") {
           if (typeof raw.item.text === "string")
@@ -310,6 +336,7 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         const reply = strings(
           raw.result,
           raw.text,
+          raw.content,
           raw.message,
           raw.data?.content,
           raw.data?.result
@@ -319,25 +346,14 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         const usage = raw.usage ?? raw.data?.usage;
         if (isRecord(usage))
           finals.push(
-            normalizeUsage(
-              usage,
-              adapter === "copilot" ? {
-                aliases: copilotAliases,
-                billingUnit: premiumRequests,
-                source: "copilot.result"
-              } : {
-                aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
-                source: "claude.result"
-              }
-            )
+            adapter === "copilot" ? copilotUsage(usage, "copilot.result") : normalizeUsage(usage, {
+              aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
+              source: "claude.result"
+            })
           );
       } else if (adapter === "copilot" && type === "usage") {
         updates.push(
-          normalizeUsage(raw.usage ?? raw.data?.usage ?? raw, {
-            aliases: copilotAliases,
-            billingUnit: premiumRequests,
-            source: "copilot.usage"
-          })
+          copilotUsage(raw.usage ?? raw.data?.usage ?? raw, "copilot.usage")
         );
       } else if (adapter === "copilot" && (type === "assistant.message" || type === "assistant_message")) {
         lastAgentMessage = strings(raw.data?.content, raw.text, raw.content)[0] ?? lastAgentMessage;

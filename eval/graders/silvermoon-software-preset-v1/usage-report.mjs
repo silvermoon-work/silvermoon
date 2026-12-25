@@ -151,6 +151,7 @@ export function readWorkerUsage(ledgerDir, run, snapshotDir) {
             continue;
           const validManifest =
             manifest?.schema === usageSchema &&
+            manifest.evalRunId === run.runId &&
             manifest.runnerRunId === runnerRunId &&
             identifier(manifest.adapter) &&
             count(manifest.attemptCount) &&

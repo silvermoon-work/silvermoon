@@ -1,5 +1,34 @@
 import { spawnSync } from "node:child_process";
 
+function advertisedFlags(result, structured) {
+  if (result.status !== 0 || !structured.length) return [];
+  const [flag, value] = structured;
+  const lines = `${result.stdout}\n${result.stderr}`.split(/\r?\n/);
+  const option = new RegExp(`^(\\s*)(?:-[\\w?],?\\s+)?${flag}(?=[\\s=,]|$)`);
+  for (const [index, line] of lines.entries()) {
+    const match = option.exec(line);
+    if (!match) continue;
+    if (!value) return structured;
+    let description = line.slice(match[0].length);
+    for (let i = index + 1; i < lines.length; i++) {
+      if (lines[i].search(/\S/) <= match[1].length) break;
+      description += ` ${lines[i].trim()}`;
+    }
+    const choices = /(?:possible values|choices):\s*([^\])]+)/i.exec(
+      description,
+    );
+    if (
+      choices
+        ? choices[1].split(",").some((choice) => choice.trim() === value)
+        : new RegExp(`\\bOutput format\\b[^:]*:.*["']${value}["']`, "i").test(
+            description,
+          )
+    )
+      return structured;
+  }
+  return [];
+}
+
 export function launchHarness(
   name,
   { cwd, model, args, stdinArgs, prompt, structured = [], helpArgs = [] },
@@ -8,11 +37,7 @@ export function launchHarness(
   const stdio = ["pipe", "inherit", "inherit"];
   const probeOptions = { cwd, encoding: "utf8", input: "", timeout: 5000 };
   const help = spawnSync(name, [...helpArgs, "--help"], probeOptions);
-  const supports = (result) =>
-    result.status === 0 &&
-    structured.length > 0 &&
-    `${result.stdout}\n${result.stderr}`.includes(structured[0]);
-  const nativeFlags = supports(help) ? structured : [];
+  const nativeFlags = advertisedFlags(help, structured);
   if (process.platform !== "win32" || help.error?.code !== "ENOENT") {
     return args
       ? spawnSync(name, args(modelArgs, nativeFlags), { cwd, stdio: "inherit" })
@@ -36,7 +61,7 @@ export function launchHarness(
     ["/d", "/s", "/c", [`${name}.cmd`, ...helpArgs, "--help"].join(" ")],
     { ...probeOptions, windowsVerbatimArguments: true },
   );
-  const shimFlags = supports(shimHelp) ? structured : [];
+  const shimFlags = advertisedFlags(shimHelp, structured);
   const command = [
     `${name}.cmd`,
     ...stdinArgs,

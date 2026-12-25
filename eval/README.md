@@ -27,9 +27,10 @@ longer running before removing its `.silvermoon-taskset.lock`.
   `runnerRunId`, `usageSummary`, and any `usageWarnings` in its JSON output.
   Telemetry is separate from events and is not required for normal operation.
 - **Total** combines Master and Worker evidence once. The batch includes costs
-  from PASS, FAIL, and ERROR cases when attributable. A missing or mismatched
-  score does not supply Master usage; a separately attributable Worker snapshot
-  can still contribute.
+  from PASS, FAIL, and ERROR cases when attributable. A missing, malformed, or
+  mismatched score does not supply Master usage; a separately attributable
+  Worker snapshot can still contribute. Missing or invalid usage fields alone do
+  not invalidate an otherwise valid score.
 
 Each cell is **I / O / Cache / BU**: `input_tokens`, `output_tokens`,
 `cache_read_tokens`, and `billing_units`. Cached reads are reported separately
@@ -42,16 +43,20 @@ one of them.
 marks a known subtotal, not a complete total; `≠` marks incomparable billing.
 `known/expected` counts contributing sources per field; `?` means the expected
 count is unknown. A missing, incomplete, or legacy snapshot doesn't establish
-that no Workers ran. Directly invoked agents and Runner calls that left no
-telemetry are outside the observation boundary.
+that no Workers ran. Only a closed Runner manifest with the current eval run ID
+can establish zero dispatches; attempts with that ID can still contribute
+partial usage if their manifest cannot be attributed. Directly invoked agents
+and Runner calls that left no telemetry are outside the observation boundary.
 
 `billing_units` is neither tokens nor currency. The report sums multiple billing
 values only when all reporting sources attest the same known unit, including
 sources reporting zero. `ipab-eval` does not currently tag Master billing with a
 verified unit, so its original value is preserved but not added to Worker
 billing when both report values. Custom adapter units are scoped to that
-adapter. The report retains individual billing values rather than converting
-units or guessing rates.
+adapter. For Copilot, the explicitly named `premiumRequests` and
+`totalPremiumRequests` counters identify premium requests; the generic
+`billing_units` field alone does not establish a unit. The report retains
+individual billing values rather than converting units or guessing rates.
 
 Compare pass rates first, then compare complete costs for the same cases,
 model/token accounting, and coverage. A lower subtotal alone is not evidence

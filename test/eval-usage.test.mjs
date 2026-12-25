@@ -144,6 +144,49 @@ test("all independent graders preserve scores and expose flat usage", async (t) 
   }
 });
 
+test("unattributed manifests cannot prove zero dispatches or seal attributable attempts", (t) => {
+  for (const evalRunId of [undefined, "", 42]) {
+    const { run, snapshotDir, ledgerDir, usage } = createSyntheticEvalRunBundle(
+      tmp(t),
+      { scenarioName: ids[0], runId: "case", attempts: [] },
+    );
+    const damage = (runnerRunId) => {
+      const path = join(
+        ledgerDir,
+        "telemetry",
+        "runner",
+        runnerRunId,
+        "run.json",
+      );
+      writeFileSync(path, JSON.stringify({ ...read(path), evalRunId }));
+    };
+    const other = writeAttempts(ledgerDir, "other", []);
+    damage(other.runnerRunId);
+    const zero = readWorkerUsage(ledgerDir, run, snapshotDir);
+    assert.deepEqual(zero.sourceIds, [usage.runnerRunId]);
+    assert.ok(zero.diagnostics.includes("manifest-unreadable"));
+    for (const metric of metrics) {
+      assert.equal(zero.workers.values[metric], null);
+      assert.equal(zero.workers.coverage[metric].state, "unknown");
+    }
+
+    const own = writeAttempts(ledgerDir, run.runId, [{ input_tokens: 20 }]);
+    damage(own.runnerRunId);
+    const foreign = writeAttempts(ledgerDir, "other", [{ input_tokens: 999 }]);
+    damage(foreign.runnerRunId);
+    const recovered = readWorkerUsage(ledgerDir, run, snapshotDir);
+    assert.ok(recovered.sourceIds.includes(own.runnerRunId));
+    assert.ok(!recovered.sourceIds.includes(foreign.runnerRunId));
+    assert.ok(recovered.diagnostics.includes("runner-unclosed"));
+    assert.equal(recovered.workers.values.input_tokens, 20);
+    assert.deepEqual(recovered.workers.coverage.input_tokens, {
+      state: "partial",
+      known: 1,
+      expected: null,
+    });
+  }
+});
+
 function assertUsage(telemetry) {
   assert.equal(telemetry.sm_usage_version, 1);
   const expected = {
@@ -289,7 +332,11 @@ if (command === "run") {
   writeFileSync(join(out, "score.json"), JSON.stringify({
     schema: "ipab-eval/score@1", verdict, telemetry, scenario: run.scenario,
     run: { runId: run.runId, adapter: run.adapter, cid: mode === "cid" ? "wrong" : await computeDirectoryCid(runDir) },
-    dimensions: [{ id: "rating_example", type: "rating", value: 4 }], hardGates: [], gatePassCount: 1, gateTotalCount: 1,
+    dimensions: mode === "bad-dimensions" && run.scenario.name.includes("custom")
+      ? [null] : [{ id: "rating_example", type: "rating", value: 4 }],
+    hardGates: mode === "bad-gates" && run.scenario.name.includes("custom")
+      ? [null] : [{ id: "gate_example", passed: true, reason: "fixture" }],
+    gatePassCount: 1, gateTotalCount: 1,
   }));
   process.exitCode = Number(verdict === "FAIL");
 }
@@ -329,8 +376,8 @@ if (command === "run") {
     });
     for (let n = 0; n < 300 && !existsSync(marker); n++) await delay(25);
     assert.ok(existsSync(marker), stderr);
-    const run = (mode) =>
-      spawnSync(process.execPath, args(ids.slice(0, 1)), {
+    const run = (mode, count = 1) =>
+      spawnSync(process.execPath, args(ids.slice(0, count)), {
         env: env(mode),
         encoding: "utf8",
         timeout: 30_000,
@@ -391,6 +438,22 @@ if (command === "run") {
           ),
         );
       }
+    }
+    for (const mode of ["bad-dimensions", "bad-gates"]) {
+      const res = run(mode, 2);
+      assert.ifError(res.error);
+      assert.equal(res.status, 1, res.stderr);
+      const batch = read(join(out, "summary.json"));
+      assert.deepEqual(
+        batch.results.map((row) => row.verdict),
+        ["ERROR", "FAIL"],
+      );
+      assert.ok(batch.results[0].usageDiagnostics.includes("score-invalid"));
+      assert.equal(batch.results[0].usage.master.values.input_tokens, null);
+      assert.equal(batch.results[0].usage.workers.values.input_tokens, 40);
+      assert.equal(batch.usage.workers.values.input_tokens, 140);
+      assert.equal(batch.usage.total.values.input_tokens, 240);
+      assert.match(res.stdout, /240\\\*/);
     }
   },
 );
