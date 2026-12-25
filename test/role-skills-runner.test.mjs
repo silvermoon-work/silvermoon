@@ -576,7 +576,17 @@ test("Runner persists a spawn error as an attempted dispatch with unknown usage"
   );
   const res = run(
     process.execPath,
-    [bin, "run", "--ledger", ledgerDir, "--adapter", "mock", "--json"],
+    [
+      bin,
+      "run",
+      "--ledger",
+      ledgerDir,
+      "--adapter",
+      "mock",
+      "--max-steps",
+      "1",
+      "--json",
+    ],
     {
       env: { ...process.env, SILVERMOON_HOME: home },
     },
@@ -593,7 +603,7 @@ test("Runner persists a spawn error as an attempted dispatch with unknown usage"
   usageFiles(ledgerDir, result);
 });
 
-test("Runner records independent attempts, no-report nulls, and unwritable telemetry without changing ledger events", async (t) => {
+test("Runner records independent stale attempts and unwritable telemetry without changing ledger events", async (t) => {
   const { root, ledgerDir, task } = await setup(t, { harness: "mock" });
   const first = String(task.id ?? task.taskId ?? "1");
   await createTask({
@@ -615,11 +625,14 @@ const packet = JSON.parse(readFileSync(0, "utf8"));
 if (String(packet.taskId) === ${JSON.stringify(first)}) {
   await delay(120);
   if (process.env.SM_PLAIN === "yes") console.log("plain progress");
+  console.error("STALE_DISPATCH");
+  process.exitCode = 4;
 } else {
   const frame = JSON.stringify({ dispatchId: packet.dispatchId, usage: { input_tokens: 40, output_tokens: 0 } });
   process.stdout.write("SILVERMOON_USAGE " + frame.slice(0, 15));
   await delay(20);
   process.stdout.write(frame.slice(15));
+  console.error("STALE_DISPATCH");
   process.exitCode = 8;
 }
 `,
@@ -649,7 +662,7 @@ if (String(packet.taskId) === ${JSON.stringify(first)}) {
   assert.ok(!existsSync(rootTelemetry));
   const both = JSON.parse(
     success(
-      run(process.execPath, args, {
+      run(process.execPath, [...args, "--max-steps", "2"], {
         env: { ...env, IPAB_EVAL_RUN_ID: "first" },
       }),
     ),
@@ -684,7 +697,9 @@ if (String(packet.taskId) === ${JSON.stringify(first)}) {
   assert.deepEqual(events(), before);
   rmSync(rootTelemetry, { recursive: true });
   writeFileSync(rootTelemetry, "not a directory");
-  const degraded = run(process.execPath, args, { env });
+  const degraded = run(process.execPath, [...args, "--max-steps", "2"], {
+    env,
+  });
   const output = JSON.parse(success(degraded));
   assert.equal(output.usageSummary.values.input_tokens, 40);
   assert.deepEqual(
@@ -707,12 +722,12 @@ function writeHarnessShim(shims, name, source) {
   else
     writeFileSync(
       join(shims, name),
-      '#!/bin/sh\nexec node "$(dirname "$0")/harness.mjs" "$@"\n',
+      '#!/bin/sh\nexec node "${0%/*}/harness.mjs" "$@"\n',
       { mode: 0o755 },
     );
 }
 
-test("Runner reschedules a structured Copilot stale reply and stops on conflict", async (t) => {
+test("Runner reschedules a structured Copilot stale reply and stops after two conflicts", async (t) => {
   const { root, ledgerDir } = await setup(t, { harness: "copilot" });
   const shims = join(root, "copilot-bin");
   const marker = join(root, "first-ran");
@@ -765,7 +780,7 @@ else if (process.argv.includes("--help")) {
   );
   assert.deepEqual(
     output.dispatches.map(({ outcome }) => outcome),
-    ["stale", "blocked"],
+    ["stale", "blocked", "blocked"],
   );
   usageFiles(ledgerDir, output);
 });
@@ -798,7 +813,17 @@ if (process.argv.includes("--version")) {
     mkdirSync(home);
     const child = spawn(
       process.execPath,
-      [bin, "run", "--ledger", ledgerDir, "--adapter", "codex", "--json"],
+      [
+        bin,
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "codex",
+        "--max-steps",
+        "1",
+        "--json",
+      ],
       {
         env: {
           ...process.env,

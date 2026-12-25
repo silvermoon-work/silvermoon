@@ -883,7 +883,7 @@ fs.watch = (...args) => {
 syncBuiltinESMExports();
 `,
   );
-  const wait = (on, timeout) =>
+  const wait = (on, timeout, ...otherEvents) =>
     launchCli(
       f,
       [
@@ -892,6 +892,7 @@ syncBuiltinESMExports();
         "999",
         "--on",
         on,
+        ...otherEvents.flatMap((event) => ["--on", event]),
         "--timeout-ms",
         String(timeout),
         "--json",
@@ -903,7 +904,7 @@ syncBuiltinESMExports();
   await withExclusiveLock(
     f.lock,
     async () => {
-      stopping = wait("runner-stopped", 5_000);
+      stopping = wait("runner-stopped", 5_000, "need-user", "task-terminal");
       await until(
         () => observedInitialSample(stopping.child),
         "waiter armed against live lock",

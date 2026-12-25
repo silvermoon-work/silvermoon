@@ -38,6 +38,11 @@ Wiki. Explain the reason and impact of any full rewrite in the summary.
 
 ## Test-Plan Review
 
+- Review only acceptance-criterion coverage, user-observable scenarios, and
+  gates that can run and distinguish success from failure. Cite the criterion,
+  gap, impact, and a case location or false-pass counterexample when rejecting.
+  Leave probe and fixture design to QA and engineering; do not reject because a
+  different mechanism would be preferable.
 - Give evidence for all blockers in the first rejection. On re-review, check
   prior fixes and new blocking regressions from the revision only; do not raise
   the approval bar.

@@ -1429,27 +1429,27 @@ var require_stringifyString = __commonJS({
       return true;
     }
     function doubleQuotedString(value, ctx) {
-      const json = JSON.stringify(value);
+      const json2 = JSON.stringify(value);
       if (ctx.options.doubleQuotedAsJSON)
-        return json;
+        return json2;
       const { implicitKey } = ctx;
       const minMultiLineLength = ctx.options.doubleQuotedMinMultiLineLength;
       const indent = ctx.indent || (containsDocumentMarker(value) ? "  " : "");
       let str = "";
       let start = 0;
-      for (let i = 0, ch = json[i]; ch; ch = json[++i]) {
-        if (ch === " " && json[i + 1] === "\\" && json[i + 2] === "n") {
-          str += json.slice(start, i) + "\\ ";
+      for (let i = 0, ch = json2[i]; ch; ch = json2[++i]) {
+        if (ch === " " && json2[i + 1] === "\\" && json2[i + 2] === "n") {
+          str += json2.slice(start, i) + "\\ ";
           i += 1;
           start = i;
           ch = "\\";
         }
         if (ch === "\\")
-          switch (json[i + 1]) {
+          switch (json2[i + 1]) {
             case "u":
               {
-                str += json.slice(start, i);
-                const code6 = json.substr(i + 2, 4);
+                str += json2.slice(start, i);
+                const code6 = json2.substr(i + 2, 4);
                 switch (code6) {
                   case "0000":
                     str += "\\0";
@@ -1479,23 +1479,23 @@ var require_stringifyString = __commonJS({
                     if (code6.substr(0, 2) === "00")
                       str += "\\x" + code6.substr(2);
                     else
-                      str += json.substr(i, 6);
+                      str += json2.substr(i, 6);
                 }
                 i += 5;
                 start = i + 1;
               }
               break;
             case "n":
-              if (implicitKey || json[i + 2] === '"' || json.length < minMultiLineLength) {
+              if (implicitKey || json2[i + 2] === '"' || json2.length < minMultiLineLength) {
                 i += 1;
               } else {
-                str += json.slice(start, i) + "\n\n";
-                while (json[i + 2] === "\\" && json[i + 3] === "n" && json[i + 4] !== '"') {
+                str += json2.slice(start, i) + "\n\n";
+                while (json2[i + 2] === "\\" && json2[i + 3] === "n" && json2[i + 4] !== '"') {
                   str += "\n";
                   i += 2;
                 }
                 str += indent;
-                if (json[i + 2] === " ")
+                if (json2[i + 2] === " ")
                   str += "\\";
                 i += 1;
                 start = i + 1;
@@ -1505,7 +1505,7 @@ var require_stringifyString = __commonJS({
               i += 1;
           }
       }
-      str = start ? str + json.slice(start) : json;
+      str = start ? str + json2.slice(start) : json2;
       return implicitKey ? str : foldFlowLines.foldFlowLines(str, indent, foldFlowLines.FOLD_QUOTED, getFoldOptions(ctx, false));
     }
     function singleQuotedString(value, ctx) {
@@ -3927,11 +3927,11 @@ var require_Document = __commonJS({
           throw new Error(`With a null YAML version, the { schema: Schema } option is required`);
       }
       // json & jsonArg are only used from toJSON()
-      toJS({ json, jsonArg, mapAsMap, maxAliasCount, onAnchor, reviver } = {}) {
+      toJS({ json: json2, jsonArg, mapAsMap, maxAliasCount, onAnchor, reviver } = {}) {
         const ctx = {
           anchors: /* @__PURE__ */ new Map(),
           doc: this,
-          keep: !json,
+          keep: !json2,
           mapAsMap: mapAsMap === true,
           mapKeyWarned: false,
           maxAliasCount: typeof maxAliasCount === "number" ? maxAliasCount : 100
@@ -17818,6 +17818,22 @@ import { dirname as dirname2, join as join6 } from "node:path";
 // src/cli-shared.mjs
 import { readFileSync as readFileSync3, statSync as statSync2 } from "node:fs";
 import { resolve as resolve3 } from "node:path";
+
+// src/task-tags.mjs
+var TASK_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function normalizeTaskTag(value) {
+  const tag = typeof value === "string" ? value.trim() : "";
+  if (!TASK_TAG_RE.test(tag)) {
+    throw new Error(`Invalid task tag. Tags must match ${TASK_TAG_RE}.`);
+  }
+  return tag.toLowerCase();
+}
+function normalizeTaskTags(values) {
+  if (!Array.isArray(values)) throw new Error("Task tags must be an array.");
+  return [...new Set(Array.from(values, normalizeTaskTag))].sort();
+}
+
+// src/cli-shared.mjs
 var STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 var TEXT_INPUT_SPECS = Object.freeze({
   master: Object.freeze({
@@ -17847,6 +17863,9 @@ var TEXT_INPUT_SPECS = Object.freeze({
     "close-task": Object.freeze([
       Object.freeze({ key: "reason", required: true })
     ]),
+    "reopen-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true })
+    ]),
     "pause-runner": Object.freeze([
       Object.freeze({ key: "reason", required: false })
     ]),
@@ -17863,6 +17882,9 @@ var TEXT_INPUT_SPECS = Object.freeze({
     ])
   }),
   worker: Object.freeze({
+    "block-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true })
+    ]),
     "create-task": Object.freeze([
       Object.freeze({ key: "description", required: false })
     ]),
@@ -18149,18 +18171,65 @@ function setFlag(flags, key, val) {
     flags[key] = [flags[key], val];
   }
 }
-function getFlagArray(flags, key) {
-  const v = flags[key];
-  if (v === void 0 || v === false || v === true) return [];
-  const list = Array.isArray(v) ? v : [v];
-  const out = [];
-  for (const item of list) {
-    for (const part of String(item).split(",")) {
-      const trimmed = part.trim();
-      if (trimmed) out.push(trimmed);
-    }
+var CREATE_TASK_LISTS = ["tags", "depends-on", "related"];
+var TAG_OPTIONS = /* @__PURE__ */ new Set(["tags", "add", "remove"]);
+var REPEATABLE_OPTIONS = {
+  master: /* @__PURE__ */ new Map([
+    ["wait-event", ["on"]],
+    ["create-task", CREATE_TASK_LISTS],
+    ["tag-task", ["add", "remove"]],
+    ["configure-tower", ["skip", "enable"]],
+    ["set-stage-approvers", ["approvers"]],
+    ["import-preset", ["rename"]]
+  ]),
+  worker: /* @__PURE__ */ new Map([
+    ["create-task", CREATE_TASK_LISTS],
+    ["enable-stage", ["stage"]],
+    ["add-approver", ["approver"]]
+  ])
+};
+function invalidArgument(message2) {
+  return Object.assign(new Error(message2), { code: "INVALID_ARGUMENT" });
+}
+function readRepeatableOptions(cli, command, flags, args) {
+  const keys = REPEATABLE_OPTIONS[cli].get(command);
+  if (!keys) return {};
+  if (args.length) {
+    const supplied = keys.filter((key) => Object.hasOwn(flags, key));
+    const options = (supplied.length ? supplied : keys).map((key) => `--${key}`).join(" / ");
+    throw invalidArgument(
+      `${command}: unexpected argument ${JSON.stringify(args[0])}. Repeat the option (${options}) with one value per occurrence.`
+    );
   }
-  return out;
+  return Object.fromEntries(
+    keys.map((key) => {
+      const raw = flags[key];
+      const values = raw === void 0 ? [] : Array.isArray(raw) ? raw : [raw];
+      return [
+        key,
+        values.map((value) => {
+          if (typeof value !== "string" || !value.trim()) {
+            throw invalidArgument(
+              `Each --${key} requires one non-empty value.`
+            );
+          }
+          if (value.includes(",")) {
+            throw invalidArgument(
+              `--${key} does not accept commas. Repeat --${key} with one value per occurrence.`
+            );
+          }
+          if (TAG_OPTIONS.has(key)) {
+            try {
+              return normalizeTaskTag(value);
+            } catch (error) {
+              throw invalidArgument(`--${key}: ${error.message}`);
+            }
+          }
+          return value.trim();
+        })
+      ];
+    })
+  );
 }
 function getFlagString(flags, key, fallback = null) {
   const v = flags[key];
@@ -18180,9 +18249,6 @@ function getStrictOptionalString(flags, key, { allowEmpty = false } = {}) {
     throw new Error(`Flag --${key} requires a non-empty value.`);
   }
   return raw;
-}
-function getTaskTagList(flags, key) {
-  return getStrictOptionalString(flags, key)?.split(",") ?? [];
 }
 function getFlagInt(flags, key, fallback = null) {
   const raw = getFlagString(flags, key, null);
@@ -18783,7 +18849,8 @@ function readRunnerLock(lockPath, readLockBytes) {
 function inspectRunner(ledgerDir, { paused, reason, updatedAt }, {
   now = Date.now(),
   probePid = (pid) => process.kill(pid, 0),
-  readLockBytes = readRunnerLockBytes
+  readLockBytes = readRunnerLockBytes,
+  expectedOwnerToken
 } = {}) {
   if (typeof paused !== "boolean") {
     throw new Error("Invalid runner pause state in project ledger.");
@@ -18822,6 +18889,9 @@ function inspectRunner(ledgerDir, { paused, reason, updatedAt }, {
     const current = confirmed.meta;
     if (!current || current.ownerToken !== meta.ownerToken || current.pid !== meta.pid) {
       continue;
+    }
+    if (expectedOwnerToken !== void 0 && current.ownerToken !== expectedOwnerToken) {
+      return report("unknown", { diagnostic: "lock-owner-changed" });
     }
     if (probeFailure === "ESRCH") {
       return report("stale", { pid: meta.pid, diagnostic: "stale-lock" });
@@ -18874,6 +18944,60 @@ function formatRunnerStatus({ runner }) {
   ].join("\n");
 }
 
+// src/dependency-graph.mjs
+function detectJointDependencyCycle(tasksIterable) {
+  const adj = /* @__PURE__ */ new Map();
+  const nodes = /* @__PURE__ */ new Set();
+  for (const t of tasksIterable) {
+    const id = String(t.id);
+    nodes.add(id);
+    if (!adj.has(id)) adj.set(id, /* @__PURE__ */ new Set());
+    for (const dep of t.dependsOn || []) {
+      const depId = String(dep);
+      nodes.add(depId);
+      if (!adj.has(depId)) adj.set(depId, /* @__PURE__ */ new Set());
+      adj.get(id).add(depId);
+    }
+    if (t.parentId && t.blocksParent !== false) {
+      const pId = String(t.parentId);
+      nodes.add(pId);
+      if (!adj.has(pId)) adj.set(pId, /* @__PURE__ */ new Set());
+      adj.get(pId).add(id);
+    }
+  }
+  const color = /* @__PURE__ */ new Map();
+  const stack = [];
+  function dfs(u) {
+    color.set(u, 1);
+    stack.push(u);
+    const neighbors = [...adj.get(u) || []].sort();
+    for (const v of neighbors) {
+      const c = color.get(v) || 0;
+      if (c === 1) {
+        const idx = stack.indexOf(v);
+        return [...stack.slice(idx), v];
+      }
+      if (c === 0) {
+        const found = dfs(v);
+        if (found) return found;
+      }
+    }
+    stack.pop();
+    color.set(u, 2);
+    return null;
+  }
+  const sortedNodes = [...nodes].sort();
+  for (const n of sortedNodes) {
+    if ((color.get(n) || 0) === 0) {
+      const cycle = dfs(n);
+      if (cycle) {
+        return { hasCycle: true, cycle };
+      }
+    }
+  }
+  return { hasCycle: false, cycle: null };
+}
+
 // src/errors.mjs
 function makeError(code6, message2, details = null) {
   const err = new Error(message2);
@@ -18882,23 +19006,10 @@ function makeError(code6, message2, details = null) {
   return err;
 }
 
-// src/task-tags.mjs
-var TASK_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-function normalizeTaskTag(value) {
-  const tag = typeof value === "string" ? value.trim() : "";
-  if (!TASK_TAG_RE.test(tag)) {
-    throw new Error(`Invalid task tag. Tags must match ${TASK_TAG_RE}.`);
-  }
-  return tag.toLowerCase();
-}
-function normalizeTaskTags(values) {
-  if (!Array.isArray(values)) throw new Error("Task tags must be an array.");
-  return [...new Set(Array.from(values, normalizeTaskTag))].sort();
-}
-
 // src/tower.mjs
 var EVENT_SCHEMA_VERSION = 1;
 var SNAPSHOT_SCHEMA_VERSION = 1;
+var DISPATCH_FAILURE_THRESHOLD = 2;
 var KNOWN_EVENT_TYPES = /* @__PURE__ */ new Set([
   "project.initialized",
   "preset.imported",
@@ -18909,6 +19020,7 @@ var KNOWN_EVENT_TYPES = /* @__PURE__ */ new Set([
   "wiki.updated",
   "task.created",
   "task.tags.updated",
+  "task.dependencies.updated",
   "task.tower.set",
   "task.workspace.set",
   "task.activated",
@@ -18918,6 +19030,9 @@ var KNOWN_EVENT_TYPES = /* @__PURE__ */ new Set([
   "task.stage.approvers.set",
   "task.stage.inserted",
   "task.stage.updated",
+  "task.stage.reopened",
+  "stage.dispatch.failed",
+  "stage.blocked",
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
@@ -18939,6 +19054,61 @@ function assertTaskNotClosed(task) {
 }
 function isCanonicalTaskId(value) {
   return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+function getIncompleteDependencies(state, task) {
+  return (task.dependsOn ?? []).map(String).filter((id) => !isTerminalStatus(state.tasks.get(id)?.status));
+}
+function requireEditableDependencyTask(state, taskId) {
+  if (!isCanonicalTaskId(taskId)) {
+    throw new Error("Expected --task <id> with a positive decimal task ID.");
+  }
+  const task = state.tasks.get(taskId);
+  if (!task) throw new Error(`Unknown task "${taskId}".`);
+  if (task.status !== "backlog" && task.status !== "active") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${taskId} is ${task.status}; terminal task dependencies cannot be changed.`
+    );
+  }
+  return task;
+}
+function dependencyCycleError(cycle) {
+  return makeError(
+    "DEPENDENCY_CYCLE",
+    `Joint dependency cycle detected: ${cycle.join(" -> ")}`,
+    { cycle }
+  );
+}
+function assertDependencyTargets(state, taskId, ids) {
+  for (const id of ids) {
+    if (id === taskId) throw dependencyCycleError([taskId, taskId]);
+    if (!state.tasks.has(id))
+      throw new Error(`Unknown dependency task "${id}".`);
+  }
+}
+function validateDependencyUpdate(state, actor, { taskId, dependsOn }) {
+  if (actor !== "silvermoon") {
+    throw new Error("task.dependencies.updated requires the silvermoon actor.");
+  }
+  const task = requireEditableDependencyTask(state, taskId);
+  if (!Array.isArray(dependsOn) || ![...dependsOn].every(isCanonicalTaskId) || new Set(dependsOn).size !== dependsOn.length) {
+    throw new Error(
+      "Expected dependsOn to be an array of unique canonical task IDs."
+    );
+  }
+  assertDependencyTargets(state, taskId, dependsOn);
+  const { cycle } = detectJointDependencyCycle(
+    [...state.tasks.values()].map(
+      (t) => t === task ? { ...t, dependsOn } : t
+    )
+  );
+  if (cycle) {
+    const start = cycle.indexOf(taskId);
+    throw dependencyCycleError(
+      start > 0 ? [...cycle.slice(start, -1), ...cycle.slice(0, start + 1)] : cycle
+    );
+  }
+  return task;
 }
 function parseTaskResolution(spec) {
   if (spec === "wont-fix" || spec === "obsolete") {
@@ -19106,13 +19276,126 @@ function isStageConsensusValid(task, stageIndex) {
   }
   return true;
 }
+function clearDispatchBlock(task, matches = () => true) {
+  for (const key of ["dispatchFailure", "stageBlock"]) {
+    if (task[key] && matches(task[key].stageId)) delete task[key];
+  }
+}
 function invalidateStagesFrom(task, startIndex) {
   if (!task?.tower?.stages) return;
   for (let i = startIndex; i < task.tower.stages.length; i += 1) {
     const s = task.tower.stages[i];
+    clearDispatchBlock(task, (id) => id === s.stageId);
     s.currentProposalId = null;
     s.currentConsensusId = null;
     s.consensusPolicyRevision = null;
+  }
+}
+function currentStageIndex(task) {
+  return task?.tower?.stages.findIndex(
+    (stage, i) => !stage.skipped && !isStageConsensusValid(task, i)
+  ) ?? -1;
+}
+function currentWorkerAction(task, stageIndex, role) {
+  if (task?.status !== "active" || stageIndex < 0 || stageIndex !== currentStageIndex(task) || role === "user")
+    return null;
+  const stage = task.tower.stages[stageIndex];
+  const status = deriveStageStatus(task, stageIndex);
+  if (status === "pending" || status === "rejected") {
+    return role === stage.proposer ? "propose" : null;
+  }
+  if (status === "proposed" && stage.approvers.includes(role) && !stage.reviews.some(
+    (r) => r.proposalId === stage.currentProposalId && r.approver === role && r.decision === "approved"
+  ))
+    return "review";
+  return null;
+}
+function validateStageReason(reason) {
+  if (typeof reason !== "string" || !reason.trim() || Buffer.byteLength(reason, "utf8") > 4096) {
+    throw makeError(
+      "INVALID_TEXT_INPUT",
+      "--reason must contain non-blank UTF-8 text (at most 4096 bytes)."
+    );
+  }
+}
+function validateBlockTarget(task, stageIndex, targetStageId) {
+  if (targetStageId === null) return;
+  const index = task.tower.stages.findIndex((s) => s.stageId === targetStageId);
+  if (index < 0 || index > stageIndex || index !== stageIndex && !isStageConsensusValid(task, index) || task.tower.stages[index].skipped) {
+    throw makeError(
+      "INVALID_STAGE",
+      "The suggested target must be this stage or a valid, non-skipped upstream stage."
+    );
+  }
+}
+function stageReopenInfo(task, stageId) {
+  const index = task?.tower?.stages.findIndex((s) => s.stageId === stageId) ?? -1;
+  if (!task) throw makeError("TASK_NOT_FOUND", "Unknown task.");
+  if (index < 0)
+    throw makeError("INVALID_STAGE", `Unknown stage "${stageId}".`);
+  const stage = task.tower.stages[index];
+  const current = currentStageIndex(task);
+  if (task.status !== "active" && task.status !== "completed" || stage.skipped || !(isStageConsensusValid(task, index) || index === current && (stage.currentProposalId !== null || task.stageBlock?.stageId === stageId))) {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${task.id} stage "${stageId}" has no current work or consensus to reopen.`
+    );
+  }
+  const blockedIndex = task.tower.stages.findIndex(
+    (s) => s.stageId === task.stageBlock?.stageId
+  );
+  return {
+    index,
+    previousProposalId: stage.currentProposalId,
+    previousConsensusId: stage.currentConsensusId,
+    blockSeq: blockedIndex >= index ? task.stageBlock.seq : null
+  };
+}
+function applyDispatchBlock(state, ev, p) {
+  const task = state.tasks.get(p.taskId);
+  const idx = currentStageIndex(task);
+  const stage = task?.tower?.stages[idx];
+  const failed = ev.type === "stage.dispatch.failed";
+  const attempts = task?.dispatchFailure;
+  if (!isCanonicalTaskId(p.taskId) || !stage || stage.stageId !== p.stageId || !state.roles.has(p.role) || !["propose", "review"].includes(p.action) || currentWorkerAction(task, idx, p.role) !== p.action || task.stageBlock || task.dispatchEpoch !== p.dispatchEpoch || stage.currentProposalId !== p.proposalId || typeof p.dispatchId !== "string" || !p.dispatchId.trim() || attempts?.dispatchId === p.dispatchId || ev.actor !== (failed ? "silvermoon" : p.role) || idx === getEffectiveWaitStageIndex(task) && !areAllBlockingChildrenTerminal(state, task.id) || !(task.dependsOn || []).every(
+    (id) => isTerminalStatus(state.tasks.get(id)?.status)
+  )) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "Cannot record a block or failure for this dispatch."
+    );
+  }
+  if (failed) {
+    if (!["blocked", "failed"].includes(p.outcome) || !(p.exitCode === null || Number.isSafeInteger(p.exitCode)) || !(p.signal === null || typeof p.signal === "string" && /^SIG[A-Z0-9]+$/.test(p.signal))) {
+      throw makeError("INVALID_STATE", "Invalid dispatch failure outcome.");
+    }
+    const count = (attempts?.stageId === p.stageId && attempts.action === p.action ? attempts.count : 0) + 1;
+    task.dispatchFailure = { ...p, count, seq: ev.seq };
+    if (count === DISPATCH_FAILURE_THRESHOLD) {
+      task.stageBlock = {
+        stageId: p.stageId,
+        action: p.action,
+        role: p.role,
+        seq: ev.seq,
+        source: "dispatch-stalled",
+        targetStageId: null,
+        lastOutcome: p.outcome
+      };
+    }
+  } else {
+    validateStageReason(p.reason);
+    validateBlockTarget(task, idx, p.targetStageId);
+    delete task.dispatchFailure;
+    task.stageBlock = {
+      stageId: p.stageId,
+      action: p.action,
+      role: p.role,
+      dispatchId: p.dispatchId,
+      seq: ev.seq,
+      source: "worker-blocked",
+      targetStageId: p.targetStageId,
+      reason: p.reason
+    };
   }
 }
 function getBlockingChildren(rawState, taskId) {
@@ -19290,6 +19573,7 @@ function applyEventToRawState(rawState, ev) {
     );
   }
   const p = ev.payload || {};
+  const dependencyTask = ev.type === "task.dependencies.updated" ? validateDependencyUpdate(rawState, ev.actor, p) : null;
   const closingTask = ev.type === "task.closed" ? validateTaskClosure(rawState, ev.actor, p) : null;
   const retiringDirective = ev.type === "directive.retired" ? validateDirectiveRetirement(rawState, ev, p) : null;
   if (closingTask) {
@@ -19301,8 +19585,6 @@ function applyEventToRawState(rawState, ev) {
   } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
     assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
   }
-  rawState.latestSeq = ev.seq;
-  rawState.eventCount += 1;
   switch (ev.type) {
     case "project.initialized": {
       rawState.project = {
@@ -19461,6 +19743,11 @@ function applyEventToRawState(rawState, ev) {
       task.updatedAt = ev.ts;
       break;
     }
+    case "task.dependencies.updated": {
+      dependencyTask.dependsOn = [...p.dependsOn];
+      dependencyTask.updatedAt = ev.ts;
+      break;
+    }
     case "task.tower.set": {
       const task = rawState.tasks.get(String(p.taskId));
       if (!task) {
@@ -19471,6 +19758,7 @@ function applyEventToRawState(rawState, ev) {
         p.origin,
         p.assetReferences
       );
+      clearDispatchBlock(task);
       task.towerRevision += 1;
       task.updatedAt = ev.ts;
       break;
@@ -19482,6 +19770,7 @@ function applyEventToRawState(rawState, ev) {
       }
       task.workspace = cloneJson(p.workspace);
       task.workspaceRevision += 1;
+      clearDispatchBlock(task);
       task.updatedAt = ev.ts;
       break;
     }
@@ -19491,6 +19780,7 @@ function applyEventToRawState(rawState, ev) {
         throw new Error(`Unknown task "${p.taskId}" in task.activated.`);
       }
       const wasCompleted = task.status === "completed";
+      clearDispatchBlock(task);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -19503,6 +19793,7 @@ function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       task.status = "backlog";
+      clearDispatchBlock(task);
       task.dispatchEpoch += 1;
       task.updatedAt = ev.ts;
       if (wasCompleted && task.parentId && task.blocksParent) {
@@ -19514,6 +19805,7 @@ function applyEventToRawState(rawState, ev) {
       if (closingTask.status === "active")
         closingTask.dispatchEpoch = nextDispatchEpoch(closingTask);
       closingTask.status = "closed";
+      clearDispatchBlock(closingTask);
       closingTask.closure = {
         resolution: p.resolution,
         targetTaskId: p.targetTaskId,
@@ -19584,6 +19876,7 @@ function applyEventToRawState(rawState, ev) {
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
       stage.approvers = [...p.approvers || []];
+      clearDispatchBlock(task, (id) => id === stage.stageId);
       stage.approvalPolicyRevision += 1;
       task.towerRevision += 1;
       if (stage.currentProposalId !== null) {
@@ -19710,6 +20003,42 @@ function applyEventToRawState(rawState, ev) {
       task.updatedAt = ev.ts;
       break;
     }
+    case "stage.dispatch.failed":
+    case "stage.blocked":
+      applyDispatchBlock(rawState, ev, p);
+      break;
+    case "task.stage.reopened": {
+      if (ev.actor !== "silvermoon")
+        throw makeError("FORBIDDEN", "Only the Master can reopen a stage.");
+      validateStageReason(p.reason);
+      const task = rawState.tasks.get(p.taskId);
+      const { index, previousProposalId, previousConsensusId, blockSeq } = stageReopenInfo(task, p.stageId);
+      if (p.previousProposalId !== previousProposalId || p.previousConsensusId !== previousConsensusId || p.blockSeq !== blockSeq) {
+        throw makeError(
+          "INVALID_STATE",
+          "Stage reopen references do not match current state."
+        );
+      }
+      const wasCompleted = task.status === "completed";
+      if (wasCompleted) {
+        for (const parent of blockingAncestors(rawState, task))
+          nextDispatchEpoch(parent);
+      }
+      task.dispatchEpoch = nextDispatchEpoch(task);
+      invalidateStagesFrom(task, index);
+      task.latestReopen = {
+        stageId: p.stageId,
+        reason: p.reason,
+        seq: ev.seq,
+        previousProposalId,
+        previousConsensusId,
+        blockSeq
+      };
+      task.status = "active";
+      finalizeTaskStateTransition(rawState, task, wasCompleted);
+      task.updatedAt = ev.ts;
+      break;
+    }
     case "stage.proposed": {
       const task = rawState.tasks.get(String(p.taskId));
       if (!task || !task.tower) {
@@ -19725,6 +20054,7 @@ function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      clearDispatchBlock(task, (id) => id === stage.stageId);
       const proposal = {
         proposalId: ev.seq,
         artifactCid: p.artifactCid,
@@ -19785,6 +20115,7 @@ function applyEventToRawState(rawState, ev) {
       };
       stage.reviews.push(review);
       if (stage.currentProposalId === p.proposalId) {
+        clearDispatchBlock(task, (id) => id === stage.stageId);
         const proposalReviews = stage.reviews.filter(
           (r) => r.proposalId === stage.currentProposalId
         );
@@ -19835,6 +20166,7 @@ function applyEventToRawState(rawState, ev) {
         ts: ev.ts
       });
       if (stage.currentProposalId === p.proposalId) {
+        clearDispatchBlock(task, (id) => id === stage.stageId);
         stage.currentConsensusId = null;
         stage.consensusPolicyRevision = null;
         invalidateStagesFrom(task, idx + 1);
@@ -19884,6 +20216,8 @@ function applyEventToRawState(rawState, ev) {
     default:
       throw new Error(`Unhandled event type: "${ev.type}".`);
   }
+  rawState.latestSeq = ev.seq;
+  rawState.eventCount += 1;
 }
 function applyEventsToRawState(rawState, events) {
   for (const ev of events) {
@@ -20090,7 +20424,9 @@ function resolveSegmentSize(explicitSize) {
 }
 function parseJsonlFile(filePath) {
   if (!existsSync3(filePath)) return [];
-  const raw = readFileSync6(filePath, "utf8");
+  return parseJsonl(readFileSync6(filePath, "utf8"), filePath);
+}
+function parseJsonl(raw, filePath) {
   const events = [];
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -20158,7 +20494,7 @@ function cleanupResidualTempFiles(ledgerDir) {
   }
   return removed;
 }
-function readAllEventsVerified(ledgerDir, restoring = false) {
+function readAllEventsVerified(ledgerDir, restoring = false, readSegment = parseJsonlFile) {
   if (!restoring) assertLedgerInitialized(ledgerDir);
   const maxAttempts = 8;
   let lastError = null;
@@ -20170,7 +20506,7 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
       const all2 = [];
       let expected = 1;
       for (const seg of sealedBefore) {
-        const segEvents = parseJsonlFile(seg.path);
+        const segEvents = readSegment(seg.path, false);
         if (segEvents.length === 0) {
           const err = new Error(`Sealed segment is empty: ${seg.file}`);
           err.code = "EVENT_SEQUENCE_ERROR";
@@ -20196,8 +20532,8 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
         }
       }
       const currentPath = getCurrentSegmentPath(ledgerDir);
-      if (existsSync3(currentPath)) {
-        const currentEvents = parseJsonlFile(currentPath);
+      {
+        const currentEvents = readSegment(currentPath, true);
         for (const ev of currentEvents) {
           if (!Number.isInteger(ev.seq) || ev.seq !== expected) {
             const err = new Error(
@@ -20242,8 +20578,8 @@ function readEventsAfter(ledgerDir, afterSeq = 0) {
   if (afterSeq <= 0) return all2;
   return all2.filter((ev) => ev.seq > afterSeq);
 }
-function readEvents(ledgerDir, { restoring = false } = {}) {
-  return readAllEventsVerified(ledgerDir, restoring);
+function readEvents(ledgerDir, { restoring = false, readSegment } = {}) {
+  return readAllEventsVerified(ledgerDir, restoring, readSegment);
 }
 function getLatestSeq(ledgerDir) {
   assertLedgerInitialized(ledgerDir);
@@ -20297,7 +20633,14 @@ function applyProjectIdentity(ledgerDir, state) {
   const identity7 = JSON.parse(
     readFileSync6(join10(ledgerDir, PROJECT_IDENTITY_FILE), "utf8")
   );
-  if (identity7?.version !== 1 || identity7.historySlug !== state.project.slug || identity7.slug !== basename3(realpathSync3(ledgerDir)))
+  return validateProjectIdentity(
+    basename3(realpathSync3(ledgerDir)),
+    state,
+    identity7
+  );
+}
+function validateProjectIdentity(directorySlug, state, identity7) {
+  if (!state.project || identity7?.version !== 1 || identity7.historySlug !== state.project.slug || identity7.slug !== directorySlug)
     throw new Error(
       "Local project identity does not match ledger history or directory."
     );
@@ -20781,11 +21124,11 @@ async function snapshotCid(bytes) {
     throw documentError("CID_FAILED", "Could not compute the document CID.");
   }
 }
-async function showInteractionDocument(command, json) {
+async function showInteractionDocument(command, json2) {
   const document = interactionDocument(command);
   const bytes = document.read();
   const view = document.view(bytes);
-  return json ? { ...view, cid: await snapshotCid(bytes) } : view;
+  return json2 ? { ...view, cid: await snapshotCid(bytes) } : view;
 }
 function checkExpectedCid(command, expectedCid, headCid) {
   if (expectedCid !== void 0 && expectedCid !== headCid) {
@@ -21309,7 +21652,47 @@ function assertStrictBoolean(value, fieldName, stageId, defaultValue = false) {
   }
   return value;
 }
-function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
+function normalizeReviewByRole(raw, stageId, roleRenameMap) {
+  const field = `Stage "${stageId}" field "review.byRole"`;
+  if (!raw || typeof raw !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) {
+    throw new Error(`${field} must be an object.`);
+  }
+  const checkKey = (key) => {
+    try {
+      if (validateRoleId(key) === key) return;
+    } catch (error) {
+      throw new Error(
+        `${field} has invalid key ${JSON.stringify(key)}: ${error.message}`,
+        { cause: error }
+      );
+    }
+    throw new Error(
+      `${field} key ${JSON.stringify(key)} must be a worker role ID without surrounding whitespace.`
+    );
+  };
+  const entries = Object.entries(raw);
+  for (const [key, text] of entries) {
+    checkKey(key);
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(
+        `${field} value for ${JSON.stringify(key)} must be a non-blank string.`
+      );
+    }
+  }
+  const normalized = /* @__PURE__ */ new Map();
+  for (const [key, text] of entries) {
+    const target = roleRenameMap?.get(key) ?? key;
+    if (target !== key) checkKey(target);
+    if (normalized.has(target)) {
+      throw new Error(
+        `${field} role rename collision on ${JSON.stringify(target)}.`
+      );
+    }
+    normalized.set(target, text.trim());
+  }
+  return Object.fromEntries(normalized);
+}
+function normalizeStageSpec(rawStage, { templateCid = null, roleRenameMap = null } = {}) {
   if (!rawStage || typeof rawStage !== "object") {
     throw new Error("Each stage in TowerSpec must be an object.");
   }
@@ -21367,11 +21750,12 @@ function normalizeStageSpec(rawStage, { templateCid = null } = {}) {
     },
     review: {
       instructions: String(rawReview.instructions || "").trim(),
-      attachments: normalizeAttachments(rawReview.attachments, templateCid)
+      attachments: normalizeAttachments(rawReview.attachments, templateCid),
+      ...Object.hasOwn(rawReview, "byRole") ? { byRole: normalizeReviewByRole(rawReview.byRole, id, roleRenameMap) } : {}
     }
   };
 }
-function normalizeTowerSpec(rawSpec, { templateCid = null } = {}) {
+function normalizeTowerSpec(rawSpec, { templateCid = null, roleRenameMap = null } = {}) {
   if (!rawSpec || typeof rawSpec !== "object") {
     throw new Error("TowerSpec must be an object with a stages array.");
   }
@@ -21379,7 +21763,7 @@ function normalizeTowerSpec(rawSpec, { templateCid = null } = {}) {
     throw new Error("TowerSpec.stages must be an array.");
   }
   const stages = rawSpec.stages.map(
-    (s) => normalizeStageSpec(s, { templateCid })
+    (s) => normalizeStageSpec(s, { templateCid, roleRenameMap })
   );
   return { stages };
 }
@@ -21517,58 +21901,6 @@ async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
     );
   }
   return true;
-}
-function detectJointDependencyCycle(tasksIterable) {
-  const adj = /* @__PURE__ */ new Map();
-  const nodes = /* @__PURE__ */ new Set();
-  for (const t of tasksIterable) {
-    const id = String(t.id);
-    nodes.add(id);
-    if (!adj.has(id)) adj.set(id, /* @__PURE__ */ new Set());
-    for (const dep of t.dependsOn || []) {
-      const depId = String(dep);
-      nodes.add(depId);
-      if (!adj.has(depId)) adj.set(depId, /* @__PURE__ */ new Set());
-      adj.get(id).add(depId);
-    }
-    if (t.parentId && t.blocksParent !== false) {
-      const pId = String(t.parentId);
-      nodes.add(pId);
-      if (!adj.has(pId)) adj.set(pId, /* @__PURE__ */ new Set());
-      adj.get(pId).add(id);
-    }
-  }
-  const color = /* @__PURE__ */ new Map();
-  const stack = [];
-  function dfs(u) {
-    color.set(u, 1);
-    stack.push(u);
-    const neighbors = [...adj.get(u) || []].sort();
-    for (const v of neighbors) {
-      const c = color.get(v) || 0;
-      if (c === 1) {
-        const idx = stack.indexOf(v);
-        return [...stack.slice(idx), v];
-      }
-      if (c === 0) {
-        const found = dfs(v);
-        if (found) return found;
-      }
-    }
-    stack.pop();
-    color.set(u, 2);
-    return null;
-  }
-  const sortedNodes = [...nodes].sort();
-  for (const n of sortedNodes) {
-    if ((color.get(n) || 0) === 0) {
-      const cycle = dfs(n);
-      if (cycle) {
-        return { hasCycle: true, cycle };
-      }
-    }
-  }
-  return { hasCycle: false, cycle: null };
 }
 
 // src/context.mjs
@@ -24247,13 +24579,13 @@ function validateRoleSkillTree(roleDir) {
   const root = join20(roleDir, "skills");
   const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
   if (!rootStat) return;
-  const fail = (path, rule) => {
+  const fail2 = (path, rule) => {
     throw new Error(
       `Invalid role skill content at ${JSON.stringify(relative3(roleDir, path))}: ${rule}. Publish a lightweight role bundle.`
     );
   };
   if (!rootStat.isDirectory())
-    fail(root, "expected a real directory, not a link or file");
+    fail2(root, "expected a real directory, not a link or file");
   let skills = 0;
   let files = 0;
   let bytes = 0;
@@ -24263,29 +24595,29 @@ function validateRoleSkillTree(roleDir) {
     for (const name6 of fs.readdirSync(dir)) {
       const path = join20(dir, name6);
       if (name6.toLowerCase() === "node_modules")
-        fail(path, "node_modules is not allowed");
+        fail2(path, "node_modules is not allowed");
       const stat = fs.lstatSync(path);
       if (stat.isDirectory()) {
         if (dir === root && ++skills > MAX_SKILLS)
-          fail(path, `at most ${MAX_SKILLS} skill directories`);
+          fail2(path, `at most ${MAX_SKILLS} skill directories`);
         pending.push(path);
       } else if (stat.isFile()) {
-        if (++files > MAX_FILES) fail(path, `at most ${MAX_FILES} files`);
+        if (++files > MAX_FILES) fail2(path, `at most ${MAX_FILES} files`);
         if (stat.size > MAX_FILE_BYTES)
-          fail(path, `file exceeds ${MAX_FILE_BYTES} bytes`);
+          fail2(path, `file exceeds ${MAX_FILE_BYTES} bytes`);
         bytes += stat.size;
         if (bytes > MAX_TREE_BYTES)
-          fail(path, `skills tree exceeds ${MAX_TREE_BYTES} bytes`);
+          fail2(path, `skills tree exceeds ${MAX_TREE_BYTES} bytes`);
         const content = fs.readFileSync(path);
-        if (content.includes(0)) fail(path, "NUL bytes are not allowed");
+        if (content.includes(0)) fail2(path, "NUL bytes are not allowed");
         try {
           UTF8.decode(content);
         } catch (error) {
           if (error.code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw error;
-          fail(path, "expected strict UTF-8 text");
+          fail2(path, "expected strict UTF-8 text");
         }
       } else {
-        fail(path, "links and special files are not allowed");
+        fail2(path, "links and special files are not allowed");
       }
     }
   }
@@ -24481,11 +24813,11 @@ var issueCodes = /* @__PURE__ */ new Set([
   "LIMIT"
 ]);
 function formatRoleSkillIssue({ path, code: code6 }) {
-  const json = JSON.stringify({ path, code: code6 }).replace(
+  const json2 = JSON.stringify({ path, code: code6 }).replace(
     /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
   );
-  return `${ROLE_SKILL_DIAGNOSTIC_PREFIX}${json}`;
+  return `${ROLE_SKILL_DIAGNOSTIC_PREFIX}${json2}`;
 }
 function parseRoleSkillIssue(line) {
   if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return null;
@@ -24548,6 +24880,12 @@ function composeDispatchPrompt(pkt) {
     if (contract.instructions) {
       lines.push(`- **Review Instructions**: ${contract.instructions}`);
     }
+    if (pkt.action === "review" && contract.byRole && Object.hasOwn(contract.byRole, pkt.role)) {
+      const focus = contract.byRole[pkt.role];
+      if (typeof focus === "string" && focus.trim()) {
+        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
+      }
+    }
   }
   lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
   lines.push(
@@ -24572,6 +24910,7 @@ function composeDispatchPrompt(pkt) {
     );
   }
   lines.push(
+    `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`,
     "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
     `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) \u2014 never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`
   );
@@ -24623,6 +24962,10 @@ function composeDispatchPrompt(pkt) {
     lines.push("## 6. Previous Rejection Reason to Address");
     lines.push(pkt.rejectionReason);
   }
+  if (pkt.latestReopen) {
+    lines.push("### Master reopen record (ledger data)");
+    lines.push(JSON.stringify(pkt.latestReopen));
+  }
   lines.push("## 7. On-Demand Reference Paths (read as needed)");
   if (pkt.workerProtocolPath) {
     lines.push(`- **Worker Protocol**: ${pkt.workerProtocolPath}`);
@@ -24672,12 +25015,64 @@ import {
   existsSync as existsSync8,
   lstatSync as lstatSync12,
   mkdirSync as mkdirSync11,
-  readFileSync as readFileSync11,
+  readFileSync as readFileSync12,
   readdirSync as readdirSync8,
   statSync as statSync5,
   writeFileSync as writeFileSync8
 } from "node:fs";
-import { basename as basename6, join as join21, resolve as resolve11 } from "node:path";
+import { basename as basename6, join as join22, resolve as resolve11 } from "node:path";
+
+// src/active-dispatch.mjs
+import { readFileSync as readFileSync11, unlinkSync as unlinkSync8 } from "node:fs";
+import { join as join21 } from "node:path";
+function registrationPath(ledgerDir, taskId) {
+  if (!isCanonicalTaskId(taskId))
+    throw makeError("INVALID_ARGUMENT", "Invalid dispatch task ID.");
+  return join21(ledgerDir, "tasks", taskId, ".active-dispatch.json");
+}
+function readRegistration(ledgerDir, taskId) {
+  try {
+    return JSON.parse(
+      readFileSync11(registrationPath(ledgerDir, taskId), "utf8")
+    );
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+function registerActiveDispatch(ledgerDir, preconditions, ownerToken) {
+  atomicWriteSync(
+    registrationPath(ledgerDir, preconditions.taskId),
+    JSON.stringify({ ownerToken, preconditions })
+  );
+}
+function clearActiveDispatch(ledgerDir, taskId, dispatchId, ownerToken) {
+  const record = readRegistration(ledgerDir, taskId);
+  if (!record || record.ownerToken !== ownerToken || record.preconditions?.dispatchId !== dispatchId) {
+    throw makeError(
+      "STALE_DISPATCH",
+      `Active dispatch registration changed for task ${taskId}.`
+    );
+  }
+  unlinkSync8(registrationPath(ledgerDir, taskId));
+}
+function assertActiveDispatch(ledgerDir, state, taskId, preconditions) {
+  const record = readRegistration(ledgerDir, taskId);
+  if (record && typeof record.ownerToken === "string" && record.ownerToken && Number.isSafeInteger(record.preconditions?.dispatchStartSeq) && Object.entries(record.preconditions).every(
+    ([key, value]) => preconditions?.[key] === value
+  )) {
+    const runner = inspectRunner(ledgerDir, state.runner, {
+      expectedOwnerToken: record.ownerToken
+    });
+    if (runner.status === "running" && runner.diagnostic === null) return;
+  }
+  throw makeError(
+    "STALE_DISPATCH",
+    `No matching live Runner dispatch for task ${taskId}.`
+  );
+}
+
+// src/operations.mjs
 function assertWaitForChildrenGate(state, task, stageIdx) {
   const blockingChildren = getBlockingChildren(state._raw, task.id);
   if (blockingChildren.length === 0) return;
@@ -24751,13 +25146,9 @@ function resolveValidatedAckDirectiveSeq(state, taskId, role, ackDirectiveSeq, d
   return num;
 }
 function assertDependenciesSettled(state, task, isDispatch = false) {
-  const incomplete = [];
-  for (const depId of task.dependsOn || []) {
-    const dep = state.tasks.get(String(depId));
-    if (!isTerminalStatus(dep?.status)) {
-      incomplete.push(`${depId}(${dep ? dep.status : "missing"})`);
-    }
-  }
+  const incomplete = getIncompleteDependencies(state, task).map(
+    (id) => `${id}(${state.tasks.get(id)?.status ?? "missing"})`
+  );
   if (incomplete.length > 0) {
     throw makeError(
       isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
@@ -24886,11 +25277,11 @@ function assertDispatchPreconditions(state, task, stage, stageIdx, action, role,
   }
 }
 function readRoleFromDir(roleDir, overrides = {}) {
-  const indexPath = join21(roleDir, "index.md");
+  const indexPath = join22(roleDir, "index.md");
   if (!existsSync8(indexPath)) {
     throw new Error(`Role directory missing index.md: ${roleDir}`);
   }
-  const raw = readFileSync11(indexPath, "utf8");
+  const raw = readFileSync12(indexPath, "utf8");
   const { meta } = parseFrontmatter(raw);
   const id = validateRoleId(overrides.id || meta.id || basename6(roleDir));
   const title = String(overrides.title || meta.title || id).trim();
@@ -24906,11 +25297,11 @@ function readRoleFromDir(roleDir, overrides = {}) {
   };
 }
 function readTemplateFromDir(templateDir, overrides = {}) {
-  const tplJsonPath = join21(templateDir, "template.json");
+  const tplJsonPath = join22(templateDir, "template.json");
   if (!existsSync8(tplJsonPath)) {
     throw new Error(`Template directory missing template.json: ${templateDir}`);
   }
-  const raw = JSON.parse(readFileSync11(tplJsonPath, "utf8"));
+  const raw = JSON.parse(readFileSync12(tplJsonPath, "utf8"));
   if (raw.schemaVersion !== void 0 && raw.schemaVersion !== 1) {
     throw new Error(
       `Unsupported template schemaVersion ${raw.schemaVersion} in ${tplJsonPath}.`
@@ -24974,9 +25365,33 @@ function parseRenameMap(renames = []) {
     }
     const oldId = entry.slice(0, idx).trim();
     const newId = entry.slice(idx + 1).trim();
+    if (!oldId || !newId) {
+      throw new Error(
+        `Invalid --rename "${entry}". Expected format: oldId=newId.`
+      );
+    }
+    if (map.has(oldId) && map.get(oldId) !== newId) {
+      throw new Error(`Conflicting --rename targets for "${oldId}".`);
+    }
     map.set(oldId, newId);
   }
   return map;
+}
+function resolvePresetTargets(sourceIds, renameMap, entity) {
+  const sourcesByTarget = /* @__PURE__ */ new Map();
+  return sourceIds.map((sourceId) => {
+    const renamed = renameMap.get(sourceId) || sourceId;
+    const targetId = entity === "role" ? validateRoleId(renamed) : renamed;
+    if (sourcesByTarget.has(targetId)) {
+      const previous = sourcesByTarget.get(targetId);
+      throw makeError(
+        "PRESET_CONFLICT",
+        `Conflicting --rename targets: preset ${entity} IDs "${previous}" and "${sourceId}" both target "${targetId}". Give each ${entity} a distinct target ID.`
+      );
+    }
+    sourcesByTarget.set(targetId, sourceId);
+    return { sourceId, targetId };
+  });
 }
 function remapTowerRoles(rawSpec, roleRenameMap) {
   if (!roleRenameMap || roleRenameMap.size === 0) return rawSpec;
@@ -25026,7 +25441,7 @@ async function initializeProject({ ledgerDir, slug, goal }) {
     throw new Error(`Project ledger already initialized: ${absLedger}`);
   }
   scaffoldProjectBundle(absLedger, { slug, goal });
-  const wikiObj = await storeObject(absLedger, join21(absLedger, "wiki"));
+  const wikiObj = await storeObject(absLedger, join22(absLedger, "wiki"));
   const { events, state } = await transact(absLedger, () => ({
     events: [
       {
@@ -25055,12 +25470,12 @@ function assertPresetRoleDirectory(path, { optional = false, empty: empty5 = fal
   return true;
 }
 function validatePresetRoleTrees(presetDir) {
-  const rolesDir = join21(presetDir, "roles");
+  const rolesDir = join22(presetDir, "roles");
   const directories = /* @__PURE__ */ new Set();
   if (assertPresetRoleDirectory(rolesDir, { optional: true })) {
     for (const entry of readdirSync8(rolesDir, { withFileTypes: true })) {
       if (entry.isDirectory() || entry.isSymbolicLink()) {
-        const path = join21(rolesDir, entry.name);
+        const path = join22(rolesDir, entry.name);
         assertPresetRoleDirectory(path);
         validateRoleSkillTree(path);
         directories.add(entry.name);
@@ -25079,7 +25494,7 @@ async function importPresetImpl({
   const absLedger = resolve11(ledgerDir);
   let presetDir = resolve11(presetRef);
   if (!existsSync8(presetDir) && skillRoot) {
-    const builtinCandidate = join21(skillRoot, "presets", presetRef);
+    const builtinCandidate = join22(skillRoot, "presets", presetRef);
     if (existsSync8(builtinCandidate)) {
       presetDir = builtinCandidate;
     }
@@ -25087,34 +25502,49 @@ async function importPresetImpl({
   if (!existsSync8(presetDir) || !statSync5(presetDir).isDirectory()) {
     throw new Error(`Preset directory not found: ${presetRef}`);
   }
-  const packPath = join21(presetDir, "pack.json");
+  const packPath = join22(presetDir, "pack.json");
   if (!existsSync8(packPath)) {
     throw new Error(`Invalid preset bundle (missing pack.json): ${presetDir}`);
   }
-  const pack = JSON.parse(readFileSync11(packPath, "utf8"));
+  const pack = JSON.parse(readFileSync12(packPath, "utf8"));
   if (pack.schemaVersion !== 1 || !pack.id) {
     throw new Error(`Invalid pack.json in ${presetDir}`);
   }
   const renameMap = parseRenameMap(renames);
+  const presetIds = /* @__PURE__ */ new Set([...pack.roles || [], ...pack.templates || []]);
+  for (const id of renameMap.keys()) {
+    if (!presetIds.has(id)) {
+      throw new Error(
+        `Unknown --rename source "${id}". Use an ID from the preset.`
+      );
+    }
+  }
+  const roleTargets = resolvePresetTargets(pack.roles || [], renameMap, "role");
+  const templateTargets = resolvePresetTargets(
+    pack.templates || [],
+    renameMap,
+    "template"
+  );
   const roleDirectories = validatePresetRoleTrees(presetDir);
-  for (const rId of pack.roles || []) {
-    if (!roleDirectories.has(rId)) {
-      throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
+  for (const { sourceId } of roleTargets) {
+    if (!roleDirectories.has(sourceId)) {
+      throw new Error(
+        `Missing preset role directory: ${JSON.stringify(sourceId)}.`
+      );
     }
   }
   const presetObj = await storeObject(absLedger, presetDir);
   const stagedRoles = [];
-  for (const rId of pack.roles || []) {
-    const rDir = join21(presetDir, "roles", rId);
+  for (const { sourceId, targetId } of roleTargets) {
+    const rDir = join22(presetDir, "roles", sourceId);
     ensureValidBundle(rDir, {
-      fallbackTitle: `Role: ${rId}`,
+      fallbackTitle: `Role: ${sourceId}`,
       fallbackEntry: "index.md"
     });
     const obj = await storeObject(absLedger, rDir);
-    const targetId = validateRoleId(renameMap.get(rId) || rId);
     const meta = readRoleFromDir(rDir, { id: targetId });
     stagedRoles.push({
-      sourceId: rId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -25122,18 +25552,17 @@ async function importPresetImpl({
     });
   }
   const stagedTemplates = [];
-  for (const tId of pack.templates || []) {
-    const tDir = join21(presetDir, "templates", tId);
+  for (const { sourceId, targetId } of templateTargets) {
+    const tDir = join22(presetDir, "templates", sourceId);
     ensureValidBundle(tDir, {
-      fallbackTitle: `Template: ${tId}`,
+      fallbackTitle: `Template: ${sourceId}`,
       fallbackEntry: "template.json",
       contentType: "application/json"
     });
     const obj = await storeObject(absLedger, tDir);
-    const targetId = renameMap.get(tId) || tId;
     const meta = readTemplateFromDir(tDir, { id: targetId });
     stagedTemplates.push({
-      sourceId: tId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -25232,7 +25661,10 @@ async function importPresetImpl({
         }
       }
       const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
-      const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+      const towerSpec = normalizeTowerSpec(remapped, {
+        templateCid: st.cid,
+        roleRenameMap: renameMap
+      });
       await validateTowerSpec(towerSpec, {
         roles: mergedRoles,
         ledgerDir: absLedger
@@ -25280,7 +25712,7 @@ async function importPresetImpl({
     if (rm.action === "imported" || rm.action === "overwritten") {
       syncWorkingView(
         await resolveObject(absLedger, rm.cid),
-        join21(absLedger, "roles", rm.targetId)
+        join22(absLedger, "roles", rm.targetId)
       );
     }
   }
@@ -25288,7 +25720,7 @@ async function importPresetImpl({
     if (tm.action === "imported" || tm.action === "overwritten") {
       syncWorkingView(
         await resolveObject(absLedger, tm.cid),
-        join21(absLedger, "templates", tm.targetId)
+        join22(absLedger, "templates", tm.targetId)
       );
     }
   }
@@ -25310,24 +25742,24 @@ async function exportPresetImpl({
     (r) => r.status === "active"
   );
   const templates = [...state.templates.values()];
-  const rolesDir = join21(absOut, "roles");
+  const rolesDir = join22(absOut, "roles");
   assertPresetRoleDirectory(rolesDir, { optional: true });
   const roleCopies = [];
   for (const r of activeRoles) {
     const objDir = await resolveObject(absLedger, r.cid);
     validateRoleSkillTree(objDir);
-    const destination = join21(rolesDir, r.id);
+    const destination = join22(rolesDir, r.id);
     assertPresetRoleDirectory(destination, { optional: true, empty: true });
     roleCopies.push({ objDir, destination });
   }
-  mkdirSync11(join21(absOut, "roles"), { recursive: true });
-  mkdirSync11(join21(absOut, "templates"), { recursive: true });
+  mkdirSync11(join22(absOut, "roles"), { recursive: true });
+  mkdirSync11(join22(absOut, "templates"), { recursive: true });
   for (const { objDir, destination } of roleCopies) {
     copyDirSync(objDir, destination);
   }
   for (const t of templates) {
     const objDir = await resolveObject(absLedger, t.cid);
-    copyDirSync(objDir, join21(absOut, "templates", t.id));
+    copyDirSync(objDir, join22(absOut, "templates", t.id));
   }
   const presetId = id || state.project?.slug || "exported-preset";
   const pack = {
@@ -25342,13 +25774,13 @@ async function exportPresetImpl({
     templates: templates.map((t) => t.id)
   };
   writeFileSync8(
-    join21(absOut, "pack.json"),
+    join22(absOut, "pack.json"),
     `${JSON.stringify(pack, null, 2)}
 `,
     "utf8"
   );
   writeFileSync8(
-    join21(absOut, "guide.md"),
+    join22(absOut, "guide.md"),
     `# ${pack.title}
 
 ${pack.description}
@@ -25408,7 +25840,7 @@ async function defineRoleImpl({
       }
     ]
   }));
-  syncWorkingView(obj.objectDir, join21(absLedger, "roles", meta.id));
+  syncWorkingView(obj.objectDir, join22(absLedger, "roles", meta.id));
   return { ...meta, cid: obj.cid, seq: events[0].seq };
 }
 async function retireRole({ ledgerDir, id }) {
@@ -25547,7 +25979,7 @@ async function defineTemplateImpl({ ledgerDir, fromDir, id }) {
       }
     };
   });
-  syncWorkingView(obj.objectDir, join21(absLedger, "templates", meta.id));
+  syncWorkingView(obj.objectDir, join22(absLedger, "templates", meta.id));
   return { ...result, seq: events[0].seq };
 }
 async function createTaskImpl({
@@ -25598,12 +26030,12 @@ async function createTaskImpl({
     }
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
-        throw new Error(`Unknown dependency task "${dep}".`);
+        throw new Error(`Unknown dependency task "${dep}" (--depends-on).`);
       }
     }
     for (const rel of relatedTo) {
       if (!state.tasks.has(String(rel))) {
-        throw new Error(`Unknown related task "${rel}".`);
+        throw new Error(`Unknown related task "${rel}" (--related).`);
       }
     }
     const resolvedTower = await resolveTowerInput(state, absLedger, {
@@ -25716,6 +26148,65 @@ async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
     ok: true,
     taskId: id,
     tags: state.tasks.get(id).tags,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null
+  };
+}
+async function setTaskDeps({
+  ledgerDir,
+  taskId,
+  add = [],
+  remove = [],
+  clear = false
+}) {
+  for (const [option, ids] of [
+    ["--add", add],
+    ["--remove", remove]
+  ]) {
+    if (!Array.isArray(ids) || ![...ids].every(isCanonicalTaskId)) {
+      throw new Error(
+        `${option} requires one positive decimal task ID per occurrence.`
+      );
+    }
+  }
+  if (typeof clear !== "boolean") throw new Error("--clear must be a boolean.");
+  if (clear && (add.length || remove.length)) {
+    throw new Error("--clear cannot be combined with --add or --remove.");
+  }
+  if (!clear && !add.length && !remove.length) {
+    throw new Error("set-task-deps requires --add, --remove, or --clear.");
+  }
+  const removals = new Set(remove);
+  const conflict = add.find((id) => removals.has(id));
+  if (conflict)
+    throw new Error(`Cannot add and remove dependency "${conflict}".`);
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = requireEditableDependencyTask(current, taskId);
+    assertDependencyTargets(current, taskId, /* @__PURE__ */ new Set([...add, ...remove]));
+    const existing = new Set(task.dependsOn);
+    const dependsOn = clear ? [] : [
+      .../* @__PURE__ */ new Set([
+        ...task.dependsOn.filter((id) => !removals.has(id)),
+        ...add
+      ])
+    ];
+    if (existing.size === dependsOn.length && dependsOn.every((id) => existing.has(id))) {
+      return { events: [] };
+    }
+    return {
+      events: [
+        {
+          type: "task.dependencies.updated",
+          actor: "silvermoon",
+          payload: { taskId, dependsOn }
+        }
+      ]
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    dependsOn: state.tasks.get(taskId).dependsOn,
     changed: events.length > 0,
     seq: events[0]?.seq ?? null
   };
@@ -26099,13 +26590,27 @@ async function configureTower({
       );
     }
     const stageIds = new Set(task.tower.stages.map((s) => s.stageId));
-    for (const sId of [...skip, ...enable]) {
-      if (!stageIds.has(sId)) {
-        throw new Error(`Unknown stage "${sId}" on task ${task.id}.`);
+    for (const [option, stages] of [
+      ["--skip", skip],
+      [monotonicOnly ? "--stage" : "--enable", enable]
+    ]) {
+      for (const sId of stages) {
+        if (!stageIds.has(sId)) {
+          throw new Error(
+            `${option}: Unknown stage "${sId}" on task ${task.id}.`
+          );
+        }
       }
     }
     const skipSet = new Set(skip);
     const enableSet = new Set(enable);
+    const overlap = [...skipSet].filter((id) => enableSet.has(id));
+    if (overlap.length > 0) {
+      throw makeError(
+        "INVALID_ARGUMENT",
+        `--skip and --enable cannot both include the same stage: ${overlap.map((id) => JSON.stringify(id)).join(", ")}. Choose one option per stage.`
+      );
+    }
     const simulated = taskStagesToSpec(task).map((s) => ({
       ...s,
       skipped: skipSet.has(s.id) ? true : enableSet.has(s.id) ? false : s.skipped
@@ -26164,10 +26669,16 @@ async function setStageApprovers({
     const nextApprovers = addOnly ? [.../* @__PURE__ */ new Set([...stage.approvers, ...approvers])] : [...new Set(approvers)];
     const simulated = taskStagesToSpec(task);
     simulated[idx].approvers = nextApprovers;
-    await validateTowerSpec(
-      { stages: simulated },
-      { roles: st.roles, ledgerDir: absLedger }
-    );
+    try {
+      await validateTowerSpec(
+        { stages: simulated },
+        { roles: st.roles, ledgerDir: absLedger }
+      );
+    } catch (error) {
+      const option = addOnly ? "--approver" : "--approvers";
+      error.message = `${option}: ${error.message}`;
+      throw error;
+    }
     if (stage.currentProposalId !== null) {
       const propReviews = stage.reviews.filter(
         (r) => r.proposalId === stage.currentProposalId
@@ -26342,6 +26853,191 @@ async function updateStage({
     seq: events[0].seq
   };
 }
+function assertStageDispatchAvailable(ledgerDir, task, pre) {
+  if (!pre) return;
+  if (task.stageBlock?.dispatchId === pre.dispatchId || pre.dispatchStartSeq !== void 0 && readEventsAfter(ledgerDir, pre.dispatchStartSeq).some(
+    (ev) => ev.type === "stage.blocked" && ev.payload.taskId === task.id && ev.payload.dispatchId === pre.dispatchId
+  )) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "This dispatch already reported a block."
+    );
+  }
+}
+function assertCurrentWorkerDispatch(state, pre) {
+  assertDispatchSource(state, pre);
+  const task = state.tasks.get(pre.taskId);
+  const idx = currentStageIndex(task);
+  const stage = task.tower?.stages[idx];
+  if (!stage || stage.stageId !== pre.stageId || task.stageBlock || currentWorkerAction(task, idx, pre.role) !== pre.action) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "The dispatched action is no longer available."
+    );
+  }
+  assertDispatchPreconditions(
+    state,
+    task,
+    stage,
+    idx,
+    pre.action,
+    pre.role,
+    pre
+  );
+  assertDependenciesSettled(state, task, true);
+  assertWaitForChildrenGate(state, task, idx);
+  return { task, idx, stage };
+}
+var STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
+function eventsSinceDispatch(ledgerDir, pre) {
+  return readEventsAfter(ledgerDir, pre.dispatchStartSeq).filter(
+    (ev) => ev.payload.taskId === pre.taskId && ev.payload.stageId === pre.stageId
+  );
+}
+function dispatchEventPayload(pre, stage) {
+  const { taskId, stageId, action, role, dispatchId, dispatchEpoch } = pre;
+  return {
+    taskId,
+    stageId,
+    action,
+    role,
+    dispatchId,
+    dispatchEpoch,
+    proposalId: stage.currentProposalId
+  };
+}
+async function blockStage({
+  ledgerDir,
+  taskId,
+  stageId,
+  role,
+  dispatchPreconditions: pre,
+  reason,
+  targetStageId = null
+}) {
+  validateStageReason(reason);
+  if (!pre || pre.taskId !== taskId || pre.stageId !== stageId || pre.role !== role) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "block-stage requires the Worker's own active Runner dispatch."
+    );
+  }
+  const { events, result } = await transact(ledgerDir, (state) => {
+    assertActiveDispatch(ledgerDir, state, taskId, pre);
+    const { task, idx, stage } = assertCurrentWorkerDispatch(state, pre);
+    validateBlockTarget(task, idx, targetStageId);
+    if (eventsSinceDispatch(ledgerDir, pre).some(
+      (ev) => STAGE_RESULTS.includes(ev.type) || ev.type === "stage.blocked"
+    )) {
+      throw makeError(
+        "STALE_DISPATCH",
+        "The stage has progressed since dispatch."
+      );
+    }
+    return {
+      events: [
+        {
+          type: "stage.blocked",
+          actor: role,
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            reason,
+            targetStageId
+          }
+        }
+      ],
+      result: { taskId, stageId, action: pre.action, targetStageId }
+    };
+  });
+  return { ...result, blockSeq: events[0].seq };
+}
+async function settleWorkerDispatch({
+  ledgerDir,
+  preconditions: pre,
+  ownerToken,
+  diagnostic,
+  exitCode,
+  signal,
+  onExit
+}) {
+  const { result } = await transact(ledgerDir, (state) => {
+    clearActiveDispatch(ledgerDir, pre.taskId, pre.dispatchId, ownerToken);
+    onExit?.();
+    const stageEvents = eventsSinceDispatch(ledgerDir, pre);
+    const matched = stageEvents.find(
+      (ev) => ev.payload.dispatchId === pre.dispatchId && (ev.type === "stage.blocked" || (pre.action === "propose" ? ev.type === "stage.proposed" : ["stage.approved", "stage.rejected"].includes(ev.type)))
+    );
+    if (matched) {
+      return {
+        result: {
+          outcome: matched.type === "stage.blocked" ? "blocked" : "completed",
+          matchedEvent: { seq: matched.seq, type: matched.type }
+        }
+      };
+    }
+    const stale = { result: { outcome: "stale", matchedEvent: null } };
+    if (diagnostic.stale || stageEvents.some(
+      (ev) => STAGE_RESULTS.includes(ev.type) || ev.payload.dispatchId === pre.dispatchId
+    ))
+      return stale;
+    let stage;
+    try {
+      ({ stage } = assertCurrentWorkerDispatch(state, pre));
+    } catch (error) {
+      if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+        return stale;
+      throw error;
+    }
+    const outcome = diagnostic.blocked ? "blocked" : "failed";
+    return {
+      events: [
+        {
+          type: "stage.dispatch.failed",
+          actor: "silvermoon",
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            outcome,
+            exitCode,
+            signal
+          }
+        }
+      ],
+      result: { outcome, matchedEvent: null }
+    };
+  });
+  return result;
+}
+async function reopenStage({ ledgerDir, taskId, stageId, reason }) {
+  validateStageReason(reason);
+  if (!isCanonicalTaskId(taskId))
+    throw makeError("INVALID_ARGUMENT", "Invalid task ID.");
+  const { events, state, result } = await transact(ledgerDir, (st) => {
+    const task = st.tasks.get(taskId);
+    const { index, ...references } = stageReopenInfo(task, stageId);
+    return {
+      events: [
+        {
+          type: "task.stage.reopened",
+          actor: "silvermoon",
+          payload: { taskId, stageId, reason, ...references }
+        }
+      ],
+      result: {
+        blockSeq: references.blockSeq,
+        invalidatedStageIds: task.tower.stages.slice(index).map((s) => s.stageId)
+      }
+    };
+  });
+  const { status, dispatchEpoch } = state.tasks.get(taskId);
+  return {
+    taskId,
+    stageId,
+    seq: events[0].seq,
+    status,
+    dispatchEpoch,
+    ...result
+  };
+}
 async function proposeStageImpl({
   ledgerDir,
   role,
@@ -26403,6 +27099,7 @@ async function proposeStageImpl({
       role,
       dispatchPreconditions
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
     for (let i = idx - 1; i >= 0; i -= 1) {
       if (!task.tower.stages[i].skipped) {
@@ -26450,7 +27147,7 @@ async function proposeStageImpl({
   );
   syncWorkingView(
     storedObj.objectDir,
-    join21(absLedger, "tasks", updatedTask.id, updatedStage.deliverable)
+    join22(absLedger, "tasks", updatedTask.id, updatedStage.deliverable)
   );
   return {
     taskId: updatedTask.id,
@@ -26526,6 +27223,7 @@ async function approveStage({
       approver,
       dispatchPreconditions
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
     if (stage.currentProposalId === null) {
       throw makeError(
@@ -26650,6 +27348,7 @@ async function rejectStage({
       approver,
       dispatchPreconditions
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
     if (stage.currentProposalId === null) {
       throw makeError(
@@ -26704,7 +27403,7 @@ async function prepareWikiDraftImpl({ ledgerDir, draftDir = null }) {
   const absLedger = resolve11(ledgerDir);
   const state = loadLedgerState(absLedger);
   const baseCid = state.wiki?.cid || null;
-  const targetDir = draftDir ? resolve11(draftDir) : join21(
+  const targetDir = draftDir ? resolve11(draftDir) : join22(
     absLedger,
     ".wiki-drafts",
     `wiki-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -26714,7 +27413,7 @@ async function prepareWikiDraftImpl({ ledgerDir, draftDir = null }) {
     const objDir = await resolveObject(absLedger, baseCid);
     copyDirSync(objDir, targetDir);
   } else {
-    copyDirSync(join21(absLedger, "wiki"), targetDir);
+    copyDirSync(join22(absLedger, "wiki"), targetDir);
   }
   return {
     draftDir: targetDir,
@@ -26740,7 +27439,7 @@ async function updateWikiImpl({
     );
   }
   const absFrom = resolve11(fromDir);
-  const sharedWikiDir = resolve11(join21(absLedger, "wiki"));
+  const sharedWikiDir = resolve11(join22(absLedger, "wiki"));
   if (absFrom.toLowerCase() === sharedWikiDir.toLowerCase()) {
     throw makeError(
       "FORBIDDEN",
@@ -26803,19 +27502,19 @@ function listAvailablePresets({ ledgerDir, skillRoot }) {
   const imported = state ? [...state.presets.values()] : [];
   const builtin = [];
   if (skillRoot) {
-    const presetsRoot = join21(skillRoot, "presets");
+    const presetsRoot = join22(skillRoot, "presets");
     if (existsSync8(presetsRoot)) {
       for (const entry of readdirSync8(presetsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const packPath = join21(presetsRoot, entry.name, "pack.json");
+        const packPath = join22(presetsRoot, entry.name, "pack.json");
         if (!existsSync8(packPath)) continue;
         try {
-          const pack = JSON.parse(readFileSync11(packPath, "utf8"));
+          const pack = JSON.parse(readFileSync12(packPath, "utf8"));
           builtin.push({
             id: pack.id,
             title: pack.title || pack.id,
             description: pack.description || "",
-            path: join21(presetsRoot, entry.name),
+            path: join22(presetsRoot, entry.name),
             roles: pack.roles || [],
             templates: pack.templates || []
           });
@@ -26830,7 +27529,7 @@ function listAvailablePresets({ ledgerDir, skillRoot }) {
 // src/dual-loop.mjs
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { watch } from "node:fs";
-import { dirname as dirname10, join as join22, resolve as resolve12 } from "node:path";
+import { dirname as dirname10, join as join23, resolve as resolve12 } from "node:path";
 import { fileURLToPath } from "node:url";
 var __dirname = dirname10(fileURLToPath(import.meta.url));
 function resolveSkillRoot() {
@@ -26842,7 +27541,9 @@ function buildNeedUserDedupKey({
   role,
   taskId,
   stageId,
-  proposalId
+  proposalId,
+  action,
+  blockSeq
 }) {
   return [
     reason || "",
@@ -26850,15 +27551,47 @@ function buildNeedUserDedupKey({
     role || "",
     taskId || "",
     stageId || "",
-    proposalId ?? ""
+    proposalId ?? "",
+    action ?? "",
+    blockSeq ?? ""
   ].join("|");
+}
+function* projectDispatchBlocks(raw, adapter) {
+  for (const task of raw.tasks.values()) {
+    const block2 = task.stageBlock;
+    if (task.status !== "active" || !block2) continue;
+    const stage = task.tower.stages[currentStageIndex(task)];
+    if (stage?.stageId !== block2.stageId) continue;
+    const target = block2.targetStageId ?? stage.stageId;
+    const failure = task.dispatchFailure;
+    const exitDetail = failure?.signal ? ` (signal ${failure.signal})` : failure?.exitCode != null ? ` (exit ${failure.exitCode})` : "";
+    yield {
+      taskId: task.id,
+      stageId: stage.stageId,
+      action: block2.action,
+      reason: block2.source,
+      role: block2.role,
+      proposalId: stage.currentProposalId,
+      harness: adapter || null,
+      blockSeq: block2.seq,
+      targetStageId: block2.targetStageId,
+      message: block2.source === "worker-blocked" ? Array.from(block2.reason, (char) => {
+        const code6 = char.charCodeAt(0);
+        return code6 < 32 && code6 !== 9 && code6 !== 10 || code6 >= 127 && code6 <= 159 ? `\\u${code6.toString(16).padStart(4, "0")}` : char;
+      }).join("") : `Task ${task.id} stage "${stage.stageId}" (${block2.action}) stalled after ${DISPATCH_FAILURE_THRESHOLD} attempts; last outcome: ${block2.lastOutcome}${exitDetail}.`,
+      nextStep: `Verify the cause, then use reopen-stage --task ${task.id} --stage ${target} --reason <file|->.`,
+      ...block2.source === "dispatch-stalled" && {
+        attempts: DISPATCH_FAILURE_THRESHOLD,
+        threshold: DISPATCH_FAILURE_THRESHOLD,
+        lastOutcome: block2.lastOutcome
+      }
+    };
+  }
 }
 function* planTaskActions(raw, ordered, adapter, maxRejections) {
   for (const task of ordered) {
-    const stageIdx = task.tower?.stages.findIndex(
-      (stage2, i) => !stage2.skipped && !isStageConsensusValid(task, i)
-    );
-    if (stageIdx === void 0 || stageIdx < 0) continue;
+    const stageIdx = currentStageIndex(task);
+    if (stageIdx < 0) continue;
     const stage = task.tower.stages[stageIdx];
     const gate = (reason, role, fields) => ({
       reason,
@@ -26899,6 +27632,8 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
     }
     const entries = [];
     const addDispatch = (action, role) => {
+      if (task.stageBlock?.stageId === stage.stageId && task.stageBlock.action === action)
+        return;
       const bound = adapter ? resolveBoundModel(raw, adapter, role) : null;
       if (bound && !bound.bound) {
         entries.push({
@@ -26932,14 +27667,10 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
     yield { task, stageIdx, stage, stageStatus, entries };
   }
 }
-function orderedReadyTasks(raw, activeTasks) {
+function orderedReadyTasks(raw, readyTasks) {
   const leaves = [];
   const parents = [];
-  for (const task of activeTasks) {
-    if (!(task.dependsOn || []).every(
-      (id) => isTerminalStatus(raw.tasks.get(String(id))?.status)
-    ))
-      continue;
+  for (const task of readyTasks) {
     const hasIncompleteChild = getBlockingChildren(raw, task.id).some(
       (child) => !isTerminalStatus(child.status)
     );
@@ -26948,9 +27679,10 @@ function orderedReadyTasks(raw, activeTasks) {
   return [...leaves, ...parents];
 }
 function* projectTaskGates(raw, adapter) {
+  yield* projectDispatchBlocks(raw, adapter);
   if (raw.runner.paused) return;
   const active = [...raw.tasks.values()].filter(
-    (task) => task.status === "active"
+    (task) => task.status === "active" && !getIncompleteDependencies(raw, task).length
   );
   for (const plan of planTaskActions(
     raw,
@@ -26975,13 +27707,17 @@ async function computeNextAction(state, {
 } = {}) {
   const ledgerDir = ledgerPath && resolve12(ledgerPath);
   const latestSeq = state.latestSeq ?? state.eventCount ?? 0;
+  const dispatchBlocks = [...projectDispatchBlocks(state._raw, adapter)].map(
+    (item) => ({ ...item, dedupKey: buildNeedUserDedupKey(item) })
+  );
   if (state.runner?.paused) {
     return {
       kind: "paused",
       reason: state.runner.reason || "Paused by silvermoon",
       latestSeq,
       parallelizable: [],
-      needUserItems: []
+      needUserItems: dispatchBlocks,
+      dependencyBlocks: []
     };
   }
   let adapterInfo = null;
@@ -27008,7 +27744,8 @@ async function computeNextAction(state, {
         message: err.message,
         latestSeq,
         parallelizable: [],
-        needUserItems: [item]
+        needUserItems: [...dispatchBlocks, item],
+        dependencyBlocks: []
       };
     }
   }
@@ -27023,7 +27760,8 @@ async function computeNextAction(state, {
       message: "No tasks created yet. Use silvermoon create-task.",
       latestSeq,
       parallelizable: [],
-      needUserItems: []
+      needUserItems: [],
+      dependencyBlocks: []
     };
   }
   if (incomplete.length === 0) {
@@ -27036,7 +27774,8 @@ async function computeNextAction(state, {
       closedCount: allTasks.length - completedCount,
       latestSeq,
       parallelizable: [],
-      needUserItems: []
+      needUserItems: [],
+      dependencyBlocks: []
     };
   }
   const activeIncomplete = incomplete.filter((t) => t.status === "active");
@@ -27059,12 +27798,23 @@ async function computeNextAction(state, {
       backlogIds: item.backlogIds,
       latestSeq,
       parallelizable: [],
-      needUserItems: [item]
+      needUserItems: [item],
+      dependencyBlocks: []
     };
   }
   const parallelizable = [];
-  const needUserItems = [];
-  const seenNeedUserKeys = /* @__PURE__ */ new Set();
+  const needUserItems = [...dispatchBlocks];
+  const dependencyBlocks = [];
+  const readyTasks = [];
+  for (const task of activeIncomplete) {
+    const incompleteDeps = getIncompleteDependencies(state, task);
+    if (incompleteDeps.length) {
+      dependencyBlocks.push({ taskId: task.id, incompleteDeps });
+    } else {
+      readyTasks.push(task);
+    }
+  }
+  const seenNeedUserKeys = new Set(dispatchBlocks.map((item) => item.dedupKey));
   const pushNeedUser = (item) => {
     const key = buildNeedUserDedupKey(item);
     if (!seenNeedUserKeys.has(key)) {
@@ -27074,7 +27824,7 @@ async function computeNextAction(state, {
   };
   for (const plan of planTaskActions(
     state._raw,
-    orderedReadyTasks(state._raw, activeIncomplete),
+    orderedReadyTasks(state._raw, readyTasks),
     adapter,
     maxRejections
   )) {
@@ -27128,7 +27878,7 @@ async function computeNextAction(state, {
       const roleRec = state.roles.get(role);
       let roleObjectPath = null;
       if (roleRec?.cid) {
-        roleObjectPath = join22(
+        roleObjectPath = join23(
           await resolveObject(ledgerDir, roleRec.cid),
           "index.md"
         );
@@ -27140,14 +27890,14 @@ async function computeNextAction(state, {
         attachmentPaths.push({
           path: att.path,
           sourceCid: att.sourceCid,
-          fullPath: join22(attObjDir, att.path)
+          fullPath: join23(attObjDir, att.path)
         });
       }
       const currentProp = stage.currentProposalId !== null ? stage.proposals.find(
         (p) => p.proposalId === stage.currentProposalId
       ) : null;
       const currentDeliverablePath = currentProp ? await resolveObject(ledgerDir, currentProp.artifactCid) : null;
-      const wikiPath = state.wiki?.cid ? await resolveObject(ledgerDir, state.wiki.cid) : join22(ledgerDir, "wiki");
+      const wikiPath = state.wiki?.cid ? await resolveObject(ledgerDir, state.wiki.cid) : join23(ledgerDir, "wiki");
       const latestRejection = stageStatus === "rejected" ? [...stage.reviews].reverse().find((r) => r.decision === "rejected")?.reason || null : null;
       return {
         protocolVersion: 1,
@@ -27158,7 +27908,7 @@ async function computeNextAction(state, {
         taskId: task.id,
         taskTitle: task.title,
         taskDescription: task.description || "",
-        taskReadmePath: join22(ledgerDir, "tasks", task.id, "README.md"),
+        taskReadmePath: join23(ledgerDir, "tasks", task.id, "README.md"),
         stageId: stage.stageId,
         stageLabel: stage.label,
         action,
@@ -27175,8 +27925,8 @@ async function computeNextAction(state, {
         wikiCid: state.wiki?.cid || null,
         wikiPath,
         ledgerDir,
-        cliPath: join22(skillRoot, "bin", "silvermoon.mjs"),
-        workerProtocolPath: join22(
+        cliPath: join23(skillRoot, "bin", "silvermoon.mjs"),
+        workerProtocolPath: join23(
           skillRoot,
           "skills",
           "silvermoon",
@@ -27191,7 +27941,10 @@ async function computeNextAction(state, {
         upstreamArtifact,
         currentArtifactCid: currentProp?.artifactCid || null,
         currentDeliverablePath,
-        rejectionReason: latestRejection
+        rejectionReason: latestRejection,
+        ...task.latestReopen?.stageId === stage.stageId && {
+          latestReopen: task.latestReopen
+        }
       };
     };
     for (const entry of entries) {
@@ -27220,7 +27973,8 @@ async function computeNextAction(state, {
       kind: "dispatch",
       latestSeq,
       parallelizable,
-      needUserItems
+      needUserItems,
+      dependencyBlocks
     };
   }
   return {
@@ -27229,7 +27983,8 @@ async function computeNextAction(state, {
     message: needUserItems[0]?.message || "No dispatchable actions available; waiting on dependencies or user action.",
     latestSeq,
     parallelizable: [],
-    needUserItems
+    needUserItems,
+    dependencyBlocks
   };
 }
 function waitForLedgerEvent(ledgerDir, afterSeq, { timeoutMs = 0 } = {}) {
@@ -27280,8 +28035,52 @@ function waitForLedgerEvent(ledgerDir, afterSeq, { timeoutMs = 0 } = {}) {
   });
 }
 
-// src/wait-event.mjs
+// src/event-wakeup.mjs
 import { watch as watch2 } from "node:fs";
+var EVENT_POLL_MS = 250;
+function createEventWakeup(path, onWake, watchEvents = watch2) {
+  let watcher;
+  let timer;
+  let hint;
+  let closed = false;
+  function notify(changed) {
+    clearTimeout(timer);
+    onWake(changed);
+  }
+  function signal() {
+    if (closed || hint) return;
+    hint = setImmediate(() => {
+      hint = void 0;
+      notify(true);
+    });
+  }
+  function stopWatching() {
+    const active = watcher;
+    watcher = void 0;
+    active?.close();
+  }
+  try {
+    watcher = watchEvents(path, signal);
+    watcher.on("error", () => {
+      stopWatching();
+      signal();
+    });
+  } catch {
+    stopWatching();
+  }
+  return {
+    poll(delay = EVENT_POLL_MS) {
+      clearTimeout(timer);
+      if (!closed) timer = setTimeout(() => notify(false), delay);
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      clearImmediate(hint);
+      stopWatching();
+    }
+  };
+}
 
 // src/task-focus.mjs
 function parseTaskFocus(flags) {
@@ -27345,7 +28144,7 @@ function project(raw, { focus, taskId, adapter }, selected) {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
-      progress: selected.has("task-change") ? JSON.stringify(stages) : null
+      progress: selected.has("task-change") ? JSON.stringify([stages, task.latestReopen?.seq]) : null
     });
   }
   const gates = /* @__PURE__ */ new Map();
@@ -27359,7 +28158,15 @@ function project(raw, { focus, taskId, adapter }, selected) {
         role,
         harness,
         backlogChildIds,
-        rejectionCount
+        rejectionCount,
+        action,
+        blockSeq,
+        targetStageId,
+        message: message2,
+        nextStep,
+        attempts,
+        threshold,
+        lastOutcome
       } = gate;
       if (!tasks.has(taskId2)) continue;
       const key = JSON.stringify([
@@ -27370,7 +28177,9 @@ function project(raw, { focus, taskId, adapter }, selected) {
         role,
         harness,
         backlogChildIds?.sort(compareTaskIds),
-        rejectionCount
+        rejectionCount,
+        action,
+        blockSeq
       ]);
       gates.set(key, {
         taskId: taskId2,
@@ -27380,7 +28189,15 @@ function project(raw, { focus, taskId, adapter }, selected) {
         role,
         harness,
         ...backlogChildIds && { backlogChildCount: backlogChildIds.length },
-        ...rejectionCount !== void 0 && { rejectionCount }
+        ...rejectionCount !== void 0 && { rejectionCount },
+        ...blockSeq !== void 0 && {
+          action,
+          blockSeq,
+          targetStageId,
+          message: message2,
+          nextStep
+        },
+        ...attempts !== void 0 && { attempts, threshold, lastOutcome }
       });
     }
   }
@@ -27421,7 +28238,7 @@ function getTaskMatch(matches, id) {
 function compareGates(a, b) {
   return compareTaskIds(a.taskId, b.taskId) || a.stageId.localeCompare(b.stageId) || a.reason.localeCompare(b.reason) || (a.role ?? "").localeCompare(b.role ?? "");
 }
-async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunner, watchEvents = watch2 } = {}) {
+async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunner, watchEvents } = {}) {
   const deadline = options.timeoutMs ? performance.now() + options.timeoutMs : Infinity;
   const { check } = guardProjectAccess(ledgerDir);
   const selected = new Set(options.on);
@@ -27431,9 +28248,8 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
   let raw;
   let previous;
   let armed = false;
-  let watcher;
+  let wakeup;
   let wake;
-  let timer;
   function scan() {
     check();
     const events = readEvents(ledgerDir);
@@ -27516,42 +28332,625 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
   try {
     let result = scan();
     if (result.changed) return result;
-    try {
-      watcher = watchEvents(getEventsDir(ledgerDir), () => wake?.());
-      watcher.on("error", () => {
-        watcher.close();
-        watcher = void 0;
-        wake?.();
-      });
-    } catch {
-    }
+    wakeup = createEventWakeup(
+      getEventsDir(ledgerDir),
+      () => wake?.(),
+      watchEvents
+    );
     while (true) {
       const expired = performance.now() >= deadline;
       result = scan();
       if (result.changed || expired) return result;
       await new Promise((resolve13) => {
         wake = resolve13;
-        timer = setTimeout(
-          resolve13,
-          Math.min(250, Math.max(0, deadline - performance.now()))
+        wakeup.poll(
+          Math.min(EVENT_POLL_MS, Math.max(0, deadline - performance.now()))
         );
       });
-      clearTimeout(timer);
       wake = void 0;
     }
   } finally {
-    clearTimeout(timer);
-    watcher?.close();
+    wakeup?.close();
   }
+}
+
+// src/read-regular-file.mjs
+import {
+  closeSync as closeSync6,
+  constants as constants5,
+  fstatSync as fstatSync3,
+  lstatSync as lstatSync13,
+  openSync as openSync6,
+  readFileSync as readFileSync13,
+  readSync as readSync3
+} from "node:fs";
+function readRegularFile(path, { optional = false, limit: limit2 } = {}) {
+  const entry = lstatSync13(path, { bigint: true, throwIfNoEntry: !optional });
+  if (!entry) return null;
+  if (!entry.isFile()) throw new Error("Expected a regular file.");
+  const fd = openSync6(
+    path,
+    constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0) | (constants5.O_NONBLOCK ?? 0)
+  );
+  try {
+    const opened = fstatSync3(fd, { bigint: true });
+    const current = lstatSync13(path, { bigint: true });
+    if (!opened.isFile() || !current.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
+      throw new Error("File changed during open.");
+    }
+    if (limit2 === void 0) return readFileSync13(fd);
+    if (opened.size > limit2) throw new Error("File is too large.");
+    const bytes = Buffer.alloc(limit2 + 1);
+    let length6 = 0;
+    while (length6 < bytes.length) {
+      const count = readSync3(fd, bytes, length6, bytes.length - length6, null);
+      if (!count) return bytes.subarray(0, length6);
+      length6 += count;
+    }
+    throw new Error("File is too large.");
+  } finally {
+    closeSync6(fd);
+  }
+}
+
+// src/status-server.mjs
+import { createHash as createHash4, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { isIP, SocketAddress } from "node:net";
+
+// src/status-projects.mjs
+import { lstatSync as lstatSync14, readdirSync as readdirSync9, realpathSync as realpathSync8 } from "node:fs";
+import { basename as basename7, dirname as dirname11, join as join24, relative as relative4 } from "node:path";
+function directoryIdentity(path) {
+  const stat = lstatSync14(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory() || relative4(path, realpathSync8(path))) return null;
+  return `${stat.dev}:${stat.ino}`;
+}
+function discoverRoot(projectsDir) {
+  let parent;
+  try {
+    parent = realpathSync8(dirname11(projectsDir));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  const path = join24(parent, basename7(projectsDir));
+  const identity7 = directoryIdentity(path);
+  if (!identity7) {
+    if (!lstatSync14(path, { throwIfNoEntry: false })) return null;
+    throw new Error("Invalid projects directory.");
+  }
+  const names = readdirSync9(path);
+  if (directoryIdentity(path) !== identity7) {
+    throw new Error("Projects directory changed during discovery.");
+  }
+  return { path, identity: identity7, names, configuredParent: dirname11(projectsDir) };
+}
+function candidate(root, slug) {
+  const path = join24(root.path, slug);
+  const ledgerIdentity2 = directoryIdentity(path);
+  if (!ledgerIdentity2) return null;
+  const eventsDir = getEventsDir(path);
+  const eventsIdentity = directoryIdentity(eventsDir);
+  if (!eventsIdentity) return null;
+  return {
+    slug,
+    path,
+    eventsDir,
+    configuredParent: root.configuredParent,
+    identity: `${root.identity}/${ledgerIdentity2}/${eventsIdentity}`,
+    restoring: Boolean(
+      lstatSync14(join24(path, RESTORE_MARKER), { throwIfNoEntry: false })
+    )
+  };
+}
+function discoverProjects(projectsDir) {
+  const root = discoverRoot(projectsDir);
+  const projects = /* @__PURE__ */ new Map();
+  for (const slug of root?.names.sort() ?? []) {
+    try {
+      assertArchiveSlug(slug);
+    } catch {
+      continue;
+    }
+    try {
+      const project2 = candidate(root, slug);
+      if (project2) projects.set(slug, project2);
+    } catch {
+      projects.set(slug, null);
+    }
+  }
+  return projects;
+}
+function findStatusProject(projectsDir, slug) {
+  const root = discoverRoot(projectsDir);
+  return root?.names.includes(slug) ? candidate(root, slug) : null;
+}
+function readCompleteSegment(path, current) {
+  const bytes = readRegularFile(path, { optional: current });
+  if (!bytes?.length) return [];
+  const end = bytes.lastIndexOf(10) + 1;
+  if (!current && end !== bytes.length)
+    throw new Error("Incomplete sealed segment.");
+  return parseJsonl(decodeStrictUtf8(bytes.subarray(0, end)), path);
+}
+function fingerprint({ path, eventsDir }) {
+  return JSON.stringify(
+    [
+      eventsDir,
+      getCurrentSegmentPath(path),
+      join24(path, PROJECT_IDENTITY_FILE),
+      ...listSealedSegments(path).map((segment) => segment.path)
+    ].map((file) => {
+      const stat = lstatSync14(file, { bigint: true, throwIfNoEntry: false });
+      return [
+        basename7(file),
+        stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+      ];
+    })
+  );
+}
+function sampleStatusProject(project2, previous, {
+  dirty = false,
+  minimumSeq = previous?.latestSeq ?? 0,
+  sampleRunner = inspectRunner
+} = {}) {
+  const { path, slug, identity: identity7 } = project2;
+  function checkIdentity() {
+    const rootPath = dirname11(path);
+    const rootIdentity = directoryIdentity(rootPath);
+    if (relative4(dirname11(rootPath), realpathSync8(project2.configuredParent)) || !rootIdentity || candidate({ path: rootPath, identity: rootIdentity }, slug)?.identity !== identity7) {
+      throw new Error("Project directory changed while sampling.");
+    }
+  }
+  checkIdentity();
+  const { check } = guardProjectAccess(path);
+  const before = fingerprint(project2);
+  let ledger = previous?.ledger;
+  let verified = previous?.fingerprint ?? null;
+  if (!ledger || dirty || verified !== before) {
+    const events = readEvents(path, { readSegment: readCompleteSegment });
+    let state = reduceEvents(events);
+    const bytes = readRegularFile(join24(path, PROJECT_IDENTITY_FILE), {
+      optional: true,
+      limit: 4096
+    });
+    if (bytes)
+      state = validateProjectIdentity(
+        slug,
+        state,
+        JSON.parse(decodeStrictUtf8(bytes))
+      );
+    if (state.project?.slug !== slug)
+      throw new Error("Invalid project identity.");
+    ledger = { latestSeq: state.latestSeq, runner: state.runner };
+    verified = before === fingerprint(project2) ? before : null;
+  }
+  if (ledger.latestSeq < minimumSeq) {
+    throw new Error("Ledger head moved backwards.");
+  }
+  const { status, running, paused, diagnostic, pid, startedAt } = sampleRunner(
+    path,
+    ledger.runner
+  );
+  check();
+  checkIdentity();
+  return {
+    ledger,
+    fingerprint: verified,
+    latestSeq: ledger.latestSeq,
+    runner: { status, running, paused, diagnostic },
+    runnerKey: JSON.stringify([
+      status,
+      running,
+      paused,
+      diagnostic,
+      pid,
+      startedAt
+    ])
+  };
+}
+
+// src/status-hub.mjs
+function createStatusHub(projectsDir, { watchEvents, sampleRunner, discoveryMs = 2e3, heartbeatMs = 15e3 } = {}) {
+  const subscribers = /* @__PURE__ */ new Set();
+  const observers = /* @__PURE__ */ new Map();
+  let discoveryTimer;
+  let heartbeat;
+  let available = true;
+  function broadcast(frame) {
+    for (const subscriber of subscribers) subscriber.send(frame);
+  }
+  function emit(type, payload) {
+    broadcast(`event: ${type}
+data: ${JSON.stringify(payload)}
+
+`);
+  }
+  function projectEvent(slug, state) {
+    emit("project", { slug, state });
+  }
+  function stop() {
+    clearInterval(discoveryTimer);
+    clearInterval(heartbeat);
+    for (const observer of observers.values()) observer.wakeup?.close();
+    observers.clear();
+    available = true;
+  }
+  function remove(subscriber) {
+    if (subscribers.delete(subscriber) && subscribers.size === 0) stop();
+  }
+  function add(project2, announce, baselineNotices) {
+    const { slug, eventsDir } = project2;
+    const observer = {
+      project: project2,
+      wakeup: null,
+      previous: null,
+      unavailable: false
+    };
+    observers.set(slug, observer);
+    function scan(dirty, initial = false) {
+      let next;
+      try {
+        next = sampleStatusProject(project2, observer.previous, {
+          dirty: dirty || observer.unavailable,
+          sampleRunner
+        });
+      } catch {
+        if (!observer.unavailable) {
+          observer.unavailable = true;
+          if (initial && baselineNotices) baselineNotices.push(slug);
+          else projectEvent(slug, "unavailable");
+        }
+        return;
+      }
+      const previous = observer.previous;
+      observer.previous = next;
+      if (observer.unavailable) {
+        observer.unavailable = false;
+        projectEvent(slug, "recovered");
+      }
+      if (!previous) return;
+      for (let seq = previous.latestSeq + 1; seq <= next.latestSeq && subscribers.size; seq++) {
+        emit("ledger", { slug, seq });
+      }
+      if (previous.runnerKey !== next.runnerKey) {
+        emit("runner", {
+          slug,
+          latestSeq: next.latestSeq,
+          runner: next.runner
+        });
+      }
+    }
+    if (announce) projectEvent(slug, "added");
+    if (!subscribers.size) return;
+    scan(true, true);
+    if (!subscribers.size) return;
+    observer.wakeup = createEventWakeup(
+      eventsDir,
+      (dirty) => {
+        if (observers.get(slug) !== observer) return;
+        scan(dirty);
+        observer.wakeup.poll();
+      },
+      watchEvents
+    );
+    observer.wakeup.poll(0);
+  }
+  function discover(baselineNotices) {
+    let projects;
+    try {
+      projects = discoverProjects(projectsDir);
+    } catch {
+      if (available) {
+        available = false;
+        if (!baselineNotices) emit("discovery", { available });
+      }
+      return;
+    }
+    if (!available) {
+      available = true;
+      emit("discovery", { available });
+    }
+    for (const [slug, observer] of observers) {
+      if (!projects.has(slug) || projects.get(slug) && projects.get(slug).identity !== observer.project.identity) {
+        observer.wakeup?.close();
+        observers.delete(slug);
+        projectEvent(slug, "removed");
+      }
+    }
+    for (const [slug, project2] of projects) {
+      if (!subscribers.size) break;
+      if (project2 && !project2.restoring && !observers.has(slug)) {
+        add(project2, !baselineNotices, baselineNotices);
+      }
+    }
+  }
+  return {
+    get size() {
+      return subscribers.size;
+    },
+    knownHead({ slug, identity: identity7 }) {
+      const observer = observers.get(slug);
+      if (observer?.project.identity === identity7) {
+        return observer.previous?.latestSeq;
+      }
+      return void 0;
+    },
+    subscribe(subscriber) {
+      subscribers.add(subscriber);
+      if (subscribers.size === 1) {
+        const baselineNotices = [];
+        discover(baselineNotices);
+        discoveryTimer = setInterval(discover, discoveryMs);
+        heartbeat = setInterval(
+          () => broadcast(": keepalive\n\n"),
+          heartbeatMs
+        );
+        subscriber.send(": ready\n\n");
+        if (!available) emit("discovery", { available });
+        for (const slug of baselineNotices) projectEvent(slug, "unavailable");
+      } else {
+        subscriber.send(": ready\n\n");
+      }
+    },
+    remove,
+    close() {
+      for (const subscriber of subscribers) subscriber.end();
+      subscribers.clear();
+      stop();
+    }
+  };
+}
+
+// src/status-server.mjs
+var MAX_TOKEN_BYTES = 4096;
+var bearerToken = /^[A-Za-z0-9._~+/-]+=*$/;
+var responseHeaders = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff"
+};
+function validBearerToken(token) {
+  return token.length <= MAX_TOKEN_BYTES && bearerToken.exec(token)?.[0] === token;
+}
+function digestToken(token) {
+  return createHash4("sha256").update(token).digest();
+}
+function isAuthorized(request, tokenDigest) {
+  if (!tokenDigest) return true;
+  const headers = request.headersDistinct.authorization;
+  if (headers?.length !== 1 || headers[0].length > MAX_TOKEN_BYTES + 32)
+    return false;
+  const token = /^Bearer +(\S+)$/i.exec(headers[0])?.[1];
+  return token !== void 0 && validBearerToken(token) && timingSafeEqual(tokenDigest, digestToken(token));
+}
+function normalizeIp(ip) {
+  return new SocketAddress({
+    address: ip,
+    family: isIP(ip) === 6 ? "ipv6" : "ipv4"
+  }).address;
+}
+function isLoopback(ip) {
+  return isIP(ip) === 6 ? normalizeIp(ip) === "::1" : ip.startsWith("127.");
+}
+function authority(value, local, port) {
+  const match = /^(\[[0-9a-f:.]+\]|localhost|[0-9.]+)(?::([0-9]+))?$/i.exec(
+    value ?? ""
+  );
+  if (!match || Number(match[2] ?? 80) !== port) return null;
+  const name6 = match[1].toLowerCase();
+  if (name6 === "localhost") return isLoopback(local) ? name6 : null;
+  const ip = name6.startsWith("[") ? name6.slice(1, -1) : name6;
+  if (!isIP(ip) || normalizeIp(ip) !== normalizeIp(local)) return null;
+  return normalizeIp(ip);
+}
+function sameOrigin(request) {
+  const { localAddress, localPort } = request.socket;
+  const { host, origin } = request.headersDistinct;
+  if (!localAddress || host?.length !== 1) return false;
+  const target = authority(host[0], localAddress, localPort);
+  if (!target || origin?.length > 1) return false;
+  if (!origin) return true;
+  const source = /^http:\/\/([^/]+)$/.exec(origin[0])?.[1];
+  return authority(source, localAddress, localPort) === target;
+}
+function json(response, status, value, headers) {
+  response.writeHead(status, {
+    ...responseHeaders,
+    "Content-Type": "application/json; charset=utf-8",
+    ...headers
+  });
+  response.end(JSON.stringify(value));
+}
+function fail(response, status, code6, headers) {
+  json(response, status, { ok: false, error: { code: code6 } }, headers);
+}
+function route(target) {
+  if (!target?.startsWith("/") || !/^[!-~]+$/.test(target) || /[?#\\]/.test(target) || target.includes("//") || target !== "/" && target.endsWith("/") || /(?:^|\/)\.{1,2}(?:\/|$)/.test(target))
+    return null;
+  if (target === "/api/health") return { name: "health" };
+  if (target === "/api/projects") return { name: "projects" };
+  if (target === "/api/events") return { name: "events" };
+  if (target.startsWith("/api/projects/")) {
+    const match = /^\/api\/projects\/([^/]+)\/status$/.exec(target);
+    if (!match)
+      return /^\/api\/projects\/[^/%]+\/[^/%]+$/.test(target) ? { name: "unknown" } : null;
+    try {
+      return {
+        name: "status",
+        slug: assertArchiveSlug(decodeURIComponent(match[1]))
+      };
+    } catch {
+      return null;
+    }
+  }
+  return target.includes("%") ? null : { name: "unknown" };
+}
+async function startStatusServer({
+  host = "127.0.0.1",
+  port = 8787,
+  tokenDigest,
+  projectsDir,
+  observers,
+  onError
+}) {
+  const hub = createStatusHub(projectsDir, observers);
+  const sockets = /* @__PURE__ */ new Set();
+  const streaming = /* @__PURE__ */ new Set();
+  let closing;
+  function subscribe(request, response) {
+    if (hub.size >= 64) return fail(response, 503, "BUSY");
+    const socket = request.socket;
+    const subscriber = {
+      send(frame) {
+        try {
+          if (response.write(frame)) return;
+        } catch {
+        }
+        unsubscribe();
+        response.destroy();
+      },
+      end() {
+        unsubscribe();
+        response.end();
+      }
+    };
+    function unsubscribe() {
+      hub.remove(subscriber);
+      request.off("aborted", unsubscribe);
+    }
+    response.once("close", unsubscribe);
+    response.once("error", unsubscribe);
+    request.once("aborted", unsubscribe);
+    streaming.add(socket);
+    response.writeHead(200, {
+      ...responseHeaders,
+      "Content-Type": "text/event-stream; charset=utf-8",
+      Connection: "close"
+    });
+    hub.subscribe(subscriber);
+  }
+  function handle(request, response) {
+    if (streaming.has(request.socket)) return request.socket.destroy();
+    response.once("error", () => response.destroy());
+    const headers = request.headersDistinct;
+    const invalidFraming = request.httpVersion !== "1.1" || headers.expect || headers["transfer-encoding"] || headers["content-length"] && (headers["content-length"].length !== 1 || headers["content-length"][0] !== "0");
+    const closeHeaders = invalidFraming ? { Connection: "close" } : void 0;
+    if (!isAuthorized(request, tokenDigest)) {
+      return fail(response, 401, "UNAUTHORIZED", {
+        ...closeHeaders,
+        "WWW-Authenticate": "Bearer"
+      });
+    }
+    if (!sameOrigin(request))
+      return fail(response, 403, "FORBIDDEN", closeHeaders);
+    if (invalidFraming)
+      return fail(response, 400, "INVALID_REQUEST", closeHeaders);
+    if (request.method !== "GET") {
+      return fail(response, 405, "METHOD_NOT_ALLOWED", { Allow: "GET" });
+    }
+    if (closing) return fail(response, 503, "BUSY", { Connection: "close" });
+    const target = route(request.url);
+    if (!target) return fail(response, 400, "INVALID_REQUEST");
+    switch (target.name) {
+      case "health":
+        return json(response, 200, { ok: true });
+      case "events":
+        return subscribe(request, response);
+      case "projects": {
+        let projects;
+        try {
+          projects = [...discoverProjects(projectsDir).values()].filter((project2) => project2 && !project2.restoring).map(({ slug }) => ({ slug }));
+        } catch {
+          return fail(response, 503, "DISCOVERY_UNAVAILABLE");
+        }
+        return json(response, 200, { ok: true, projects });
+      }
+      case "status": {
+        const { slug } = target;
+        let status;
+        try {
+          const project2 = findStatusProject(projectsDir, slug);
+          if (project2) {
+            status = sampleStatusProject(project2, null, {
+              minimumSeq: hub.knownHead(project2)
+            });
+          }
+        } catch {
+          return fail(response, 503, "PROJECT_UNAVAILABLE");
+        }
+        if (!status) return fail(response, 404, "NOT_FOUND");
+        const { latestSeq, runner } = status;
+        return json(response, 200, { ok: true, slug, latestSeq, runner });
+      }
+      default:
+        return fail(response, 404, "NOT_FOUND");
+    }
+  }
+  function requestHandler(request, response) {
+    try {
+      handle(request, response);
+    } catch {
+      if (response.headersSent) response.destroy();
+      else fail(response, 500, "INTERNAL_ERROR");
+    }
+  }
+  const server = createServer(
+    {
+      maxHeaderSize: 8192,
+      headersTimeout: 1e4,
+      requestTimeout: 1e4,
+      connectionsCheckingInterval: 1e3
+    },
+    requestHandler
+  );
+  server.on("checkContinue", requestHandler);
+  server.on("checkExpectation", requestHandler);
+  server.on("upgrade", (_request, socket) => socket.destroy());
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => {
+      sockets.delete(socket);
+      streaming.delete(socket);
+    });
+  });
+  await new Promise((resolve13, reject) => {
+    server.once("error", reject);
+    server.listen({ host, port, ipv6Only: isIP(host) === 6 }, () => {
+      server.off("error", reject);
+      resolve13();
+    });
+  });
+  server.on("error", () => {
+    onError?.();
+    void close();
+  });
+  function close() {
+    closing ??= new Promise((resolve13) => {
+      const deadline = setTimeout(() => {
+        for (const socket of sockets) socket.destroy();
+      }, 5e3);
+      server.close(() => {
+        clearTimeout(deadline);
+        resolve13();
+      });
+      hub.close();
+      server.closeIdleConnections();
+    });
+    return closing;
+  }
+  return { address: server.address(), close };
 }
 export {
   BUILTIN_ADAPTER_NAMES,
   CURRENT_SEGMENT_FILENAME,
   DEFAULT_SEGMENT_SIZE,
+  DISPATCH_FAILURE_THRESHOLD,
   EVENTS_DIRNAME,
   EVENT_SCHEMA_VERSION,
   KNOWN_EVENT_TYPES,
   LEDGER_LOCK_FILENAME,
+  MAX_TOKEN_BYTES,
   OBJECTS_DIRNAME,
   PROJECT_IDENTITY_FILE,
   RESERVED_DELIVERABLE_NAMES,
@@ -27574,6 +28973,7 @@ export {
   applyProjectIdentity,
   approveStage,
   archiveProject,
+  assertDependencyTargets,
   assertDisjoint,
   assertLedgerInitialized,
   assertSafeCid,
@@ -27582,8 +28982,10 @@ export {
   assertWorktreeIdle,
   atomicWriteFile,
   atomicWriteSync,
+  blockStage,
   cleanupDraftDir,
   cleanupResidualTempFiles,
+  clearActiveDispatch,
   clearWorktreeInUse,
   closeTask,
   commitContextFromDraft,
@@ -27600,6 +29002,8 @@ export {
   countTaskTags,
   createEmptyRawState,
   createTask,
+  currentStageIndex,
+  currentWorkerAction,
   deactivateTask,
   decodeStrictUtf8,
   defineRole,
@@ -27607,6 +29011,7 @@ export {
   deriveStageStatus,
   deserializeRawState,
   detectJointDependencyCycle,
+  digestToken,
   ensureValidBundle,
   ensureValidStageBundle,
   exportPreset,
@@ -27621,10 +29026,10 @@ export {
   getDirectiveDispatchState,
   getEffectiveWaitStageIndex,
   getEventsDir,
-  getFlagArray,
   getFlagBool,
   getFlagInt,
   getFlagString,
+  getIncompleteDependencies,
   getLatestSeq,
   getLedgerLockPath,
   getMaxRelevantDirectiveSeq,
@@ -27637,7 +29042,6 @@ export {
   getSnapshotsDir,
   getStrictOptionalString,
   getTaskBranchName,
-  getTaskTagList,
   getTaskWorktreeMetaPath,
   getTaskWorktreePath,
   getUserConfigPath,
@@ -27656,6 +29060,7 @@ export {
   isCanonicalTaskId,
   isConfirmedRunner,
   isLedgerInitialized,
+  isLoopback,
   isStageConsensusValid,
   isTerminalStatus,
   listAvailablePresets,
@@ -27678,6 +29083,7 @@ export {
   parseArgs,
   parseFrontmatter,
   parseInteractionExpectedCid,
+  parseJsonl,
   parseJsonlFile,
   parseRoleSkillIssue,
   parseTaskFocus,
@@ -27697,14 +29103,19 @@ export {
   readEvents,
   readEventsAfter,
   readLatestSnapshot,
+  readRegularFile,
+  readRepeatableOptions,
   readTextInputs,
   readUserConfig,
   readUserSoulFile,
   readWorktreeRecord,
   recommendModel,
   reduceEvents,
+  registerActiveDispatch,
   rejectStage,
+  reopenStage,
   repository,
+  requireEditableDependencyTask,
   requireLedger,
   resolveAdapter,
   resolveBoundModel,
@@ -27732,11 +29143,15 @@ export {
   setRoleModel,
   setSoul,
   setStageApprovers,
+  setTaskDeps,
   setTower,
   setWorkspace,
+  settleWorkerDispatch,
   showInteractionDocument,
   slugifyProjectName,
   splitFrontmatter,
+  stageReopenInfo,
+  startStatusServer,
   storageError,
   storagePathIssues,
   storeObject,
@@ -27746,9 +29161,13 @@ export {
   transact,
   updateStage,
   updateWiki,
+  validBearerToken,
+  validateBlockTarget,
   validateDeliverableName,
+  validateProjectIdentity,
   validateRoleId,
   validateStageId,
+  validateStageReason,
   validateTowerSpec,
   verifyWorktree,
   waitForLedgerEvent,

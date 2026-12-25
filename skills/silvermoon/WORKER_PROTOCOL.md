@@ -87,11 +87,12 @@ tasks and prior evidence before filing; on retry reuse an existing ID.
 
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
-> `reject-stage --reason`) accept a UTF-8 file path or `-` (stdin) only — never
-> inline text. At most **one** option per command invocation may use `-`
-> (stdin). On Windows PowerShell, avoid double quotes for Markdown containing
-> backticks; write a UTF-8 file or enable UTF-8 pipe output and pipe a multiline
-> single-quoted here-string (closing `'@` must start at column 1):
+> `reject-stage --reason`, `block-stage --reason`) accept a UTF-8 file path or
+> `-` (stdin) only — never inline text. At most **one** option per command
+> invocation may use `-` (stdin). On Windows PowerShell, avoid double quotes for
+> Markdown containing backticks; write a UTF-8 file or enable UTF-8 pipe output
+> and pipe a multiline single-quoted here-string (closing `'@` must start at
+> column 1):
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -141,7 +142,33 @@ Preserve `backticks`, $var, and multiline **Markdown**.
   prompt visibility. Workers cannot run Master-only `retire-directive` or
   `close-task`; closed tasks are not re-dispatched.
 
+  If your current proposal or review cannot continue without outside
+  intervention, report it from the live dispatch:
+
+  ```sh
+  silvermoon worker --as dev --ledger ./ledger block-stage --task 1 --stage work --reason blocker.md
+  ```
+
+  An optional `--target-stage <stage>` suggests reopening this stage or a valid,
+  non-skipped upstream stage. The report immediately blocks the dispatched
+  action and appears in `show-status` and `wait-event --on need-user`. It does
+  not reject a proposal, reopen work, or run Git commands. Stop that action
+  after reporting; do not submit a proposal or review from the same dispatch.
+  Use non-blank UTF-8 text up to 4096 bytes; the immutable ledger retains the
+  reason, so omit secrets and raw logs. Only the Master can use `reopen-stage`.
+  Use an ordinary rejection, not a block report, when your assigned review can
+  conclude that a proposal needs rework.
+
 ## 7. File-Task-on-Discovery
+
+Worker 多值选项每次只接收一个值。`create-task` 的 `--tags`、`--depends-on`
+和 `--related`，`enable-stage` 的 `--stage`，以及 `add-approver` 的
+`--approver` 均可重复传入；`add-approver --stage` 仍为单值。
+在 Windows PowerShell 中也请逐项写选项名，不要使用逗号列表（即使加引号）。
+
+```sh
+silvermoon worker --as dev --ledger ledger create-task --title "Update docs" --tags api --tags docs --related 1 --related 2
+```
 
 - Section 3 takes precedence for review findings and rework. Outside review,
   record independent reproducible defects that will not be fixed in the current
