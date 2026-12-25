@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { atomicWriteSync } from "./atomic-write.mjs";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
@@ -132,7 +132,7 @@ export function preparePreferencesUpdate(options = {}) {
           action,
           "WRITE_FAILED",
           cause?.cleanupError
-            ? `${cause.code}: could not remove staging file ${cause.stagingPath} (${cause.cleanupError.code}).`
+            ? `${cause.code}: could not remove staging file ${basename(cause.stagingPath)} from the preferences directory (${cause.cleanupError.code}).`
             : "Check directory permissions and free space, then retry.",
         );
         throw Object.assign(error, { cause });
