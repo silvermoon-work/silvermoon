@@ -55,6 +55,16 @@ export function composeDispatchPrompt(pkt) {
     if (contract.instructions) {
       lines.push(`- **Review Instructions**: ${contract.instructions}`);
     }
+    if (
+      pkt.action === "review" &&
+      contract.byRole &&
+      Object.hasOwn(contract.byRole, pkt.role)
+    ) {
+      const focus = contract.byRole[pkt.role];
+      if (typeof focus === "string" && focus.trim()) {
+        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
+      }
+    }
   }
 
   lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
@@ -72,6 +82,7 @@ export function composeDispatchPrompt(pkt) {
   if (pkt.action === "propose") {
     lines.push(
       `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`,
+      "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available.",
     );
   } else {
     lines.push(
@@ -79,6 +90,7 @@ export function composeDispatchPrompt(pkt) {
     );
   }
   lines.push(
+    "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
     `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
   );
   lines.push(

@@ -694,7 +694,10 @@ async function importPresetImpl({
         }
       }
       const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
-      const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+      const towerSpec = normalizeTowerSpec(remapped, {
+        templateCid: st.cid,
+        roleRenameMap: renameMap,
+      });
       await validateTowerSpec(towerSpec, {
         roles: mergedRoles,
         ledgerDir: absLedger,

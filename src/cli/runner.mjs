@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { collectUsage } from "../adapter-usage.mjs";
+import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
@@ -176,7 +178,7 @@ function spawnAdapter(adapterInfo, pkt, childEnv) {
   });
 }
 
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
+function classifyDispatchOutcome(pkt, eventsAfter, diagnostic) {
   const expectedTypes =
     pkt.action === "propose"
       ? new Set(["stage.proposed"])
@@ -196,19 +198,15 @@ function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
     };
   }
 
-  const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
   if (
-    combinedErr.includes("STALE_DISPATCH") ||
+    diagnostic.stale ||
     eventsAfter.some(
       (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId,
     )
   ) {
     return { outcome: "stale", matchedEvent: null };
   }
-  if (
-    combinedErr.includes("CHILDREN_INCOMPLETE") ||
-    combinedErr.includes("CONFLICT")
-  ) {
+  if (diagnostic.blocked) {
     return { outcome: "blocked", matchedEvent: null };
   }
   return { outcome: "failed", matchedEvent: null };
@@ -366,6 +364,11 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     const summary = await withExclusiveLock(
       runnerLockPath,
       async () => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID,
+        );
         const dispatches = [];
         const reportedNeedUserKeys = new Set();
         const failedTaskIds = new Set();
@@ -472,6 +475,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
                 throw err;
               }
+              telemetry.reserve(batch.length);
               return batch.map((pkt) =>
                 spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage)),
               );
@@ -486,38 +490,57 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
-                  clearWorktreeInUse(ledgerDir, pkt),
-                );
-              }
-              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
-              const classification = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes,
+              const { diagnostic, ...usage } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
+                pkt.dispatchId,
+                runRes.signal !== null ||
+                  runRes.status !== 0 ||
+                  runRes.error !== null,
+                adapterInfo.source === "builtin",
               );
-              const record = {
-                dispatchId: pkt.dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
+                  await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
+                    clearWorktreeInUse(ledgerDir, pkt),
+                  );
+                }
+                const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
+                classification = classifyDispatchOutcome(
+                  pkt,
+                  eventsAfter,
+                  diagnostic,
+                );
+                if (
+                  classification.outcome === "failed" ||
+                  classification.outcome === "blocked"
+                ) {
+                  failedTaskIds.add(
+                    `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
+                  );
+                }
+              } finally {
+                record = telemetry.record(steps - batch.length + i, {
+                  dispatchId: pkt.dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage,
+                });
+              }
+              return {
+                ...record,
                 model: pkt.model,
-                outcome: classification.outcome,
                 matchedEvent: classification.matchedEvent,
-                exitCode: runRes.status,
                 error: runRes.error ? runRes.error.message : null,
               };
-              if (
-                classification.outcome === "failed" ||
-                classification.outcome === "blocked"
-              ) {
-                failedTaskIds.add(
-                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
-                );
-              }
-              return record;
             }),
           );
 
@@ -542,6 +565,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          ...telemetry.close(),
           ...(storageWarnings.length > 0 && { storageWarnings }),
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };

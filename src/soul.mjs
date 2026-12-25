@@ -20,7 +20,7 @@ function normalizeSoulText(text) {
   return text.replace(/\r\n?/g, "\n").trim();
 }
 
-function isRegularSoulFile(path) {
+export function isRegularSoulFile(path) {
   try {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) {
@@ -42,15 +42,9 @@ function isRegularSoulFile(path) {
   }
 }
 
-export function readUserSoulFile(path) {
+function readSoul(path, read) {
   try {
-    if (!isRegularSoulFile(path)) {
-      return { path, present: false, active: false, effective: "" };
-    }
-    const effective = normalizeSoulText(
-      decodeStrictUtf8(readFileSync(path), `Soul file ${path}`),
-    );
-    return { path, present: true, active: effective.length > 0, effective };
+    return read();
   } catch (err) {
     if (
       err?.code === "SOUL_SYMLINK_FORBIDDEN" ||
@@ -65,19 +59,44 @@ export function readUserSoulFile(path) {
   }
 }
 
-function atomicWriteSoulFile(path, content) {
-  isRegularSoulFile(path);
-  mkdirSync(dirname(path), { recursive: true });
-  atomicWriteSync(path, content, { mode: 0o600 });
+export function readSoulBytes(
+  path,
+  present = readSoul(path, () => isRegularSoulFile(path)),
+) {
+  return present ? readSoul(path, () => readFileSync(path)) : null;
 }
 
-function removeSoulFileIfExists(path) {
-  if (!isRegularSoulFile(path)) return;
-  try {
-    unlinkSync(path);
-  } catch (err) {
-    if (err?.code !== "ENOENT") throw err;
+export function soulView(path, bytes) {
+  if (bytes === null) {
+    return { path, present: false, active: false, effective: "" };
   }
+  const effective = readSoul(path, () =>
+    normalizeSoulText(decodeStrictUtf8(bytes, `Soul file ${path}`)),
+  );
+  return { path, present: true, active: effective.length > 0, effective };
+}
+
+export function readUserSoulFile(path) {
+  return soulView(path, readSoulBytes(path));
+}
+
+export function soulReplacement(text) {
+  const body = normalizeSoulText(text);
+  return body ? `${body}\n` : null;
+}
+
+export function commitSoul(path, content, present) {
+  if (content !== null) {
+    mkdirSync(dirname(path), { recursive: true });
+    atomicWriteSync(path, content, { mode: 0o600 });
+  } else if (present) {
+    try {
+      unlinkSync(path);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+  }
+  return { path, cleared: content === null };
 }
 
 export function resolveSoul() {
@@ -115,12 +134,9 @@ export function setSoul(options = {}) {
   }
 
   const path = getUserSoulPath();
-  const body = clear ? "" : normalizeSoulText(text);
-  if (!body) {
-    removeSoulFileIfExists(path);
-    return { path, cleared: true };
-  }
-
-  atomicWriteSoulFile(path, `${body}\n`);
-  return { path, cleared: false };
+  return commitSoul(
+    path,
+    clear ? null : soulReplacement(text),
+    isRegularSoulFile(path),
+  );
 }

@@ -2,8 +2,24 @@ export * from "./cid.mjs";
 export * from "./objects.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
-export * from "./soul.mjs";
-export * from "./preferences.mjs";
+export {
+  SOUL_FILENAME,
+  getUserSoulPath,
+  readUserSoulFile,
+  resolveSoul,
+  setSoul,
+} from "./soul.mjs";
+export {
+  preferencesError,
+  preparePreferencesUpdate,
+  resolvePreferences,
+  setPreferences,
+} from "./preferences.mjs";
+export {
+  parseInteractionExpectedCid,
+  prepareInteractionDocumentUpdate,
+  showInteractionDocument,
+} from "./interaction-documents.mjs";
 export * from "./doctor.mjs";
 export * from "./validate.mjs";
 export * from "./tower.mjs";
