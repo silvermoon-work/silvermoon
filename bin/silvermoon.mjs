@@ -43,6 +43,7 @@ import {
   matchesTaskFocus,
   parseArgs as parseArgs4,
   parseInteractionExpectedCid,
+  parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
@@ -72,6 +73,7 @@ import {
   setRoleModel,
   setStageApprovers as setStageApprovers2,
   setTaskDeps,
+  setTaskPriority,
   setTower,
   setWorkspace,
   showInteractionDocument,
@@ -750,7 +752,7 @@ async function observeContendedRunner(observe) {
     await delay(Math.min(25, remaining));
   }
 }
-async function runRunnerCli(argv = process.argv.slice(2)) {
+async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } = {}) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -908,6 +910,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
+          if (onBeforeBatchLock) await onBeforeBatchLock(next.latestSeq, batch);
           const preconditions = batch.map(
             (pkt) => dispatchPreconditions(pkt, next.latestSeq)
           );
@@ -1304,6 +1307,7 @@ function statusTaskView(next, tasks, focused) {
 import { resolve as resolve2 } from "node:path";
 import {
   approveStage,
+  assertMasterTaskPriority,
   blockStage,
   cleanupDraftDir,
   withProjectWriter,
@@ -1372,6 +1376,7 @@ Commands:
                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -1480,6 +1485,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -1549,6 +1555,8 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "create-task": {
+        if (Object.hasOwn(flags, "priority"))
+          assertMasterTaskPriority(role, true);
         const res = await createTask({
           ledgerDir,
           actor: role,
@@ -1826,12 +1834,14 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
+    set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -1859,11 +1869,18 @@ Master Commands:
     For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
     feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
     runner-status       [--json]
+
+  \u4EFB\u52A1\u4F18\u5148\u7EA7\uFF1A
+    urgent > high > normal > low\uFF08\u9ED8\u8BA4 normal\uFF0C\u542B\u5386\u53F2\u4EFB\u52A1\uFF09\u3002
+    list-tasks / show-status \u7684 --priority \u7CBE\u786E\u7B5B\u9009\uFF0C\u53EA\u5F71\u54CD\u67E5\u8BE2\uFF1B\u4EFB\u52A1\u5217\u8868\u4ECD\u6309 ID \u6392\u5E8F\u3002
+    Runner \u540C\u7EA7\u6309\u6570\u5B57 ID \u5347\u5E8F\u6D3E\u53D1\uFF0C\u4E0D\u62A2\u5360\u5728\u9014\u5DE5\u4F5C\uFF1B\u4F9D\u8D56\u4E0E\u8D44\u6E90\u9501\u4E0D\u53D8\u3002
+    \u9996\u6B21\u5199\u5165\u4F18\u5148\u7EA7\u524D\u8BF7\u5907\u4EFD\u5E76\u7EDF\u4E00\u5347\u7EA7\u8D26\u672C\u8BFB\u5199\u7AEF\u53CA Runner\uFF1B\u4E0D\u4FDD\u8BC1\u65E7\u7248\u80FD\u8BFB\u53D6\u65B0\u8D26\u672C\u3002
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -2056,6 +2073,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -2541,6 +2559,9 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
+          priority: getStrictOptionalString3(flags, "priority", {
+            allowEmpty: true
+          }),
           tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
@@ -2771,6 +2792,21 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         printOutput3(flags, res);
         break;
       }
+      case "set-task-priority": {
+        const res = await setTaskPriority({
+          ledgerDir: getLedger(flags),
+          taskId: getStrictOptionalString3(flags, "task"),
+          priority: getStrictOptionalString3(flags, "priority", {
+            allowEmpty: true
+          })
+        });
+        printOutput3(
+          flags,
+          res,
+          ({ taskId, priority, changed, seq }) => `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`
+        );
+        break;
+      }
       case "set-task-deps": {
         const options = validateSetTaskDepsOptions(flags, args);
         const result = await setTaskDeps({
@@ -2812,7 +2848,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         break;
       }
       case "show-status": {
-        const focus = parseTaskFocus(flags);
+        const focus = parsePriorityTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger2(storage);
         const state = loadLedgerState3(ledgerDir);
@@ -2831,6 +2867,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           id: t.id,
           title: t.title,
           kind: t.kind,
+          priority: t.priority,
           tags: t.tags,
           status: t.status,
           parentId: t.parentId,
@@ -2847,7 +2884,11 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           roles,
           templatesCount: state.templates.size,
           tasks,
-          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace))
+          ...statusTaskView(
+            next,
+            tasks,
+            Boolean(focus.tag || focus.workspace || focus.priority)
+          )
         });
         break;
       }
@@ -2945,7 +2986,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         break;
       }
       case "wait-event": {
-        if (["tag", "workspace", "task", "on"].some(
+        if (["tag", "workspace", "task", "on", "priority"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
           const options = getWaitOptions(flags, lists.on);

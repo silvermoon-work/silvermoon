@@ -1,5 +1,10 @@
 import { detectJointDependencyCycle } from "./dependency-graph.mjs";
 import { makeError } from "./errors.mjs";
+import {
+  assertMasterTaskPriority,
+  DEFAULT_TASK_PRIORITY,
+  validateTaskPriority,
+} from "./task-priority.mjs";
 import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
@@ -15,6 +20,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "template.defined",
   "wiki.updated",
   "task.created",
+  "task.priority.set",
   "task.tags.updated",
   "task.dependencies.updated",
   "task.tower.set",
@@ -53,6 +59,26 @@ export function assertTaskNotClosed(task) {
 
 export function isCanonicalTaskId(value) {
   return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+
+export function validateTaskPriorityChange(state, actor, { taskId, priority }) {
+  assertMasterTaskPriority(actor);
+  if (!isCanonicalTaskId(taskId)) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "set-task-priority requires --task <id> (a positive integer).",
+    );
+  }
+  const task = state.tasks.get(taskId);
+  if (!task) throw makeError("TASK_NOT_FOUND", `Unknown task "${taskId}".`);
+  if (task.status !== "backlog" && task.status !== "active") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${taskId} is "${task.status}"; only backlog or active tasks can change priority.`,
+    );
+  }
+  validateTaskPriority(priority);
+  return task;
 }
 
 export function getIncompleteDependencies(state, task) {
@@ -765,6 +791,15 @@ export function applyEventToRawState(rawState, ev) {
     ev.type === "task.closed"
       ? validateTaskClosure(rawState, ev.actor, p)
       : null;
+  const reprioritizedTask =
+    ev.type === "task.priority.set"
+      ? validateTaskPriorityChange(rawState, ev.actor, p)
+      : null;
+  let initialPriority = DEFAULT_TASK_PRIORITY;
+  if (ev.type === "task.created" && Object.hasOwn(p, "priority")) {
+    assertMasterTaskPriority(ev.actor);
+    initialPriority = validateTaskPriority(p.priority);
+  }
   const retiringDirective =
     ev.type === "directive.retired"
       ? validateDirectiveRetirement(rawState, ev, p)
@@ -911,6 +946,7 @@ export function applyEventToRawState(rawState, ev) {
         id,
         title: p.title,
         kind: p.kind || "task",
+        priority: initialPriority,
         tags: Object.hasOwn(p, "tags") ? validateStoredTags(p.tags) : [],
         description: p.description || "",
         parentId: p.parentId ? String(p.parentId) : null,
@@ -935,6 +971,12 @@ export function applyEventToRawState(rawState, ev) {
       if (task.parentId && task.blocksParent) {
         propagateBlockingChildChange(rawState, task, { invalidateGate: true });
       }
+      break;
+    }
+
+    case "task.priority.set": {
+      reprioritizedTask.priority = p.priority;
+      reprioritizedTask.updatedAt = ev.ts;
       break;
     }
 
@@ -1547,6 +1589,9 @@ export function deserializeRawState(snapshot) {
   );
   raw.tasks = new Map(cloneJson(snapshot.tasks || []));
   for (const task of raw.tasks.values()) {
+    task.priority = Object.hasOwn(task, "priority")
+      ? validateTaskPriority(task.priority)
+      : DEFAULT_TASK_PRIORITY;
     task.tags = Object.hasOwn(task, "tags")
       ? validateStoredTags(task.tags)
       : [];

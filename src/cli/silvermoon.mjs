@@ -41,6 +41,7 @@ import {
   matchesTaskFocus,
   parseArgs,
   parseInteractionExpectedCid,
+  parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
@@ -70,6 +71,7 @@ import {
   setRoleModel,
   setStageApprovers,
   setTaskDeps,
+  setTaskPriority,
   setTower,
   setWorkspace,
   showInteractionDocument,
@@ -158,12 +160,14 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
+    set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -191,11 +195,18 @@ Master Commands:
     For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
     feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
     runner-status       [--json]
+
+  任务优先级：
+    urgent > high > normal > low（默认 normal，含历史任务）。
+    list-tasks / show-status 的 --priority 精确筛选，只影响查询；任务列表仍按 ID 排序。
+    Runner 同级按数字 ID 升序派发，不抢占在途工作；依赖与资源锁不变。
+    首次写入优先级前请备份并统一升级账本读写端及 Runner；不保证旧版能读取新账本。
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
@@ -413,6 +424,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -965,6 +977,9 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           isWorker: false,
           title: getFlagString(flags, "title"),
           kind: getFlagString(flags, "kind", "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true,
+          }),
           tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString(flags, "parent"),
@@ -1216,6 +1231,23 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         break;
       }
 
+      case "set-task-priority": {
+        const res = await setTaskPriority({
+          ledgerDir: getLedger(flags),
+          taskId: getStrictOptionalString(flags, "task"),
+          priority: getStrictOptionalString(flags, "priority", {
+            allowEmpty: true,
+          }),
+        });
+        printOutput(
+          flags,
+          res,
+          ({ taskId, priority, changed, seq }) =>
+            `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`,
+        );
+        break;
+      }
+
       case "set-task-deps": {
         const options = validateSetTaskDepsOptions(flags, args);
         const result = await setTaskDeps({
@@ -1265,7 +1297,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
       }
 
       case "show-status": {
-        const focus = parseTaskFocus(flags);
+        const focus = parsePriorityTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger(storage);
         const state = loadLedgerState(ledgerDir);
@@ -1289,6 +1321,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
             id: t.id,
             title: t.title,
             kind: t.kind,
+            priority: t.priority,
             tags: t.tags,
             status: t.status,
             parentId: t.parentId,
@@ -1305,7 +1338,11 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           roles,
           templatesCount: state.templates.size,
           tasks,
-          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace)),
+          ...statusTaskView(
+            next,
+            tasks,
+            Boolean(focus.tag || focus.workspace || focus.priority),
+          ),
         });
         break;
       }
@@ -1418,7 +1455,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
 
       case "wait-event": {
         if (
-          ["tag", "workspace", "task", "on"].some((key) =>
+          ["tag", "workspace", "task", "on", "priority"].some((key) =>
             Object.hasOwn(flags, key),
           )
         ) {

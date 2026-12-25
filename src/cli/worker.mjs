@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import {
   approveStage,
+  assertMasterTaskPriority,
   blockStage,
   cleanupDraftDir,
   withProjectWriter,
@@ -71,6 +72,7 @@ Commands:
                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -194,6 +196,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -278,6 +281,8 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
       }
 
       case "create-task": {
+        if (Object.hasOwn(flags, "priority"))
+          assertMasterTaskPriority(role, true);
         const res = await createTask({
           ledgerDir,
           actor: role,

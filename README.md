@@ -136,6 +136,33 @@ each task ID. See
 [创建后调整显式依赖](docs/silvermoon-skill-design.md#创建后调整显式依赖) for
 examples, cycle errors, and ledger upgrade guidance.
 
+## 任务优先级
+
+优先级从高到低为
+`urgent`、`high`、`normal`、`low`。未指定时（包括旧账本中的任务）默认为
+`normal`。只有 Master 可以指定初始优先级或调整 `backlog`、`active`
+任务的优先级；关闭或完成的任务仍可查询，但不能改级。
+
+以下示例中的 `10` 请替换为创建命令返回的任务 ID：
+
+```sh
+silvermoon create-task --project demo --title "解锁构建" --priority high
+silvermoon set-task-priority --project demo --task 10 --priority urgent
+silvermoon list-tasks --project demo --priority urgent
+silvermoon show-status --project demo --adapter copilot --priority urgent
+```
+
+`list-tasks`、`show-task` 和 `show-status`
+的文本与 JSON 均显示有效优先级。列表和状态的 `--priority`
+精确匹配一个级别，可与其它范围条件取交集；任务列表仍按 ID 排序，筛选不影响调度。
+
+Runner 只在符合原有依赖、子任务与工作区锁条件的候选中按优先级派发；同级按数字 ID 升序（`2`
+先于
+`10`），不抢占在途工作、不预留槽位。持续有更高优先级任务可派发时，低优任务可能继续等待。
+
+首次写入优先级前，协调停止 Runner 和其它写入、备份一致账本并统一升级所有读写端（包括归档恢复工具）。新版可重放旧账本，但旧版可能忽略初始优先级或拒绝改级事件；改回
+`normal` 不会移除事件，不能据此回退旧版。
+
 ## Structure
 
 - Repository root (`silvermoon@1.0.0-rc.2`) — deliverable
