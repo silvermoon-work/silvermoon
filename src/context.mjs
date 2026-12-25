@@ -2,11 +2,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import { computeFileCid } from "./cid.mjs";
 import { copyDirSync } from "./objects.mjs";
 import { assertDispatchSource } from "./dispatch-source.mjs";
@@ -140,14 +140,7 @@ export function computeUnifiedDiff(baseText, nextText, fromLabel, toLabel) {
 
 export function atomicWriteFile(destPath, content) {
   mkdirSync(resolve(destPath, ".."), { recursive: true });
-  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  writeFileSync(tmpPath, content, "utf8");
-  try {
-    renameSync(tmpPath, destPath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  atomicWriteSync(destPath, content);
 }
 
 export async function readContextNote({ ledgerDir, taskId, role }) {

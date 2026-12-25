@@ -1,11 +1,9 @@
 import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
-import {
-  atomicWriteInteractionFile,
-  lstatIfPresent,
-} from "./interaction-files.mjs";
+import { interactionWriteHint, lstatIfPresent } from "./interaction-files.mjs";
 
 export function preferencesError(action, code, hint) {
   return Object.assign(new Error(`${action} ${code}: ${hint}`), { code });
@@ -111,12 +109,11 @@ export function commitPreferences(path, content, present) {
   if (content !== null) {
     try {
       mkdirSync(dirname(path), { recursive: true });
-      atomicWriteInteractionFile(path, content, { restrictOwner: true });
-    } catch {
-      throw preferencesError(
-        action,
-        "WRITE_FAILED",
-        "Check directory permissions and free space, then retry.",
+      atomicWriteSync(path, content, { mode: 0o600 });
+    } catch (cause) {
+      throw Object.assign(
+        preferencesError(action, "WRITE_FAILED", interactionWriteHint(cause)),
+        { cause },
       );
     }
   } else if (present) {

@@ -1,14 +1,7 @@
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import {
   aggregateUsage,
   summarizePart,
@@ -28,18 +21,7 @@ function ensureDirectory(path) {
 function atomicJson(dir, name, value, limit = usageLimit) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > limit) throw new Error("Usage file limit");
-  const tmp = join(dir, `.${randomUUID()}.tmp`);
-  const fd = openSync(tmp, "wx");
-  try {
-    try {
-      writeFileSync(fd, json);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, join(dir, name));
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  atomicWriteSync(join(dir, name), json);
 }
 
 export function startRunnerUsage(ledgerDir, adapter, evalId) {
@@ -61,7 +43,10 @@ export function startRunnerUsage(ledgerDir, adapter, evalId) {
       write();
     } catch (error) {
       const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
-      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      const cleanup = error.cleanupError
+        ? `:staging-cleanup:${error.cleanupError.code}:${basename(error.stagingPath)}`
+        : "";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}${cleanup}`;
       if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
       warnings.add(warning);
     }

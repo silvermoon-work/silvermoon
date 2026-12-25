@@ -397,17 +397,70 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
 }
 
 // src/runner-usage.mjs
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+
+// src/atomic-write.mjs
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  lstatSync,
-  mkdirSync,
+  fsyncSync,
   openSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join } from "node:path";
+var retryableCodes = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
+var retryDelaysMs = [5, 10, 20, 40, 80, 120, 120];
+var sleeper = new Int32Array(new SharedArrayBuffer(4));
+function renameWithRetrySync(source, target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const delay2 = retryDelaysMs[attempt];
+      if (process.platform !== "win32" || !retryableCodes.has(error?.code) || delay2 === void 0) {
+        throw error;
+      }
+      Atomics.wait(sleeper, 0, 0, delay2);
+    }
+  }
+}
+function cleanupStagingAfterError(path, error, { recursive = false } = {}) {
+  try {
+    rmSync(path, { force: true, recursive });
+  } catch (cleanupError) {
+    error.message += `; could not remove staging path ${path}: ${cleanupError.message}`;
+    error.cleanupError = cleanupError;
+    error.stagingPath = path;
+  }
+}
+function atomicWriteSync(target, content, { mode = 438 } = {}) {
+  const tmp = `${target}.tmp-${randomUUID()}`;
+  let fd = openSync(tmp, "wx", mode);
+  try {
+    writeFileSync(fd, content, "utf8");
+    fsyncSync(fd);
+    const writtenFd = fd;
+    fd = void 0;
+    closeSync(writtenFd);
+    renameWithRetrySync(tmp, target);
+  } catch (error) {
+    if (fd !== void 0) {
+      try {
+        closeSync(fd);
+      } catch (closeError) {
+        error.message += `; could not close staging file ${tmp}: ${closeError.message}`;
+      }
+    }
+    cleanupStagingAfterError(tmp, error);
+    throw error;
+  }
+}
+
+// src/runner-usage.mjs
 function ensureDirectory(path) {
   try {
     mkdirSync(path);
@@ -419,21 +472,10 @@ function ensureDirectory(path) {
 function atomicJson(dir, name, value, limit2 = usageLimit) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
-  const tmp = join(dir, `.${randomUUID()}.tmp`);
-  const fd = openSync(tmp, "wx");
-  try {
-    try {
-      writeFileSync(fd, json);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, join(dir, name));
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  atomicWriteSync(join(dir, name), json);
 }
 function startRunnerUsage(ledgerDir, adapter, evalId) {
-  const runnerRunId = randomUUID();
+  const runnerRunId = randomUUID2();
   const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
   const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
   const parent = join(ledgerDir, "telemetry");
@@ -448,7 +490,8 @@ function startRunnerUsage(ledgerDir, adapter, evalId) {
       write();
     } catch (error) {
       const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
-      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      const cleanup = error.cleanupError ? `:staging-cleanup:${error.cleanupError.code}:${basename(error.stagingPath)}` : "";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}${cleanup}`;
       if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
       warnings.add(warning);
     }
