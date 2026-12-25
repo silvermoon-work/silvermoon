@@ -37,6 +37,11 @@ import {
 } from "./objects.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
+  assertMasterTaskPriority,
+  DEFAULT_TASK_PRIORITY,
+  validateTaskPriority,
+} from "./task-priority.mjs";
+import {
   assertDependencyTargets,
   assertTaskNotClosed,
   currentStageIndex,
@@ -44,7 +49,9 @@ import {
   getBlockingChildren,
   getEffectiveWaitStageIndex,
   getIncompleteDependencies,
+  getMaxRelevantDirectiveSeq,
   getNearestActiveUpstreamConsensusId,
+  getRetirableDirective,
   isCanonicalTaskId,
   isStageConsensusValid,
   stageReopenInfo,
@@ -53,6 +60,7 @@ import {
   isTerminalStatus,
   parseTaskResolution,
   requireEditableDependencyTask,
+  validateTaskPriorityChange,
 } from "./tower.mjs";
 import {
   detectJointDependencyCycle,
@@ -64,20 +72,6 @@ import {
   validateRoleId,
   validateTowerSpec,
 } from "./validate.mjs";
-
-function getMaxRelevantDirectiveSeq(state, taskId, role) {
-  let maxSeq = 0;
-  for (const d of state.directives.values()) {
-    const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
-    const roleMatch = !d.role || d.role === role;
-    if (scopeMatch && roleMatch && d.seq > maxSeq) {
-      maxSeq = d.seq;
-    }
-  }
-  return maxSeq;
-}
 
 function assertWaitForChildrenGate(state, task, stageIdx) {
   const blockingChildren = getBlockingChildren(state._raw, task.id);
@@ -129,7 +123,7 @@ function resolveValidatedAckDirectiveSeq(
         requiredWatermark > maxRelevant
           ? "INVALID_DIRECTIVE_ACK"
           : "STALE_DISPATCH",
-        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match current latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
         { requiredWatermark, maxRelevant },
       );
     }
@@ -139,7 +133,7 @@ function resolveValidatedAckDirectiveSeq(
       Number(ackDirectiveSeq) !== requiredWatermark
     ) {
       throw makeError(
-        "FORBIDDEN",
+        "INVALID_DIRECTIVE_ACK",
         `Cannot override Runner directiveWatermarkSeq=${requiredWatermark} with --ack-directives ${ackDirectiveSeq}.`,
         {
           requiredWatermark,
@@ -164,7 +158,7 @@ function resolveValidatedAckDirectiveSeq(
   if (num > maxRelevant) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `--ack-directives ${num} exceeds latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+      `--ack-directives ${num} exceeds latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
       { provided: num, maxRelevant },
     );
   }
@@ -306,7 +300,7 @@ function assertDispatchPreconditions(
   if (dispatchedWatermark > actualMaxDir) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds current latest visible directive seq=${actualMaxDir} for (${task.id}, ${role}).`,
+      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds latest applicable directive addition seq=${actualMaxDir} for (${task.id}, ${role}).`,
       { dispatchedWatermark, actualMaxDir },
     );
   }
@@ -1101,6 +1095,7 @@ async function createTaskImpl({
   kind = "task",
   description = "",
   tags = [],
+  priority,
   parentId = null,
   blocksParent = true,
   dependsOn = [],
@@ -1118,6 +1113,11 @@ async function createTaskImpl({
   }
   const effectiveActivate = isWorker ? false : Boolean(activate);
   const initialTags = normalizeTaskTags(tags);
+  const effectivePriority =
+    priority === undefined
+      ? DEFAULT_TASK_PRIORITY
+      : validateTaskPriority(priority);
+  if (priority !== undefined) assertMasterTaskPriority(actor, isWorker);
 
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
@@ -1206,6 +1206,7 @@ async function createTaskImpl({
             kind,
             description,
             tags: initialTags,
+            ...(priority === undefined ? {} : { priority }),
             parentId: candidateTask.parentId,
             blocksParent: candidateTask.blocksParent,
             dependsOn: candidateTask.dependsOn,
@@ -1222,6 +1223,7 @@ async function createTaskImpl({
         id,
         title: String(title).trim(),
         tags: initialTags,
+        priority: effectivePriority,
         status: effectiveActivate ? "active" : "backlog",
         hasTower: Boolean(resolvedTower),
       },
@@ -1237,6 +1239,34 @@ async function createTaskImpl({
   });
 
   return { ...result, seq: events[0].seq };
+}
+
+export async function setTaskPriority({
+  ledgerDir,
+  taskId,
+  priority,
+  actor = "silvermoon",
+  isWorker = false,
+}) {
+  assertMasterTaskPriority(actor, isWorker);
+  validateTaskPriority(priority);
+  const payload = { taskId, priority };
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = validateTaskPriorityChange(current, "silvermoon", payload);
+    return {
+      events:
+        task.priority === priority
+          ? []
+          : [{ type: "task.priority.set", actor: "silvermoon", payload }],
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    priority: state.tasks.get(taskId).priority,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
 }
 
 export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
@@ -1684,6 +1714,24 @@ export async function addDirective({
     taskId: scope === "project" ? null : String(taskId),
     role: role || null,
   };
+}
+
+export async function retireDirective({ ledgerDir, id }) {
+  const {
+    events: [event],
+  } = await transact(resolve(ledgerDir), (state) => {
+    const directive = getRetirableDirective(state, id);
+    return {
+      events: [
+        {
+          type: "directive.retired",
+          actor: "silvermoon",
+          payload: { id: directive.id, addedSeq: directive.seq },
+        },
+      ],
+    };
+  });
+  return { ...event.payload, retiredSeq: event.seq };
 }
 
 export async function pauseRunner({ ledgerDir, reason = null }) {

@@ -15,6 +15,17 @@ same output directory can be reused sequentially, but concurrent runs must use
 different directories. If a Taskset is forcibly terminated, verify it is no
 longer running before removing its `.silvermoon-taskset.lock`.
 
+The directive-persistence scenario is opt-in. With the local
+`ipab-eval/copilot-base:local` Docker image and `IPAB_EVAL_GH_TOKEN` set, run:
+
+```powershell
+node eval/run-taskset.mjs --adapter copilot --model gpt-5.6-sol-fast --only silvermoon-directive-persistence-v1 --out .test-tmp/directive-trial-1
+```
+
+Use a fresh output directory for each trial. The two isolated Workers run
+without a Master model; their usage is not measured by this adapter and is
+reported as unavailable, not zero.
+
 ## Reading the cost report
 
 - **Master** is the original four fields in `score.json.telemetry` from

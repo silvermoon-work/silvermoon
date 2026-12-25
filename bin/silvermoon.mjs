@@ -44,6 +44,7 @@ import {
   matchesTaskFocus,
   parseArgs as parseArgs4,
   parseInteractionExpectedCid,
+  parsePriorityTaskFocus,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
@@ -66,6 +67,7 @@ import {
   resolveStorage as resolveStorage2,
   restoreProject,
   resumeRunner,
+  retireDirective,
   retireRole,
   runDoctor as runDoctor2,
   selectListedTasks as selectListedTasks2,
@@ -73,6 +75,7 @@ import {
   setRunnerConcurrency,
   setStageApprovers as setStageApprovers2,
   setTaskDeps,
+  setTaskPriority,
   setTower,
   setWorkspace,
   showInteractionDocument,
@@ -398,17 +401,70 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
 }
 
 // src/runner-usage.mjs
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+
+// src/atomic-write.mjs
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  lstatSync,
-  mkdirSync,
+  fsyncSync,
   openSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join } from "node:path";
+var retryableCodes = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
+var retryDelaysMs = [5, 10, 20, 40, 80, 120, 120];
+var sleeper = new Int32Array(new SharedArrayBuffer(4));
+function renameWithRetrySync(source, target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const delay2 = retryDelaysMs[attempt];
+      if (process.platform !== "win32" || !retryableCodes.has(error?.code) || delay2 === void 0) {
+        throw error;
+      }
+      Atomics.wait(sleeper, 0, 0, delay2);
+    }
+  }
+}
+function cleanupStagingAfterError(path, error, { recursive = false } = {}) {
+  try {
+    rmSync(path, { force: true, recursive });
+  } catch (cleanupError) {
+    error.message += `; could not remove staging path ${path}: ${cleanupError.message}`;
+    error.cleanupError = cleanupError;
+    error.stagingPath = path;
+  }
+}
+function atomicWriteSync(target, content, { mode = 438 } = {}) {
+  const tmp = `${target}.tmp-${randomUUID()}`;
+  let fd = openSync(tmp, "wx", mode);
+  try {
+    writeFileSync(fd, content, "utf8");
+    fsyncSync(fd);
+    const writtenFd = fd;
+    fd = void 0;
+    closeSync(writtenFd);
+    renameWithRetrySync(tmp, target);
+  } catch (error) {
+    if (fd !== void 0) {
+      try {
+        closeSync(fd);
+      } catch (closeError) {
+        error.message += `; could not close staging file ${tmp}: ${closeError.message}`;
+      }
+    }
+    cleanupStagingAfterError(tmp, error);
+    throw error;
+  }
+}
+
+// src/runner-usage.mjs
 function ensureDirectory(path) {
   try {
     mkdirSync(path);
@@ -420,21 +476,10 @@ function ensureDirectory(path) {
 function atomicJson(dir, name, value, limit2 = usageLimit) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
-  const tmp = join(dir, `.${randomUUID()}.tmp`);
-  const fd = openSync(tmp, "wx");
-  try {
-    try {
-      writeFileSync(fd, json);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, join(dir, name));
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  atomicWriteSync(join(dir, name), json);
 }
 function startRunnerUsage(ledgerDir, adapter, evalId) {
-  const runnerRunId = randomUUID();
+  const runnerRunId = randomUUID2();
   const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
   const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
   const parent = join(ledgerDir, "telemetry");
@@ -449,7 +494,8 @@ function startRunnerUsage(ledgerDir, adapter, evalId) {
       write();
     } catch (error) {
       const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
-      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      const cleanup = error.cleanupError ? `:staging-cleanup:${error.cleanupError.code}:${basename(error.stagingPath)}` : "";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}${cleanup}`;
       if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
       warnings.add(warning);
     }
@@ -729,7 +775,7 @@ async function observeContendedRunner(observe) {
     await delay(Math.min(25, remaining));
   }
 }
-async function runRunnerCli(argv = process.argv.slice(2)) {
+async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } = {}) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -1020,6 +1066,8 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
               await wait(next.latestSeq);
               continue;
             }
+            if (onBeforeBatchLock)
+              await onBeforeBatchLock(next.latestSeq, batch);
             const preconditions = batch.map(
               (pkt) => dispatchPreconditions(pkt, next.latestSeq)
             );
@@ -1389,6 +1437,7 @@ function statusTaskView(next, tasks, focused) {
 import { resolve as resolve2 } from "node:path";
 import {
   approveStage,
+  assertMasterTaskPriority,
   blockStage,
   cleanupDraftDir,
   withProjectWriter,
@@ -1440,6 +1489,9 @@ Commands:
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
     block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+    Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
+    If supplied, --ack-directives must be a non-negative safe integer in decimal digits.
+    Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
@@ -1454,6 +1506,7 @@ Commands:
                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
     list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                       [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
 
@@ -1493,6 +1546,19 @@ var DISPATCH_OVERRIDE_FLAGS = [
   "directive-watermark",
   "role-cid"
 ];
+function readDirectiveAck(flags) {
+  const raw = flags["ack-directives"];
+  if (raw === void 0) return null;
+  const seq = typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seq)) {
+    const err = new Error(
+      "--ack-directives requires one non-negative safe integer in decimal digits."
+    );
+    err.code = "INVALID_DIRECTIVE_ACK";
+    throw err;
+  }
+  return seq;
+}
 function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
     process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH_EPOCH !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
@@ -1549,6 +1615,7 @@ function formatTask(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -1618,6 +1685,8 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
         break;
       }
       case "create-task": {
+        if (Object.hasOwn(flags, "priority"))
+          assertMasterTaskPriority(role, true);
         const res = await createTask({
           ledgerDir,
           actor: role,
@@ -1688,7 +1757,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           fromDir,
           summary: getFlagString2(flags, "summary"),
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1703,7 +1772,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           comment: textInputs.comment ?? null,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1718,7 +1787,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           reason: textInputs.reason,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1895,12 +1964,14 @@ Master Commands:
 
   Tasks & Workspace:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+                        [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
     set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
+    set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
@@ -1928,15 +1999,24 @@ Master Commands:
     For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
     feedback, and make local edits only. Explain any full rewrite in the summary.
     list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+                        [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
     runner-status       [--json]
+
+  \u4EFB\u52A1\u4F18\u5148\u7EA7\uFF1A
+    urgent > high > normal > low\uFF08\u9ED8\u8BA4 normal\uFF0C\u542B\u5386\u53F2\u4EFB\u52A1\uFF09\u3002
+    list-tasks / show-status \u7684 --priority \u7CBE\u786E\u7B5B\u9009\uFF0C\u53EA\u5F71\u54CD\u67E5\u8BE2\uFF1B\u4EFB\u52A1\u5217\u8868\u4ECD\u6309 ID \u6392\u5E8F\u3002
+    Runner \u540C\u7EA7\u6309\u6570\u5B57 ID \u5347\u5E8F\u6D3E\u53D1\uFF0C\u4E0D\u62A2\u5360\u5728\u9014\u5DE5\u4F5C\uFF1B\u4F9D\u8D56\u4E0E\u8D44\u6E90\u9501\u4E0D\u53D8\u3002
+    \u9996\u6B21\u5199\u5165\u4F18\u5148\u7EA7\u524D\u8BF7\u5907\u4EFD\u5E76\u7EDF\u4E00\u5347\u7EA7\u8D26\u672C\u8BFB\u5199\u7AEF\u53CA Runner\uFF1B\u4E0D\u4FDD\u8BC1\u65E7\u7248\u80FD\u8BFB\u53D6\u65B0\u8D26\u672C\u3002
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
+      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
     pause-runner        [--reason <file|->]
     resume-runner
     set-runner-concurrency --concurrency <n> [--json]  \u6301\u4E45\u5316\u9879\u76EE Runner \u5E76\u53D1\u76EE\u6807\uFF08\u4EC5 Master\uFF09
@@ -2126,6 +2206,7 @@ function formatTaskSummary(task) {
     id: task.id,
     title: task.title,
     kind: task.kind,
+    priority: task.priority,
     tags: task.tags,
     description: task.description || "",
     status: task.status,
@@ -2181,6 +2262,22 @@ function validateCloseTaskOptions(flags, args) {
   const resolution = getStrictOptionalString3(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+function validateRetireDirectiveOptions(flags, args) {
+  if (args.length || Object.keys(flags).some(
+    (key) => !["id", "ledger", "project", "json"].includes(key)
+  ) || typeof flags.id !== "string") {
+    throw Object.assign(
+      new Error(
+        "Specify one --id <dir-N> with only ledger selection and --json options."
+      ),
+      { code: "INVALID_DIRECTIVE_ID" }
+    );
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString3(flags, "ledger");
+  getStrictOptionalString3(flags, "project");
+  return flags.id;
 }
 function validateSetTaskDepsOptions(flags, args) {
   if (args.length)
@@ -2601,6 +2698,9 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           isWorker: false,
           title: getFlagString3(flags, "title"),
           kind: getFlagString3(flags, "kind", "task"),
+          priority: getStrictOptionalString3(flags, "priority", {
+            allowEmpty: true
+          }),
           tags: lists.tags,
           description: textInputs.description ?? "",
           parentId: getFlagString3(flags, "parent"),
@@ -2831,6 +2931,21 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         printOutput3(flags, res);
         break;
       }
+      case "set-task-priority": {
+        const res = await setTaskPriority({
+          ledgerDir: getLedger(flags),
+          taskId: getStrictOptionalString3(flags, "task"),
+          priority: getStrictOptionalString3(flags, "priority", {
+            allowEmpty: true
+          })
+        });
+        printOutput3(
+          flags,
+          res,
+          ({ taskId, priority, changed, seq }) => `Task ${taskId}: priority ${priority} (${changed ? `changed, seq=${seq}` : "unchanged, seq=null"}).`
+        );
+        break;
+      }
       case "set-task-deps": {
         const options = validateSetTaskDepsOptions(flags, args);
         const result = await setTaskDeps({
@@ -2872,7 +2987,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         break;
       }
       case "show-status": {
-        const focus = parseTaskFocus(flags);
+        const focus = parsePriorityTaskFocus(flags);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger2(storage);
         const state = loadLedgerState3(ledgerDir);
@@ -2891,6 +3006,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           id: t.id,
           title: t.title,
           kind: t.kind,
+          priority: t.priority,
           tags: t.tags,
           status: t.status,
           parentId: t.parentId,
@@ -2907,7 +3023,11 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           roles,
           templatesCount: state.templates.size,
           tasks,
-          ...statusTaskView(next, tasks, Boolean(focus.tag || focus.workspace))
+          ...statusTaskView(
+            next,
+            tasks,
+            Boolean(focus.tag || focus.workspace || focus.priority)
+          )
         });
         break;
       }
@@ -2982,6 +3102,15 @@ removed=${report.removed}, pruned=${report.pruned}`
         );
         break;
       }
+      case "retire-directive": {
+        const id = validateRetireDirectiveOptions(flags, args);
+        const result = await retireDirective({
+          ledgerDir: getLedger(flags),
+          id
+        });
+        printOutput3(flags, { ok: true, ...result });
+        break;
+      }
       case "pause-runner": {
         const ledgerDir = getLedger(flags);
         const res = await pauseRunner({
@@ -3014,7 +3143,7 @@ removed=${report.removed}, pruned=${report.pruned}`
         break;
       }
       case "wait-event": {
-        if (["tag", "workspace", "task", "on"].some(
+        if (["tag", "workspace", "task", "on", "priority"].some(
           (key) => Object.hasOwn(flags, key)
         )) {
           const options = getWaitOptions(flags, lists.on);

@@ -14,6 +14,15 @@ rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
 - Author your deliverable inside `<draftDir>/deliverable/` (starting with
   `index.md` plus any supporting files), and update your working note inside
   `<draftDir>/context/draft.md`.
+- For rework, verify the prior `proposalId`, artifact CID, and feedback using
+  `worker show-task`. `prepare-draft` may seed a different version or a
+  skeleton; restore the needed files from the relevant immutable bundle into the
+  isolated draft before editing. Preserve unchanged passages, files, and bundle
+  metadata. For feedback on one paragraph of `index.md`, change only that
+  paragraph and leave a companion `diagram.svg` byte-for-byte unchanged. Use
+  `ipab bundle diff` where available to check which files changed, then check
+  the text diff. Explain the reason and impact of any necessary full rewrite in
+  the proposal summary.
 - Submit your deliverable via:
   `propose-stage --task <id> --stage <stageId> --from <draftDir>/deliverable --summary "<concise summary>"`
 - Commit your context note and clean up the draft via:
@@ -78,11 +87,12 @@ tasks and prior evidence before filing; on retry reuse an existing ID.
 
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
-> `reject-stage --reason`) accept a UTF-8 file path or `-` (stdin) only — never
-> inline text. At most **one** option per command invocation may use `-`
-> (stdin). On Windows PowerShell, avoid double quotes for Markdown containing
-> backticks; write a UTF-8 file or enable UTF-8 pipe output and pipe a multiline
-> single-quoted here-string (closing `'@` must start at column 1):
+> `reject-stage --reason`, `block-stage --reason`) accept a UTF-8 file path or
+> `-` (stdin) only — never inline text. At most **one** option per command
+> invocation may use `-` (stdin). On Windows PowerShell, avoid double quotes for
+> Markdown containing backticks; write a UTF-8 file or enable UTF-8 pipe output
+> and pipe a multiline single-quoted here-string (closing `'@` must start at
+> column 1):
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -105,23 +115,49 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 - Never edit the shared `<ledger>/wiki/` working view in place. Always prepare
   an isolated Wiki draft first:
   1. `prepare-wiki-draft` → returns `{ draftDir, baseCid }`
-  2. Edit Markdown/files inside `<draftDir>/`
+  2. Edit only the affected passages/files inside `<draftDir>/`. Preserve
+     unchanged content; explain the reason and impact of any full rewrite in the
+     summary.
   3. Commit via
      `update-wiki --from <draftDir> --expected-cid <baseCid> --summary "<note>"`
 - On `WIKI_CAS_CONFLICT`, the shared `wiki/` view remains untouched; prepare a
-  fresh draft from the new head CID, merge your changes, and retry.
+  fresh draft from the new head CID, reconcile and reapply only the necessary
+  changes, and retry.
 - Do **not** re-propose an already-approved stage for informational additions;
   that irreversibly invalidates downstream consensus.
 
 ## 6. Directives & Stale Dispatches
 
-- Always follow unacknowledged Directives included in your dispatch prompt and
-  pass `--ack-directives <maxSeq>` (or let the Runner-injected environment
-  variables carry it).
-- If your submission returns `STALE_DISPATCH`, the task/tower/directives changed
-  while you were working. Your `draftDir` is preserved; exit cleanly so the
-  Runner can recompute. Closed tasks will not be re-dispatched. `close-task` is
-  Master-only; Workers cannot close tasks.
+- Follow both `[NEW]` (not yet acknowledged by your task and role) and
+  `[ACTIVE]` (previously acknowledged and still in effect). You do not need to
+  copy directives into your role note to keep them visible.
+- Use the dispatched `directiveWatermarkSeq` for `--ack-directives` or let the
+  Runner-injected environment carry it. It records the latest applicable
+  addition, including retired entries, and can be higher than the last visible
+  directive. Acknowledgment does not retire a directive.
+- If submission returns `STALE_DISPATCH`, preserve your `draftDir` and exit
+  cleanly so the Runner can recompute. Do not retry with a fabricated watermark
+  or `--manual`. New applicable directives can make your dispatch stale even if
+  they are retired before you submit. Retirement alone only changes future
+  prompt visibility. Workers cannot run Master-only `retire-directive` or
+  `close-task`; closed tasks are not re-dispatched.
+
+  If your current proposal or review cannot continue without outside
+  intervention, report it from the live dispatch:
+
+  ```sh
+  silvermoon worker --as dev --ledger ./ledger block-stage --task 1 --stage work --reason blocker.md
+  ```
+
+  An optional `--target-stage <stage>` suggests reopening this stage or a valid,
+  non-skipped upstream stage. The report immediately blocks the dispatched
+  action and appears in `show-status` and `wait-event --on need-user`. It does
+  not reject a proposal, reopen work, or run Git commands. Stop that action
+  after reporting; do not submit a proposal or review from the same dispatch.
+  Use non-blank UTF-8 text up to 4096 bytes; the immutable ledger retains the
+  reason, so omit secrets and raw logs. Only the Master can use `reopen-stage`.
+  Use an ordinary rejection, not a block report, when your assigned review can
+  conclude that a proposal needs rework.
 
 ## 7. File-Task-on-Discovery
 

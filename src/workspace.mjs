@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import {
   assertDisjoint,
   assertStorage,
@@ -19,11 +20,7 @@ import {
   slugifyProjectName,
   storageError,
 } from "./config.mjs";
-import {
-  atomicWriteSync,
-  loadLedgerState,
-  withExclusiveLock,
-} from "./events.mjs";
+import { loadLedgerState, withExclusiveLock } from "./events.mjs";
 import { isCanonicalTaskId } from "./tower.mjs";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });

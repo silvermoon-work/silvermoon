@@ -1,5 +1,10 @@
 import { detectJointDependencyCycle } from "./dependency-graph.mjs";
 import { makeError } from "./errors.mjs";
+import {
+  assertMasterTaskPriority,
+  DEFAULT_TASK_PRIORITY,
+  validateTaskPriority,
+} from "./task-priority.mjs";
 import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
@@ -15,6 +20,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "template.defined",
   "wiki.updated",
   "task.created",
+  "task.priority.set",
   "task.tags.updated",
   "task.dependencies.updated",
   "task.tower.set",
@@ -33,6 +39,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "stage.approved",
   "stage.rejected",
   "directive.added",
+  "directive.retired",
   "runner.paused",
   "runner.concurrency.set",
   "runner.resumed",
@@ -53,6 +60,26 @@ export function assertTaskNotClosed(task) {
 
 export function isCanonicalTaskId(value) {
   return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
+
+export function validateTaskPriorityChange(state, actor, { taskId, priority }) {
+  assertMasterTaskPriority(actor);
+  if (!isCanonicalTaskId(taskId)) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "set-task-priority requires --task <id> (a positive integer).",
+    );
+  }
+  const task = state.tasks.get(taskId);
+  if (!task) throw makeError("TASK_NOT_FOUND", `Unknown task "${taskId}".`);
+  if (task.status !== "backlog" && task.status !== "active") {
+    throw makeError(
+      "INVALID_STATE",
+      `Task ${taskId} is "${task.status}"; only backlog or active tasks can change priority.`,
+    );
+  }
+  validateTaskPriority(priority);
+  return task;
 }
 
 export function getIncompleteDependencies(state, task) {
@@ -670,6 +697,58 @@ function recordDirectiveAck(rawState, taskId, role, ackDirectiveSeq) {
   }
 }
 
+export function getRetirableDirective(state, id) {
+  if (
+    typeof id !== "string" ||
+    id !== id.trim() ||
+    !/^dir-[1-9]\d*$/.test(id)
+  ) {
+    throw makeError(
+      "INVALID_DIRECTIVE_ID",
+      "Specify one directive ID as --id <dir-N>.",
+    );
+  }
+  const directive = state.directives.get(id);
+  if (!directive) {
+    throw makeError("DIRECTIVE_NOT_FOUND", `Unknown directive "${id}".`);
+  }
+  if (directive.role || !["project", "task"].includes(directive.scope)) {
+    throw makeError(
+      "UNSUPPORTED_DIRECTIVE_TARGET",
+      `Directive "${id}" is not an untargeted project or task directive.`,
+    );
+  }
+  if (directive.retiredSeq != null) {
+    throw makeError(
+      "DIRECTIVE_ALREADY_RETIRED",
+      `Directive "${id}" is already retired.`,
+    );
+  }
+  return directive;
+}
+
+function validateDirectiveRetirement(
+  rawState,
+  { actor, seq },
+  { id, addedSeq },
+) {
+  if (actor !== "silvermoon") {
+    throw makeError("FORBIDDEN", "Only the Master can retire a directive.");
+  }
+  const directive = getRetirableDirective(rawState, id);
+  if (
+    addedSeq !== directive.seq ||
+    !Number.isSafeInteger(seq) ||
+    seq <= directive.seq
+  ) {
+    throw makeError(
+      "INVALID_DIRECTIVE_RETIREMENT",
+      `Invalid retirement sequence or addedSeq for directive "${id}".`,
+    );
+  }
+  return directive;
+}
+
 export function createEmptyRawState() {
   return {
     project: null,
@@ -717,6 +796,19 @@ export function applyEventToRawState(rawState, ev) {
   const closingTask =
     ev.type === "task.closed"
       ? validateTaskClosure(rawState, ev.actor, p)
+      : null;
+  const reprioritizedTask =
+    ev.type === "task.priority.set"
+      ? validateTaskPriorityChange(rawState, ev.actor, p)
+      : null;
+  let initialPriority = DEFAULT_TASK_PRIORITY;
+  if (ev.type === "task.created" && Object.hasOwn(p, "priority")) {
+    assertMasterTaskPriority(ev.actor);
+    initialPriority = validateTaskPriority(p.priority);
+  }
+  const retiringDirective =
+    ev.type === "directive.retired"
+      ? validateDirectiveRetirement(rawState, ev, p)
       : null;
   if (closingTask) {
     if (closingTask.status === "active") nextDispatchEpoch(closingTask);
@@ -860,6 +952,7 @@ export function applyEventToRawState(rawState, ev) {
         id,
         title: p.title,
         kind: p.kind || "task",
+        priority: initialPriority,
         tags: Object.hasOwn(p, "tags") ? validateStoredTags(p.tags) : [],
         description: p.description || "",
         parentId: p.parentId ? String(p.parentId) : null,
@@ -884,6 +977,12 @@ export function applyEventToRawState(rawState, ev) {
       if (task.parentId && task.blocksParent) {
         propagateBlockingChildChange(rawState, task, { invalidateGate: true });
       }
+      break;
+    }
+
+    case "task.priority.set": {
+      reprioritizedTask.priority = p.priority;
+      reprioritizedTask.updatedAt = ev.ts;
       break;
     }
 
@@ -1395,6 +1494,14 @@ export function applyEventToRawState(rawState, ev) {
       break;
     }
 
+    case "directive.retired": {
+      rawState.directives.set(retiringDirective.id, {
+        ...retiringDirective,
+        retiredSeq: ev.seq,
+      });
+      break;
+    }
+
     case "runner.paused": {
       rawState.runner = {
         ...rawState.runner,
@@ -1509,6 +1616,9 @@ export function deserializeRawState(snapshot) {
   );
   raw.tasks = new Map(cloneJson(snapshot.tasks || []));
   for (const task of raw.tasks.values()) {
+    task.priority = Object.hasOwn(task, "priority")
+      ? validateTaskPriority(task.priority)
+      : DEFAULT_TASK_PRIORITY;
     task.tags = Object.hasOwn(task, "tags")
       ? validateStoredTags(task.tags)
       : [];
@@ -1535,22 +1645,50 @@ export function deserializeRawState(snapshot) {
   return raw;
 }
 
-export function getPendingDirectives(state, taskId, role) {
-  const key = `${taskId}:${role}`;
-  const watermark = state.directiveWatermarks.get(key) || 0;
-  const out = [];
+function scanRelevantDirectives(state, taskId, role, visit) {
+  const taskKey = String(taskId);
+  let maxSeq = 0;
   for (const d of state.directives.values()) {
-    if (d.seq <= watermark) continue;
     const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
+      d.scope === "project" || (d.scope === "task" && d.taskId === taskKey);
     const roleMatch = !d.role || d.role === role;
     if (scopeMatch && roleMatch) {
-      out.push(d);
+      maxSeq = Math.max(maxSeq, d.seq);
+      visit?.(d);
     }
   }
-  out.sort((a, b) => a.seq - b.seq);
-  return out;
+  return maxSeq;
+}
+
+export function getMaxRelevantDirectiveSeq(state, taskId, role) {
+  return scanRelevantDirectives(state, taskId, role);
+}
+
+export function getDirectiveDispatchState(state, taskId, role) {
+  const watermark = state.directiveWatermarks.get(`${taskId}:${role}`) ?? 0;
+  const active = [];
+  // Retirement hides text, not the addition that may have made an in-flight dispatch stale.
+  const directiveWatermarkSeq = scanRelevantDirectives(
+    state,
+    taskId,
+    role,
+    (d) => {
+      if (d.retiredSeq == null) active.push(d);
+    },
+  );
+  active.sort((a, b) => a.seq - b.seq);
+  return {
+    directiveWatermarkSeq,
+    activeDirectives: active.map((d) => ({
+      ...d,
+      acknowledged: d.seq <= watermark,
+    })),
+    pendingDirectives: active.filter((d) => d.seq > watermark),
+  };
+}
+
+export function getPendingDirectives(state, taskId, role) {
+  return getDirectiveDispatchState(state, taskId, role).pendingDirectives;
 }
 
 export function deriveStageStatus(task, stageIndex) {

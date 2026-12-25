@@ -1,7 +1,7 @@
 /**
  * Tiered prompt composition shared by all harness adapters (`adapters/{copilot,codex,claude}.mjs`).
  *
- * Tier 1 (Inline Required): action, current stage contract, dispatch preconditions/CLI usage, unacked directives.
+ * Tier 1 (Inline Required): action, current stage contract, dispatch preconditions/CLI usage, active directives.
  * Tier 2 (Inline Summary): concise Tower Roadmap, immediate upstream consensus path & summary, latest rejection reason.
  * Tier 3 (On-Demand Paths): WORKER_PROTOCOL.md, bound role object, frozen stage attachments, role context note, full upstream dir, wiki/.
  */
@@ -105,17 +105,20 @@ export function composeDispatchPrompt(pkt) {
     ].join("\n"),
   );
 
-  if (
-    Array.isArray(pkt.pendingDirectives) &&
-    pkt.pendingDirectives.length > 0
-  ) {
-    lines.push("## 3. Unacknowledged Directives (MUST follow)");
-    for (const d of pkt.pendingDirectives) {
-      lines.push(`- [seq=${d.seq} ${d.id} scope=${d.scope}] ${d.text}`);
-    }
-    const maxSeq = pkt.pendingDirectives[pkt.pendingDirectives.length - 1].seq;
+  const directives = pkt.activeDirectives ?? pkt.pendingDirectives;
+  if (Array.isArray(directives) && directives.length > 0) {
+    lines.push("## 3. Directives (MUST follow)");
     lines.push(
-      `Pass \`--ack-directives ${maxSeq}\` (or rely on injected env) when submitting your proposal/review.`,
+      "Follow both [NEW] (not yet acknowledged) and [ACTIVE] (acknowledged and still in effect) directives.",
+    );
+    for (const d of directives) {
+      const label = d.acknowledged ? "ACTIVE" : "NEW";
+      lines.push(
+        `- [${label}] seq=${d.seq} ${d.id} scope=${d.scope}${d.role ? ` role=${d.role}` : ""}: ${d.text}`,
+      );
+    }
+    lines.push(
+      `Pass \`--ack-directives ${pkt.directiveWatermarkSeq}\` (or rely on injected env) when submitting your proposal/review.`,
     );
   }
 

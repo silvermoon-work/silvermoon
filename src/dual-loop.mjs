@@ -10,16 +10,17 @@ import {
 import { getContextFilePath } from "./context.mjs";
 import { getEventsDir, getLatestSeq } from "./events.mjs";
 import { resolveObject } from "./objects.mjs";
+import { taskPriorityRank } from "./task-priority.mjs";
 import {
   compareTaskIds,
   currentStageIndex,
   DISPATCH_FAILURE_THRESHOLD,
   deriveStageStatus,
   getBlockingChildren,
+  getDirectiveDispatchState,
   getEffectiveWaitStageIndex,
   getIncompleteDependencies,
   getNearestActiveUpstreamConsensusId,
-  getPendingDirectives,
   isTerminalStatus,
 } from "./tower.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
@@ -28,20 +29,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export function resolveSkillRoot() {
   return resolve(__dirname, "..");
-}
-
-function getMaxRelevantDirectiveSeq(state, taskId, role) {
-  let maxSeq = 0;
-  for (const d of state.directives.values()) {
-    const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
-    const roleMatch = !d.role || d.role === role;
-    if (scopeMatch && roleMatch && d.seq > maxSeq) {
-      maxSeq = d.seq;
-    }
-  }
-  return maxSeq;
 }
 
 function buildNeedUserDedupKey({
@@ -441,13 +428,6 @@ export async function computeNextAction(
     const makeDispatchPacket = async (action, role, model) => {
       const roleRec = state.roles.get(role);
 
-      const pendingDirectives = getPendingDirectives(state, task.id, role);
-      const directiveWatermarkSeq = getMaxRelevantDirectiveSeq(
-        state,
-        task.id,
-        role,
-      );
-
       let roleObjectPath = null;
       if (roleRec?.cid) {
         roleObjectPath = join(
@@ -512,7 +492,7 @@ export async function computeNextAction(
         expectedUpstreamConsensusId: upstreamConsensusId,
         expectedProposalId: stage.currentProposalId,
         workspaceRevision: task.workspaceRevision,
-        directiveWatermarkSeq,
+        ...getDirectiveDispatchState(state, task.id, role),
         wikiCid: state.wiki?.cid || null,
         wikiPath,
         ledgerDir,
@@ -536,7 +516,6 @@ export async function computeNextAction(
         ...(task.latestReopen?.stageId === stage.stageId && {
           latestReopen: task.latestReopen,
         }),
-        pendingDirectives,
       };
     };
 
@@ -565,6 +544,12 @@ export async function computeNextAction(
   }
 
   if (parallelizable.length > 0) {
+    parallelizable.sort(
+      (a, b) =>
+        taskPriorityRank(state.tasks.get(a.taskId).priority) -
+          taskPriorityRank(state.tasks.get(b.taskId).priority) ||
+        compareTaskIds(a.taskId, b.taskId),
+    );
     return {
       kind: "dispatch",
       latestSeq,

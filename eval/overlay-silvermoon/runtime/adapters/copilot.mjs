@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { composeDispatchPrompt } from "../lib/core.mjs";
+import { launchHarness } from "./launch.mjs";
 
 let raw = "";
+process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) {
   raw += chunk;
 }
@@ -20,16 +21,12 @@ if (pkt.protocolVersion !== 1) {
 }
 
 const prompt = composeDispatchPrompt(pkt);
-const args = ["--allow-all-tools", "--allow-all-paths", "--no-ask-user"];
-if (pkt.model) {
-  args.push("--model", pkt.model);
-}
-
-const res = spawnSync("copilot", args, {
+const res = launchHarness("copilot", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
-  input: prompt,
-  stdio: ["pipe", "inherit", "inherit"],
-  shell: process.platform === "win32",
+  model: pkt.model,
+  stdinArgs: ["--allow-all-tools", "--allow-all-paths", "--no-ask-user"],
+  structured: ["--output-format", "json"],
+  prompt,
 });
 
 if (res.error) {

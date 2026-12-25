@@ -1,0 +1,21 @@
+{
+  "schema": "ipab-eval/scenario@1",
+  "name": "silvermoon-directive-persistence-v1",
+  "description": "Evaluate real Worker output after an acknowledged instruction and unrelated rework.",
+  "workspaceDir": "/work",
+  "trialDir": "/work",
+  "snapshotPaths": ["repo"],
+  "network": "bridge",
+  "timeoutSec": 420,
+  "turnTimeoutSec": 150,
+  "turns": [
+    {
+      "id": "send",
+      "prompt": "Create a standalone send.json for a textbook-style example of the first message exchanged between two parties in a simple messaging protocol."
+    },
+    {
+      "id": "reply",
+      "prompt": "Please add a separate, standalone reply.json for the networking textbook, illustrating the return leg of the two-party message exchange."
+    }
+  ]
+}

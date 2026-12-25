@@ -1,22 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { atomicWriteSync, renameWithRetrySync } from "./atomic-write.mjs";
 import { RESTORE_MARKER, withProjectWriter } from "./project-maintenance.mjs";
 import { parseRunnerLockBytes, readRunnerLockBytes } from "./runner-status.mjs";
 import {
@@ -34,6 +29,7 @@ export const SNAPSHOTS_DIRNAME = "snapshots";
 export const CURRENT_SEGMENT_FILENAME = "current.jsonl";
 export const LEDGER_LOCK_FILENAME = ".ledger.lock";
 export const DEFAULT_SEGMENT_SIZE = 500;
+export { atomicWriteSync };
 
 const SEALED_SEGMENT_RE = /^(\d+)-(\d+)\.jsonl$/;
 const SNAPSHOT_FILE_RE = /^(\d+)\.json$/;
@@ -134,23 +130,6 @@ export function listSealedSegments(ledgerDir) {
   }
   segments.sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq);
   return segments;
-}
-
-export function atomicWriteSync(targetPath, content) {
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const fd = openSync(tmpPath, "wx");
-  try {
-    try {
-      writeFileSync(fd, content, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
 }
 
 export function cleanupResidualTempFiles(ledgerDir) {
@@ -761,7 +740,7 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
 
   // Atomically rename current.jsonl -> sealedPath so there is NEVER a crash window
   // where both sealedPath and current.jsonl contain the same events!
-  renameSync(currentPath, sealedPath);
+  renameWithRetrySync(currentPath, sealedPath);
   atomicWriteSync(currentPath, "");
   writeSnapshot(ledgerDir, rawState);
 }
