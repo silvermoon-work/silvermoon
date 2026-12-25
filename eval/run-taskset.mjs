@@ -224,7 +224,7 @@ async function runTaskset(adapter, outDir, selected, model) {
         "--json",
       ],
       {
-        cwd: ipabEvalRoot,
+        cwd: evalRoot,
         stdio: ["ignore", "pipe", "inherit"],
         encoding: "utf8",
         env: process.env,
@@ -288,7 +288,7 @@ async function runTaskset(adapter, outDir, selected, model) {
           "--out",
           scoreOut,
         ],
-        { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+        { cwd: evalRoot, stdio: "inherit", env: process.env },
       );
       if (scored.error)
         usageDiagnostics.push(`score-command:${scored.error.code ?? "failed"}`);

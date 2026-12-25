@@ -325,6 +325,7 @@ test(
     const root = tmp(t);
     const fakeRoot = join(root, "ipab");
     mkdirSync(join(fakeRoot, "dist"), { recursive: true });
+    writeFileSync(join(fakeRoot, ".node-version"), "0.0.0\n");
     const fixture = pathToFileURL(
       join(import.meta.dirname, "helpers", "synthetic-eval-run.mjs"),
     ).href;
@@ -339,6 +340,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSyntheticEvalRunBundle, masterTelemetry, workerAttempts } from ${JSON.stringify(fixture)};
 import { computeDirectoryCid } from ${JSON.stringify(core)};
+if (existsSync(".node-version")) throw new Error("Taskset inherited the IPAB Eval Node pin");
 const [command, runDir, ...args] = process.argv.slice(2);
 const arg = (flag) => args[args.indexOf(flag) + 1];
 const out = arg("--out");
