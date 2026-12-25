@@ -422,6 +422,23 @@ function parseRenameMap(renames = []) {
   return map;
 }
 
+function resolvePresetTargets(sourceIds, renameMap, entity) {
+  const sourcesByTarget = new Map();
+  return sourceIds.map((sourceId) => {
+    const renamed = renameMap.get(sourceId) || sourceId;
+    const targetId = entity === "role" ? validateRoleId(renamed) : renamed;
+    if (sourcesByTarget.has(targetId)) {
+      const previous = sourcesByTarget.get(targetId);
+      throw makeError(
+        "PRESET_CONFLICT",
+        `Conflicting --rename targets: preset ${entity} IDs "${previous}" and "${sourceId}" both target "${targetId}". Give each ${entity} a distinct target ID.`,
+      );
+    }
+    sourcesByTarget.set(targetId, sourceId);
+    return { sourceId, targetId };
+  });
+}
+
 function remapTowerRoles(rawSpec, roleRenameMap) {
   if (!roleRenameMap || roleRenameMap.size === 0) return rawSpec;
   const copy = JSON.parse(JSON.stringify(rawSpec));
@@ -567,27 +584,34 @@ async function importPresetImpl({
       );
     }
   }
+  const roleTargets = resolvePresetTargets(pack.roles || [], renameMap, "role");
+  const templateTargets = resolvePresetTargets(
+    pack.templates || [],
+    renameMap,
+    "template",
+  );
   const roleDirectories = validatePresetRoleTrees(presetDir);
-  for (const rId of pack.roles || []) {
-    if (!roleDirectories.has(rId)) {
-      throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
+  for (const { sourceId } of roleTargets) {
+    if (!roleDirectories.has(sourceId)) {
+      throw new Error(
+        `Missing preset role directory: ${JSON.stringify(sourceId)}.`,
+      );
     }
   }
   const presetObj = await storeObject(absLedger, presetDir);
 
   // Store every role and template bundle into immutable objects/<cid>/ first
   const stagedRoles = [];
-  for (const rId of pack.roles || []) {
-    const rDir = join(presetDir, "roles", rId);
+  for (const { sourceId, targetId } of roleTargets) {
+    const rDir = join(presetDir, "roles", sourceId);
     ensureValidBundle(rDir, {
-      fallbackTitle: `Role: ${rId}`,
+      fallbackTitle: `Role: ${sourceId}`,
       fallbackEntry: "index.md",
     });
     const obj = await storeObject(absLedger, rDir);
-    const targetId = validateRoleId(renameMap.get(rId) || rId);
     const meta = readRoleFromDir(rDir, { id: targetId });
     stagedRoles.push({
-      sourceId: rId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -596,18 +620,17 @@ async function importPresetImpl({
   }
 
   const stagedTemplates = [];
-  for (const tId of pack.templates || []) {
-    const tDir = join(presetDir, "templates", tId);
+  for (const { sourceId, targetId } of templateTargets) {
+    const tDir = join(presetDir, "templates", sourceId);
     ensureValidBundle(tDir, {
-      fallbackTitle: `Template: ${tId}`,
+      fallbackTitle: `Template: ${sourceId}`,
       fallbackEntry: "template.json",
       contentType: "application/json",
     });
     const obj = await storeObject(absLedger, tDir);
-    const targetId = renameMap.get(tId) || tId;
     const meta = readTemplateFromDir(tDir, { id: targetId });
     stagedTemplates.push({
-      sourceId: tId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -1664,6 +1687,13 @@ export async function configureTower({
 
     const skipSet = new Set(skip);
     const enableSet = new Set(enable);
+    const overlap = [...skipSet].filter((id) => enableSet.has(id));
+    if (overlap.length > 0) {
+      throw makeError(
+        "INVALID_ARGUMENT",
+        `--skip and --enable cannot both include the same stage: ${overlap.map((id) => JSON.stringify(id)).join(", ")}. Choose one option per stage.`,
+      );
+    }
     const simulated = taskStagesToSpec(task).map((s) => ({
       ...s,
       skipped: skipSet.has(s.id)

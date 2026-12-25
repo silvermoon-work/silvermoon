@@ -1170,6 +1170,84 @@ test("Every repeatable option rejects malformed and mixed values without appendi
   assert.deepEqual(readEvents(f.ledger), before);
 });
 
+test("Preset renames reject duplicate final targets without importing anything", async (t) => {
+  const f = await fixture(t);
+  const before = readEvents(f.ledger);
+  for (const [entity, first, second] of [
+    ["template", "bug", "feature"],
+    ["role", "arch", "qa"],
+  ]) {
+    for (const [target, flags] of [
+      ["common", ["--rename", `${second}=common`]],
+      [second, []],
+    ]) {
+      const out = f.raw(
+        "import-preset",
+        "--preset",
+        "software-dev",
+        "--rename",
+        `${first}=${target}`,
+        ...flags,
+        "--json",
+      );
+      assert.ifError(out.error);
+      assert.equal(out.status, 1, out.stdout);
+      assert.equal(out.stdout, "");
+      const { error } = JSON.parse(out.stderr);
+      assert.match(error, /--rename/);
+      assert.ok(error.includes(entity), error);
+      for (const id of new Set([first, second, target])) {
+        assert.ok(error.includes(`"${id}"`), error);
+      }
+      assert.deepEqual(readEvents(f.ledger), before);
+    }
+  }
+});
+
+test("Tower configuration rejects skip/enable overlap without changing stages or revision", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const task = await f.add("Tower", {
+    towerJson: {
+      stages: ["work", "a", "b", "c", "d"].map((id) => ({
+        ...tower().stages[0],
+        id,
+        deliverable: id,
+        skipped: id === "b" || id === "d",
+      })),
+    },
+  });
+  const current = () => loadLedgerState(f.ledger).tasks.get(task.id);
+  const before = current();
+  const events = readEvents(f.ledger);
+  for (const id of ["a", "b"]) {
+    for (const extra of [[], ["--skip", "c", "--enable", "d"]]) {
+      const out = f.raw(
+        "configure-tower",
+        "--task",
+        task.id,
+        "--skip",
+        id,
+        "--enable",
+        id,
+        ...extra,
+        "--json",
+      );
+      assert.ifError(out.error);
+      assert.equal(out.status, 1, out.stdout);
+      assert.equal(out.stdout, "");
+      const { error } = JSON.parse(out.stderr);
+      assert.match(error, /--skip/);
+      assert.match(error, /--enable/);
+      assert.ok(error.includes(`"${id}"`), error);
+      assert.deepEqual(readEvents(f.ledger), events);
+      const after = current();
+      assert.equal(after.towerRevision, before.towerRevision);
+      assert.deepEqual(after.tower.stages, before.tower.stages);
+    }
+  }
+});
+
 test("Workspace matching uses source roots and platform case rules; view filters compose (C01-C04/C11)", async (t) => {
   const f = await fixture(t);
   const ws = (path, mode = "dir") => ({ path, mode });
