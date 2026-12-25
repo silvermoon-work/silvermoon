@@ -1,17 +1,6 @@
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
 
@@ -78,22 +67,8 @@ export function readUserSoulFile(path) {
 
 function atomicWriteSoulFile(path, content) {
   isRegularSoulFile(path);
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = join(dir, `.${SOUL_FILENAME}.tmp-${randomUUID()}`);
-  const fd = openSync(tmpPath, "wx", 0o600);
-  try {
-    try {
-      writeFileSync(fd, content, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmpPath, path);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  mkdirSync(dirname(path), { recursive: true });
+  atomicWriteSync(path, content, { mode: 0o600 });
 }
 
 function removeSoulFileIfExists(path) {

@@ -1,11 +1,9 @@
 import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
-import {
-  atomicWriteInteractionFile,
-  lstatIfPresent,
-} from "./interaction-files.mjs";
+import { lstatIfPresent } from "./interaction-files.mjs";
 
 export function preferencesError(action, code, hint) {
   return Object.assign(new Error(`${action} ${code}: ${hint}`), { code });
@@ -128,15 +126,16 @@ export function preparePreferencesUpdate(options = {}) {
     } else {
       try {
         mkdirSync(home, { recursive: true });
-        atomicWriteInteractionFile(path, normalize(text), {
-          restrictOwner: true,
-        });
-      } catch {
-        throw preferencesError(
+        atomicWriteSync(path, normalize(text), { mode: 0o600 });
+      } catch (cause) {
+        const error = preferencesError(
           action,
           "WRITE_FAILED",
-          "Check directory permissions and free space, then retry.",
+          cause?.cleanupError
+            ? `${cause.code}: could not remove staging file ${cause.stagingPath} (${cause.cleanupError.code}).`
+            : "Check directory permissions and free space, then retry.",
         );
+        throw Object.assign(error, { cause });
       }
     }
     return { cleared: clear };
