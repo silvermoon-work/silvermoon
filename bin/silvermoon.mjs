@@ -41,7 +41,7 @@ import {
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
-  parseArgs as parseArgs3,
+  parseArgs as parseArgs4,
   parseInteractionExpectedCid,
   parseTaskFocus,
   parseTaskResolution,
@@ -103,16 +103,16 @@ var isRecord = (value) => value !== null && typeof value === "object" && !Array.
 var own = (value, key) => isRecord(value) && Object.hasOwn(value, key) ? value[key] : void 0;
 var validValue = (metric, value) => typeof value === "number" && value >= 0 && (metric === "billing_units" ? Number.isFinite(value) : Number.isSafeInteger(value));
 function normalizeUsage(raw, { aliases = {}, billingUnit = null, source = "no-report" } = {}) {
-  const usage = metricMap((metric) => {
+  const usage2 = metricMap((metric) => {
     const values = [metric, ...aliases[metric] ?? []].map((key) => own(raw, key)).filter((value) => value !== void 0 && value !== null);
     return values.length && validValue(metric, values[0]) && values.every((value) => value === values[0]) ? values[0] : null;
   });
   return {
-    usage,
+    usage: usage2,
     state: metricMap(
-      (metric) => usage[metric] === null ? "unknown" : "complete"
+      (metric) => usage2[metric] === null ? "unknown" : "complete"
     ),
-    billingUnit: usage.billing_units === null ? null : billingUnit,
+    billingUnit: usage2.billing_units === null ? null : billingUnit,
     source
   };
 }
@@ -214,10 +214,10 @@ var nested = (record) => [record, record.data].some(
   (value) => value?.agentId != null || value?.agent_id != null || value?.parentAgentId != null || value?.parentToolCallId != null || value?.toolCallId != null || value?.tool_call_id != null || value?.role === "tool" || value?.role === "subagent"
 );
 var strings = (...values) => values.filter((x) => typeof x === "string");
-function copilotUsage(usage, source) {
-  return normalizeUsage(usage, {
+function copilotUsage(usage2, source) {
+  return normalizeUsage(usage2, {
     aliases: copilotAliases,
-    billingUnit: own(usage, "billing_units") == null ? premiumRequests : null,
+    billingUnit: own(usage2, "billing_units") == null ? premiumRequests : null,
     source
   });
 }
@@ -345,10 +345,10 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
         );
         terminalReply ||= reply.some((text2) => text2.trim() !== "");
         diagnose(...reply);
-        const usage = raw.usage ?? raw.data?.usage;
-        if (isRecord(usage))
+        const usage2 = raw.usage ?? raw.data?.usage;
+        if (isRecord(usage2))
           finals.push(
-            adapter === "copilot" ? copilotUsage(usage, "copilot.result") : normalizeUsage(usage, {
+            adapter === "copilot" ? copilotUsage(usage2, "copilot.result") : normalizeUsage(usage2, {
               aliases: { cache_read_tokens: ["cache_read_input_tokens"] },
               source: "claude.result"
             })
@@ -930,7 +930,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
           const results = await Promise.allSettled(
             batch.map(async (pkt, i) => {
               const runRes = await launches[i];
-              const { diagnostic, ...usage } = collectUsage(
+              const { diagnostic, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
                 runRes.stderr,
@@ -968,7 +968,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
                   outcome: classification.outcome,
                   exitCode: runRes.status,
                   signal: runRes.signal,
-                  ...usage
+                  ...usage2
                 });
               }
               return {
@@ -1023,6 +1023,136 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
     printOutput(flags, summary);
   } catch (err) {
     handleCliError(flags, err);
+  }
+}
+
+// src/cli/serve.mjs
+import { isIP } from "node:net";
+import { parseArgs as parseArgs2 } from "node:util";
+import {
+  decodeStrictUtf8,
+  digestToken,
+  getDefaultProjectsDir,
+  isLoopback,
+  MAX_TOKEN_BYTES,
+  readRegularFile,
+  startStatusServer,
+  validBearerToken
+} from "../lib/core.mjs";
+var usage = "Usage: silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]";
+function parse(argv) {
+  const { values, tokens } = parseArgs2({
+    args: argv,
+    options: {
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "8787" },
+      token: { type: "string" },
+      help: { type: "boolean", short: "h" }
+    },
+    tokens: true
+  });
+  const names = /* @__PURE__ */ new Set();
+  for (const token of tokens) {
+    if (token.kind !== "option" || names.has(token.name)) {
+      throw new Error("Invalid serve options.");
+    }
+    names.add(token.name);
+  }
+  const { host, port } = values;
+  if (!isIP(host) || host.includes("%") || !/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error("Invalid host or port.");
+  }
+  return { ...values, port: Number(port) };
+}
+async function readStdinToken() {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    if (length > MAX_TOKEN_BYTES) throw new Error("Token is too large.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+async function readToken(source) {
+  const bytes = source === "-" ? await readStdinToken() : readRegularFile(source, { limit: MAX_TOKEN_BYTES });
+  if (bytes.subarray(0, 3).equals(Buffer.from([239, 187, 191]))) {
+    throw new Error("Token source contains a BOM.");
+  }
+  const text = decodeStrictUtf8(bytes).replace(/\r?\n$/, "");
+  if (!validBearerToken(text)) throw new Error("Invalid Bearer token.");
+  return digestToken(text);
+}
+async function runServeCli(argv) {
+  function fail(message) {
+    console.error(`silvermoon serve: ${message}`);
+    process.exitCode = 1;
+  }
+  let options;
+  try {
+    options = parse(argv);
+  } catch {
+    return fail(`invalid arguments. ${usage}`);
+  }
+  if (options.help) {
+    console.log(`${usage}
+  --help, -h   Show this help.`);
+    return;
+  }
+  let tokenDigest;
+  if (options.token !== void 0) {
+    try {
+      tokenDigest = await readToken(options.token);
+    } catch {
+      return fail("invalid or unreadable token source.");
+    }
+  }
+  let projectsDir;
+  try {
+    projectsDir = getDefaultProjectsDir();
+  } catch {
+    return fail("invalid Silvermoon storage configuration.");
+  }
+  let service;
+  function stop() {
+    void service.close().finally(removeSignals);
+  }
+  function removeSignals() {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+  try {
+    service = await startStatusServer({
+      host: options.host,
+      port: options.port,
+      projectsDir,
+      tokenDigest,
+      onError() {
+        fail("HTTP server failed.");
+        stop();
+      }
+    });
+  } catch (error) {
+    const reasons = {
+      EADDRINUSE: "address already in use.",
+      EADDRNOTAVAIL: "address not available.",
+      EACCES: "permission denied binding address."
+    };
+    return fail(
+      Object.hasOwn(reasons, error?.code) ? reasons[error.code] : "could not bind address."
+    );
+  }
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const { address, family, port } = service.address;
+  const authority = family === "IPv6" ? `[${address}]:${port}` : `${address}:${port}`;
+  console.log(
+    `silvermoon serve listening on http://${authority} (Bearer authentication ${tokenDigest ? "enabled" : "disabled"})`
+  );
+  if (!tokenDigest && !isLoopback(address)) {
+    console.error(
+      "WARNING: anonymous non-loopback listener; restrict network access. Wildcard binds are not Tailnet-only."
+    );
   }
 }
 
@@ -1104,7 +1234,7 @@ import {
   getStrictOptionalString,
   handleCliError as handleCliError2,
   loadLedgerState as loadLedgerState2,
-  parseArgs as parseArgs2,
+  parseArgs as parseArgs3,
   planTextInputs,
   prepareDraftDir,
   prepareWikiDraft,
@@ -1280,7 +1410,7 @@ function formatTask(task) {
   };
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
-  const { command, args, flags } = parseArgs2(argv);
+  const { command, args, flags } = parseArgs3(argv);
   if (!command || flags.help) {
     printHelp2();
     process.exit(0);
@@ -1514,12 +1644,14 @@ function printHelp3() {
 Usage:
   silvermoon <command> [--ledger <path> | --project <slug>] [options]
   silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]
   silvermoon worker --as <role> --ledger <path> <worker-command> [options]
   silvermoon --version | -V
   (or via: node bin/silvermoon.mjs ...)
 
 Top-Level Namespaces:
   run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  serve               Read-only HTTP and SSE status server (run \`silvermoon serve --help\`)
   worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
 
 Master Commands:
@@ -1960,6 +2092,10 @@ async function main() {
     await runRunnerCli(rawArgv.slice(1));
     return;
   }
+  if (rawArgv[0] === "serve") {
+    await runServeCli(rawArgv.slice(1));
+    return;
+  }
   if (rawArgv[0] === "worker") {
     await runWorkerCli(rawArgv.slice(1));
     return;
@@ -1968,7 +2104,7 @@ async function main() {
     await runProjectArchiveCli(rawArgv[0], rawArgv.slice(1));
     return;
   }
-  const { command, args, flags } = parseArgs3(rawArgv);
+  const { command, args, flags } = parseArgs4(rawArgv);
   if (["show-soul", "set-soul", "show-preferences", "set-preferences"].includes(
     command
   )) {
