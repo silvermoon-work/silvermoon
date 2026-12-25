@@ -26,7 +26,7 @@ function taskId(value) {
 function display(value) {
   if (typeof value !== "string") throw new Error("Invalid display metadata.");
   const text = value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
-  return /[a-z]:[\\/]|\\\\|\/\/|(?:^|[\s"'`=(])\/[^\s/]|(?:^|\W)(?:bearer\s+\S|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,})|(?:authorization|owner[-_ ]?token|(?:api[-_ ]?)?(?:key|token)|password|secret)\s*[:=]\s*\S/iu.test(
+  return /[a-z]:[\\/]|\\\\|\/\/|(?:^|[\s\p{Ps}\p{Pi}\p{Pf}"'`=:：,，;；、<>!?！？。])\/[^\s/]|(?:^|\W)(?:bearer\s+\S|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,})|(?:authorization|owner[-_ ]?token|(?:api[-_ ]?)?(?:key|token)|password|secret)\s*[:=]\s*\S/iu.test(
     text,
   )
     ? "[redacted]"
@@ -86,6 +86,24 @@ function eventTarget(raw, type, payload) {
   return [null, null];
 }
 
+function parseEventTime(value) {
+  if (typeof value !== "string") return NaN;
+  const match =
+    /^(\d{4}-\d\d-\d\d)T\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.exec(
+      value,
+    );
+  if (!match || match[0] !== value) return NaN;
+  const [, date] = match;
+  const midnight = new Date(`${date}T00:00:00.000Z`);
+  // Check the written calendar day before the offset can move it to another day.
+  if (
+    !Number.isFinite(midnight.getTime()) ||
+    !midnight.toISOString().startsWith(`${date}T`)
+  )
+    return NaN;
+  return Date.parse(value);
+}
+
 export function replayStatusEvents(events, previousSeq = 0) {
   const raw = createEmptyRawState();
   const completed = new Map();
@@ -93,14 +111,10 @@ export function replayStatusEvents(events, previousSeq = 0) {
   let previousDigest = null;
   const summaries = events.map((event) => {
     const { seq, type, actor, payload = {} } = event;
-    const tsMs = typeof event.ts === "string" ? Date.parse(event.ts) : NaN;
+    const tsMs = parseEventTime(event.ts);
     if (
       !Number.isSafeInteger(seq) ||
       seq !== raw.latestSeq + 1 ||
-      typeof event.ts !== "string" ||
-      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.exec(
-        event.ts,
-      )?.[0] !== event.ts ||
       !Number.isFinite(tsMs)
     ) {
       throw new Error("Invalid event sequence or timestamp.");

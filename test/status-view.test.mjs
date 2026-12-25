@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  HISTORY_WINDOW,
+  pageStatusEvents,
   projectStatusGates,
   projectStatusTasks,
   replayStatusEvents,
@@ -265,4 +267,67 @@ test("summaries use event-time roles and omit private content; metadata redactio
   assert.equal(view.title, "[redacted]");
   assert.equal(view.stages[0].label, "[redacted]");
   assert.ok(!JSON.stringify(summaries).includes("PRIVATE"));
+});
+
+test("status replay rejects invalid calendar dates before UTC conversion", () => {
+  const { events } = ledger();
+  for (const ts of [
+    "2026-02-30T00:00:00.000Z",
+    "2026-02-29T23:59:59-01:00",
+    "2024-04-31T00:00:00+02:00",
+  ]) {
+    events[0].ts = ts;
+    assert.throws(
+      () => replayStatusEvents(events),
+      /Invalid event sequence or timestamp/,
+    );
+  }
+  events[0].ts = "2024-02-29T23:59:59.1-02:30";
+  assert.equal(
+    replayStatusEvents(events).summaries[0].ts,
+    "2024-03-01T02:29:59.100Z",
+  );
+});
+
+test("event paging distinguishes cold reads, retention edges, and history resets", () => {
+  const historyId = "current";
+  const firstAvailableSeq = 201;
+  const latestSeq = firstAvailableSeq + HISTORY_WINDOW - 1;
+  const history = Array.from({ length: HISTORY_WINDOW }, (_, index) => ({
+    seq: firstAvailableSeq + index,
+  }));
+  const page = (query) =>
+    pageStatusEvents({ latestSeq, historyId, history }, { limit: 2, ...query });
+  const ok = (events, nextAfterSeq, hasMore) => ({
+    status: 200,
+    page: {
+      historyId,
+      latestSeq,
+      firstAvailableSeq,
+      events,
+      nextAfterSeq,
+      hasMore,
+    },
+  });
+  assert.deepEqual(page({}), ok(history.slice(-2), latestSeq, false));
+  assert.deepEqual(
+    page({ afterSeq: 200, historyId }),
+    ok(history.slice(0, 2), 202, true),
+  );
+  assert.deepEqual(
+    page({ afterSeq: 202, historyId }),
+    ok(history.slice(2, 4), 204, true),
+  );
+  assert.deepEqual(
+    page({ afterSeq: latestSeq - 1 }),
+    ok(history.slice(-1), latestSeq, false),
+  );
+  assert.deepEqual(page({ afterSeq: latestSeq }), ok([], latestSeq, false));
+  assert.deepEqual(page({ afterSeq: 199 }), {
+    status: 410,
+    code: "HISTORY_EXPIRED",
+  });
+  const reset = { status: 409, code: "HISTORY_RESET" };
+  assert.deepEqual(page({ afterSeq: 199, historyId: "old" }), reset);
+  assert.deepEqual(page({ afterSeq: latestSeq + 1 }), reset);
 });

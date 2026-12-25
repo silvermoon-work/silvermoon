@@ -156,8 +156,14 @@ function payloads(client, type) {
     .map((frame) => JSON.parse(frame.slice(prefix.length)));
 }
 
-function eventRow(seq, type, payload = {}, actor = "silvermoon") {
-  return `${JSON.stringify({ seq, type, ts: "2026-12-01T10:00:00.000Z", actor, payload })}\n`;
+function eventRow(
+  seq,
+  type,
+  payload = {},
+  actor = "silvermoon",
+  ts = "2026-12-01T10:00:00.000Z",
+) {
+  return `${JSON.stringify({ seq, type, ts, actor, payload })}\n`;
 }
 
 const boardStage = {
@@ -1225,6 +1231,105 @@ test("startup reads only complete records; gaps and incomplete sealed segments f
     valid.subarray(0, -1),
   );
   assert.equal((await query(address, statusPath("ready"))).status, 503);
+});
+
+test("HTTP redacts POSIX paths after common punctuation in task titles and stage labels", async (t) => {
+  const f = fixture(t);
+  const { current } = await f.project("demo");
+  for (const [index, [title, label]] of [
+    ["检查路径：/home/demo/PRIVATE-TITLE/file", "日志:/var/log/PRIVATE-LABEL"],
+    ["日志:/var/log/PRIVATE-TITLE", "检查路径：/home/demo/PRIVATE-LABEL/file"],
+    ["位置（/home/demo/PRIVATE-TITLE）", "位置，/var/log/PRIVATE-LABEL"],
+    ["compare docs/serve.zh-CN.md", "设计 / 发布"],
+  ].entries()) {
+    appendFileSync(
+      current,
+      eventRow(index + 2, "task.created", {
+        ...boardTask(index + 1),
+        title,
+        towerSpec: { stages: [{ ...boardStage, label }] },
+      }),
+    );
+  }
+  const { address } = await localServer(t, f);
+  const { status, body } = await query(address, statusPath("demo"));
+  assert.equal(status, 200);
+  assert.ok(!JSON.stringify(body).includes("PRIVATE-"));
+  assert.deepEqual(
+    body.tasks.map(({ title, stages }) => [title, stages[0].label]),
+    [
+      ["[redacted]", "[redacted]"],
+      ["[redacted]", "[redacted]"],
+      ["[redacted]", "[redacted]"],
+      ["compare docs/serve.zh-CN.md", "设计 / 发布"],
+    ],
+  );
+});
+
+test("invalid calendar records fail HTTP and SSE closed without advancing the replay cursor", async (t) => {
+  const f = fixture(t);
+  const { current } = await f.project("demo");
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  const status = () => query(address, statusPath("demo"));
+  const baseline = (await status()).body;
+  assert.equal(baseline.latestSeq, 1);
+  const history = () =>
+    query(
+      address,
+      `${historyPath("demo")}?afterSeq=1&historyId=${baseline.historyId}`,
+    );
+  const valid = readFileSync(current, "utf8");
+  const row = (ts) =>
+    eventRow(2, "task.created", boardTask(1), "silvermoon", ts);
+  appendFileSync(current, row("2026-02-30T00:00:00.000Z"));
+  assert.equal((await status()).status, 503);
+  assert.equal((await history()).status, 503);
+  const unavailable = event("project", { slug: "demo", state: "unavailable" });
+  await until(
+    () => client.frames.includes(unavailable),
+    "invalid date rejected",
+  );
+  assert.deepEqual(payloads(client, "ledger"), []);
+
+  writeFileSync(current, valid + row("2024-02-29T23:59:59-02:30"));
+  await until(
+    () => payloads(client, "ledger").length === 1,
+    "repaired seq published",
+  );
+  const recovered = event("project", { slug: "demo", state: "recovered" });
+  assert.deepEqual(payloads(client, "project"), [
+    { slug: "demo", state: "unavailable" },
+    { slug: "demo", state: "recovered" },
+  ]);
+  const summary = {
+    seq: 2,
+    ts: "2024-03-01T02:29:59.000Z",
+    type: "task.created",
+    actor: "silvermoon",
+    taskId: "1",
+    stageId: null,
+  };
+  const notification = {
+    slug: "demo",
+    seq: 2,
+    historyId: baseline.historyId,
+    event: summary,
+  };
+  assert.deepEqual(payloads(client, "ledger"), [notification]);
+  assert.ok(
+    client.frames.indexOf(recovered) <
+      client.frames.indexOf(event("ledger", notification)),
+  );
+  const snapshot = await status();
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.body.latestSeq, 2);
+  assert.equal(snapshot.body.historyId, baseline.historyId);
+  assert.deepEqual(snapshot.body.recentEvents.at(-1), summary);
+  const replay = await history();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.events, [summary]);
+  assert.equal(replay.body.nextAfterSeq, 2);
 });
 
 test("SSE capacity is bounded and disconnect returns a slot", async (t) => {
