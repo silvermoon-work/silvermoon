@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "feature",
   "title": "Standard Feature Template",
-  "description": "6-stage software feature delivery tower blueprint.",
+  "description": "7-stage software feature delivery tower blueprint.",
   "workspace": {
     "mode": "git-worktree"
   },
@@ -58,12 +58,15 @@
       "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "02-tech-design/"],
-        "instructions": "Check real environment reachability first. Author concrete functional, edge-case, and regression test cases; separate environment-executable blocking gates from non-blocking supplemental checks and state whether deployment verification is needed.",
+        "instructions": "Check real environment reachability first. Map each acceptance criterion (AC) to prerequisites, steps, observable pass/fail outcomes, and key negative and regression cases. Separate blocking gates from supplemental checks; name the execution stage and release criteria. Apply proportionality: choose standard lightweight methods that can still detect the relevant failure. Do not invent OS-level tracers or debuggers heavier than the product to prove a narrow property. Preserve evidence capable of deciding explicitly promised platform behavior. Plan the evidence; do not build fixtures or deliver formal results at this stage.",
         "output": "Write index.md (plus matrices/fixtures) in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Verify every acceptance criterion and key user scenario is covered and blocking exit criteria are executable in the available environment.",
+        "instructions": "List all blockers with evidence in the first rejection. On re-review, check the prior blockers, required follow-up records, and new blocking regressions introduced by the revision only. Do not reopen unchanged scope, raise the standard of proof, or promote suggestions. Approve once every AC has executable coverage and blocking gates are clear.",
+        "byRole": {
+          "pm": "Review only AC business coverage, user-observable scenarios, and whether required gates can run and yield a clear pass/fail result. Reject missing coverage, ambiguous outcomes, or gates without a credible execution path; cite the AC, gap, impact, and evidence (case location or a counterexample that could wrongly pass). Do not review, prescribe, or escalate probe or fixture mechanisms. Record assertion details or implementation preferences only as non-blocker suggestions in approve-stage --comment."
+        },
         "attachments": []
       }
     },
@@ -78,52 +81,87 @@
       "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "02-tech-design/", "03-test-plan/"],
-        "instructions": "Implement production code and automated tests cleanly inside the task's dedicated git worktree/branch. Run build, lint, and automated tests and record changed files, commit SHA, and exact verification output.",
+        "instructions": "Implement production code and automated tests in the dedicated task worktree/branch; record changed files, the full candidate SHA, and exact build, lint, and test evidence. Do not update the local or remote target branch during implementation or its review. On rework, use worker show-task to read all reviews for the rejected proposalId. Fix blockers inline with regression evidence; never file or defer them. Either fix each non-blocker inline without filing or use worker create-task --kind bug --related <id> and record the finding, Task ID, and deferral reason in 04-implementation/index.md before resubmitting. Reuse an existing ID on retry.",
         "output": "Write index.md (plus test logs) in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Inspect actual code diff, commits, and automated test evidence against requirements and tech-design. Check Tower Roadmap to ensure blocking runtime verification is not dropped if deployment is skipped.",
+        "instructions": "Verify implementation and test evidence against requirements and tech-design. If deployment is skipped, require blocking runtime evidence here. List all blockers with evidence in the first rejection; on re-review, check prior blockers, required follow-up records, and new blocking regressions from the revision only. Reject blockers via reject-stage; do not file backlog tasks for them. Label suggestions non-blocker with no filing on rejection or intermediate approval. If your approval releases this stage, use worker show-task to check all reviews, file only independent reproducible unfixed existing/out-of-scope bugs as related backlog tasks, and cite IDs in approve-stage --comment. Verify blocker fixes and deferred Task IDs, links, and reasons in 04-implementation/index.md without gating on suggested fixes.",
+        "byRole": {
+          "arch": "Verify the full candidate SHA, actual code diff, test assertions, negative cases, and regression evidence against the approved design. If deployment is skipped, collect all required runtime evidence in implementation; do not defer it to the skipped stage."
+        },
+        "attachments": []
+      }
+    },
+    {
+      "id": "landing",
+      "label": "合入交付",
+      "deliverable": "05-landing",
+      "proposer": "dev",
+      "approvers": [],
+      "allowSelfReview": false,
+      "skipped": false,
+      "waitForChildren": false,
+      "propose": {
+        "inputs": [
+          "04-implementation/",
+          "task workspace",
+          "repository policy and current Git refs"
+        ],
+        "instructions": "After all required reviews approve the current implementation proposal, land only its reviewed SHA. Target the branch configured by task.workspace.baseRef, or main if unset. Verify repository identity, target, authorization, and policy. Integrate against the freshly fetched origin target in an isolated worktree; resolve conflicts before acceptance and obtain renewed implementation approval if the reviewed changes are altered. If permitted, run pre-push checks and push only to origin's target branch (default origin/main), without force. If protected or PR-required, create or reuse a PR to the correct target, pass required reviews and CI, and wait for actual merge. Only if origin is genuinely absent and policy permits, safely advance the local target and report 'local only; no origin; not pushed'. Never overwrite concurrent changes or modify a shared checkout. Verify the actual landed SHA is in the authoritative target history and the changes remain effective; rerun applicable build, static checks, and unit tests after landing in a clean workspace pinned to that SHA. Follow the dev role's Landing Protocol for retries and cleanup. Landing is required even if deployment is skipped. Do not propose if blocked, unverified, or checks fail: without approvers, a proposal automatically becomes consensus.",
+        "output": "Publish index.md and sanitized evidence via worker propose-stage only on success. Record the implementation consensus and reviewed SHA, repository/target and starting SHA, merge method and conflict/review status, actual landed SHA and observed target tip with containment evidence, remote confirmation or local-only status, PR details if applicable, post-landing commands/exit codes/logs tied to the landed SHA, and resources cleaned or retained.",
+        "attachments": []
+      },
+      "review": {
+        "instructions": "If reviewers are added, verify approved implementation, actual target-branch inclusion, required PR or local-only evidence, and successful post-landing checks at the landed SHA.",
         "attachments": []
       }
     },
     {
       "id": "deployment",
       "label": "部署验证",
-      "deliverable": "05-deployment",
+      "deliverable": "06-deployment",
       "proposer": "dev",
       "approvers": ["qa"],
       "allowSelfReview": false,
       "skipped": false,
       "waitForChildren": false,
       "propose": {
-        "inputs": ["03-test-plan/", "04-implementation/"],
-        "instructions": "Deploy or start the build in the target verification environment and document startup/access instructions and smoke-check evidence.",
+        "inputs": ["03-test-plan/", "04-implementation/", "05-landing/"],
+        "instructions": "Deploy or start the build from the actual landed SHA or its verified artifact in the target verification environment. Record the landing consensus, landed SHA, deployed version, startup/access instructions, and smoke-check evidence.",
         "output": "Write index.md (plus smoke logs/artifacts) in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Execute manual/runtime verification and record every check honestly in 4-state format (PASS / FAIL / BLOCKED / NOT_RUN) with exact commands, exit codes, and observed evidence. File any unfixed reproducible defects to backlog.",
+        "instructions": "Execute required manual/runtime verification; record PASS / FAIL / BLOCKED / NOT_RUN, exact commands, exit codes, and observed evidence. List all blockers with evidence in the first rejection; on re-review, check prior blockers, required follow-up records, and new blocking regressions from the revision only. Reject blockers via reject-stage; do not file backlog tasks on rejection. Label non-blocker suggestions without filing on rejection or intermediate approval. Only if this approval releases the stage, check all reviews with worker show-task, file independent reproducible unfixed existing/out-of-scope bugs as related backlog tasks, and cite their IDs in approve-stage --comment.",
+        "byRole": {
+          "qa": "Verify landing consensus and the actual landed SHA or its verified artifact, version, environment, exact commands, exit codes, and observed results. Record each check as PASS / FAIL / BLOCKED / NOT_RUN. Missing permission, missing tools, and unexecuted checks are not passes; do not approve unless all required checks pass."
+        },
         "attachments": []
       }
     },
     {
       "id": "acceptance",
       "label": "交付验收",
-      "deliverable": "06-acceptance",
+      "deliverable": "07-acceptance",
       "proposer": "pm",
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
       "waitForChildren": true,
       "propose": {
-        "inputs": ["01-requirements/", "04-implementation/", "05-deployment/"],
-        "instructions": "Summarize delivered outcomes, step-by-step user verification instructions for each acceptance criterion, and any known caveats or follow-up backlog tasks.",
+        "inputs": [
+          "01-requirements/",
+          "04-implementation/",
+          "05-landing/",
+          "06-deployment/ (if enabled)"
+        ],
+        "instructions": "Verify current landing consensus and target history; do not propose if landing was skipped, evidence is missing or stale, the change was reverted, or checks or enabled deployment do not match the actual landed SHA. Report the target branch, full landed SHA (not the task or PR head unless that exact SHA landed), remote confirmation or local-only status, applicable PR and verification evidence, user verification steps per acceptance criterion, and caveats or follow-ups. Check deferred findings in 04-implementation/index.md against their Task IDs, related links, and deferral reasons; include confirmed follow-ups without turning non-blocker suggestions into gates.",
         "output": "Write index.md in draftDir and publish via worker propose-stage.",
         "attachments": []
       },
       "review": {
-        "instructions": "Confirm the delivered solution satisfies all acceptance criteria and is ready to close.",
+        "instructions": "Confirm the delivered solution satisfies acceptance criteria. Verify deferred finding Task IDs, related links, and reasons against 04-implementation/index.md; do not require deferred non-blocker fixes for acceptance.",
         "attachments": []
       }
     }

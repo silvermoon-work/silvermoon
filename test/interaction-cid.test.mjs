@@ -162,6 +162,46 @@ stdin[Symbol.asyncIterator] = function () {
 }
 
 for (const name of ["soul", "preferences"]) {
+  test(
+    `${name}: conditional patch commits once after a transient Windows rename failure`,
+    { skip: process.platform !== "win32" },
+    (t) => {
+      const f = fixture(t, name);
+      mkdirSync(f.home);
+      writeFileSync(f.path, "before\n");
+      const cid = f.cid();
+      const preload = join(f.dir, "retry-rename.mjs");
+      writeFileSync(
+        preload,
+        `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const rename = fs.renameSync;
+let attempts = 0;
+fs.renameSync = (src, dst) => {
+  if (dst === ${JSON.stringify(f.path)}) {
+    assert.equal(fs.readFileSync(dst, "utf8"), "before\\n");
+    if (++attempts === 1) {
+      throw Object.assign(new Error("sharing violation"), { code: "EPERM", syscall: "rename" });
+    }
+  }
+  return rename(src, dst);
+};
+syncBuiltinESMExports();
+`,
+      );
+      f.ok(
+        [f.set, "--patch=-", ...f.expected(cid)],
+        JSON.stringify({ op: "append", text: "after\n" }),
+        { nodeArgs: ["--import", pathToFileURL(preload).href] },
+      );
+      assert.equal(readFileSync(f.path, "utf8"), "before\nafter\n");
+      assert.notEqual(f.cid(), cid);
+      assertInteractionHomeAfterLock(f.home, `${name}.md`, true);
+    },
+  );
+
   test(`${name}: CID describes raw UnixFS bytes, independent of path and display normalization`, async (t) => {
     const f = fixture(t, name);
     assert.deepEqual(f.ok([f.show]), {

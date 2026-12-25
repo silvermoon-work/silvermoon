@@ -39,6 +39,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "stage.approved",
   "stage.rejected",
   "directive.added",
+  "directive.retired",
   "runner.paused",
   "runner.resumed",
 ]);
@@ -695,6 +696,58 @@ function recordDirectiveAck(rawState, taskId, role, ackDirectiveSeq) {
   }
 }
 
+export function getRetirableDirective(state, id) {
+  if (
+    typeof id !== "string" ||
+    id !== id.trim() ||
+    !/^dir-[1-9]\d*$/.test(id)
+  ) {
+    throw makeError(
+      "INVALID_DIRECTIVE_ID",
+      "Specify one directive ID as --id <dir-N>.",
+    );
+  }
+  const directive = state.directives.get(id);
+  if (!directive) {
+    throw makeError("DIRECTIVE_NOT_FOUND", `Unknown directive "${id}".`);
+  }
+  if (directive.role || !["project", "task"].includes(directive.scope)) {
+    throw makeError(
+      "UNSUPPORTED_DIRECTIVE_TARGET",
+      `Directive "${id}" is not an untargeted project or task directive.`,
+    );
+  }
+  if (directive.retiredSeq != null) {
+    throw makeError(
+      "DIRECTIVE_ALREADY_RETIRED",
+      `Directive "${id}" is already retired.`,
+    );
+  }
+  return directive;
+}
+
+function validateDirectiveRetirement(
+  rawState,
+  { actor, seq },
+  { id, addedSeq },
+) {
+  if (actor !== "silvermoon") {
+    throw makeError("FORBIDDEN", "Only the Master can retire a directive.");
+  }
+  const directive = getRetirableDirective(rawState, id);
+  if (
+    addedSeq !== directive.seq ||
+    !Number.isSafeInteger(seq) ||
+    seq <= directive.seq
+  ) {
+    throw makeError(
+      "INVALID_DIRECTIVE_RETIREMENT",
+      `Invalid retirement sequence or addedSeq for directive "${id}".`,
+    );
+  }
+  return directive;
+}
+
 export function createEmptyRawState() {
   return {
     project: null,
@@ -747,6 +800,10 @@ export function applyEventToRawState(rawState, ev) {
     assertMasterTaskPriority(ev.actor);
     initialPriority = validateTaskPriority(p.priority);
   }
+  const retiringDirective =
+    ev.type === "directive.retired"
+      ? validateDirectiveRetirement(rawState, ev, p)
+      : null;
   if (closingTask) {
     if (closingTask.status === "active") nextDispatchEpoch(closingTask);
     for (const parent of blockingAncestors(rawState, closingTask))
@@ -1431,6 +1488,14 @@ export function applyEventToRawState(rawState, ev) {
       break;
     }
 
+    case "directive.retired": {
+      rawState.directives.set(retiringDirective.id, {
+        ...retiringDirective,
+        retiredSeq: ev.seq,
+      });
+      break;
+    }
+
     case "runner.paused": {
       rawState.runner = {
         paused: true,
@@ -1544,22 +1609,50 @@ export function deserializeRawState(snapshot) {
   return raw;
 }
 
-export function getPendingDirectives(state, taskId, role) {
-  const key = `${taskId}:${role}`;
-  const watermark = state.directiveWatermarks.get(key) || 0;
-  const out = [];
+function scanRelevantDirectives(state, taskId, role, visit) {
+  const taskKey = String(taskId);
+  let maxSeq = 0;
   for (const d of state.directives.values()) {
-    if (d.seq <= watermark) continue;
     const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
+      d.scope === "project" || (d.scope === "task" && d.taskId === taskKey);
     const roleMatch = !d.role || d.role === role;
     if (scopeMatch && roleMatch) {
-      out.push(d);
+      maxSeq = Math.max(maxSeq, d.seq);
+      visit?.(d);
     }
   }
-  out.sort((a, b) => a.seq - b.seq);
-  return out;
+  return maxSeq;
+}
+
+export function getMaxRelevantDirectiveSeq(state, taskId, role) {
+  return scanRelevantDirectives(state, taskId, role);
+}
+
+export function getDirectiveDispatchState(state, taskId, role) {
+  const watermark = state.directiveWatermarks.get(`${taskId}:${role}`) ?? 0;
+  const active = [];
+  // Retirement hides text, not the addition that may have made an in-flight dispatch stale.
+  const directiveWatermarkSeq = scanRelevantDirectives(
+    state,
+    taskId,
+    role,
+    (d) => {
+      if (d.retiredSeq == null) active.push(d);
+    },
+  );
+  active.sort((a, b) => a.seq - b.seq);
+  return {
+    directiveWatermarkSeq,
+    activeDirectives: active.map((d) => ({
+      ...d,
+      acknowledged: d.seq <= watermark,
+    })),
+    pendingDirectives: active.filter((d) => d.seq > watermark),
+  };
+}
+
+export function getPendingDirectives(state, taskId, role) {
+  return getDirectiveDispatchState(state, taskId, role).pendingDirectives;
 }
 
 export function deriveStageStatus(task, stageIndex) {

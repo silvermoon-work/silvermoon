@@ -1,0 +1,6 @@
+title: Silvermoon Directive Persistence v1 Scenario
+description:
+  Two independent Copilot sessions produce message examples before and after
+  unrelated rework.
+entry: scenario.json
+type: .bundle-type.yaml

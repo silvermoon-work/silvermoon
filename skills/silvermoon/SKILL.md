@@ -102,6 +102,15 @@ dual-loop Runner (`silvermoon run`).
      requires fresh consensus without rewriting the audit history.
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
+   - Directives remain visible in every matching Worker session until retired.
+     `[NEW]` has not been acknowledged by that task and role; `[ACTIVE]` has
+     been acknowledged but still applies. Both must be followed.
+   - Retire obsolete project or task guidance without a `--role` restriction via
+     Master-only `retire-directive --id <dir-N>` (use the ID returned by
+     `add-directive`). Retirement appends `directive.retired`, keeps the
+     original history, and hides the directive from future sessions. It does not
+     cancel in-flight work or undo its watermark. Add a new directive if you
+     need to reissue retired guidance.
    - Promote durable cross-task knowledge via isolated Wiki drafts: run
      `prepare-wiki-draft`, edit only affected parts inside `<draftDir>`, then
      commit with `update-wiki --from <draftDir> --expected-cid <baseCid>` (never
@@ -110,6 +119,13 @@ dual-loop Runner (`silvermoon run`).
      and feedback and make local edits in `prepare-draft`'s isolated draft (see
      [Worker Protocol](WORKER_PROTOCOL.md)). Explain any full rewrite and its
      impact in the summary.
+
+Before the first retirement, stop the Runner and other writers, back up a
+consistent ledger, and upgrade readers, writers, and custom adapters together.
+Older readers cannot replay `directive.retired`. After retirement, prefer a
+forward fix; don't delete ledger events or use an old snapshot to downgrade.
+Custom adapters should use the shared prompt composer or `activeDirectives`, not
+just `pendingDirectives`.
 
 ## Storage and Worktree Cleanup
 

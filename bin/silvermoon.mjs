@@ -66,6 +66,7 @@ import {
   resolveStorage as resolveStorage2,
   restoreProject,
   resumeRunner,
+  retireDirective,
   retireRole,
   runDoctor as runDoctor2,
   selectListedTasks as selectListedTasks2,
@@ -398,17 +399,70 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
 }
 
 // src/runner-usage.mjs
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
+
+// src/atomic-write.mjs
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  lstatSync,
-  mkdirSync,
+  fsyncSync,
   openSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join } from "node:path";
+var retryableCodes = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
+var retryDelaysMs = [5, 10, 20, 40, 80, 120, 120];
+var sleeper = new Int32Array(new SharedArrayBuffer(4));
+function renameWithRetrySync(source, target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(source, target);
+      return;
+    } catch (error) {
+      const delay2 = retryDelaysMs[attempt];
+      if (process.platform !== "win32" || !retryableCodes.has(error?.code) || delay2 === void 0) {
+        throw error;
+      }
+      Atomics.wait(sleeper, 0, 0, delay2);
+    }
+  }
+}
+function cleanupStagingAfterError(path, error, { recursive = false } = {}) {
+  try {
+    rmSync(path, { force: true, recursive });
+  } catch (cleanupError) {
+    error.message += `; could not remove staging path ${path}: ${cleanupError.message}`;
+    error.cleanupError = cleanupError;
+    error.stagingPath = path;
+  }
+}
+function atomicWriteSync(target, content, { mode = 438 } = {}) {
+  const tmp = `${target}.tmp-${randomUUID()}`;
+  let fd = openSync(tmp, "wx", mode);
+  try {
+    writeFileSync(fd, content, "utf8");
+    fsyncSync(fd);
+    const writtenFd = fd;
+    fd = void 0;
+    closeSync(writtenFd);
+    renameWithRetrySync(tmp, target);
+  } catch (error) {
+    if (fd !== void 0) {
+      try {
+        closeSync(fd);
+      } catch (closeError) {
+        error.message += `; could not close staging file ${tmp}: ${closeError.message}`;
+      }
+    }
+    cleanupStagingAfterError(tmp, error);
+    throw error;
+  }
+}
+
+// src/runner-usage.mjs
 function ensureDirectory(path) {
   try {
     mkdirSync(path);
@@ -420,21 +474,10 @@ function ensureDirectory(path) {
 function atomicJson(dir, name, value, limit2 = usageLimit) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
-  const tmp = join(dir, `.${randomUUID()}.tmp`);
-  const fd = openSync(tmp, "wx");
-  try {
-    try {
-      writeFileSync(fd, json);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, join(dir, name));
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  atomicWriteSync(join(dir, name), json);
 }
 function startRunnerUsage(ledgerDir, adapter, evalId) {
-  const runnerRunId = randomUUID();
+  const runnerRunId = randomUUID2();
   const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
   const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
   const parent = join(ledgerDir, "telemetry");
@@ -449,7 +492,8 @@ function startRunnerUsage(ledgerDir, adapter, evalId) {
       write();
     } catch (error) {
       const code = error.code ?? "INVALID_TELEMETRY_PATH_OR_SIZE";
-      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}`;
+      const cleanup = error.cleanupError ? `:staging-cleanup:${error.cleanupError.code}:${basename(error.stagingPath)}` : "";
+      const warning = `SILVERMOON_RUNNER_USAGE:${operation}:${code}${cleanup}`;
       if (!warnings.has(warning)) console.warn(`[${warning}] ${runnerRunId}`);
       warnings.add(warning);
     }
@@ -1315,6 +1359,9 @@ Commands:
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
     block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+    Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
+    If supplied, --ack-directives must be a non-negative safe integer in decimal digits.
+    Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
 
   Drafts & Context Notes (CAS):
     prepare-draft   --task <id> [--stage <stage>] [--draft-dir <dir>]
@@ -1369,6 +1416,19 @@ var DISPATCH_OVERRIDE_FLAGS = [
   "directive-watermark",
   "role-cid"
 ];
+function readDirectiveAck(flags) {
+  const raw = flags["ack-directives"];
+  if (raw === void 0) return null;
+  const seq = typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seq)) {
+    const err = new Error(
+      "--ack-directives requires one non-negative safe integer in decimal digits."
+    );
+    err.code = "INVALID_DIRECTIVE_ACK";
+    throw err;
+  }
+  return seq;
+}
 function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   const inDispatchEnv = Boolean(
     process.env.SILVERMOON_DISPATCH_PRECONDITIONS !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0 || process.env.SILVERMOON_DISPATCH_EPOCH !== void 0 || process.env.SILVERMOON_DISPATCH !== void 0
@@ -1567,7 +1627,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           fromDir,
           summary: getFlagString2(flags, "summary"),
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1582,7 +1642,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           comment: textInputs.comment ?? null,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1597,7 +1657,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           reason: textInputs.reason,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: getFlagInt2(flags, "ack-directives", null)
+          ackDirectiveSeq: readDirectiveAck(flags)
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1825,6 +1885,8 @@ Master Commands:
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
+      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
     pause-runner        [--reason <file|->]
     resume-runner
     next-action         --adapter <harness> [--max-rejections <n>]
@@ -2067,6 +2129,22 @@ function validateCloseTaskOptions(flags, args) {
   const resolution = getStrictOptionalString3(flags, "resolution");
   parseTaskResolution(resolution);
   return { taskId, resolution };
+}
+function validateRetireDirectiveOptions(flags, args) {
+  if (args.length || Object.keys(flags).some(
+    (key) => !["id", "ledger", "project", "json"].includes(key)
+  ) || typeof flags.id !== "string") {
+    throw Object.assign(
+      new Error(
+        "Specify one --id <dir-N> with only ledger selection and --json options."
+      ),
+      { code: "INVALID_DIRECTIVE_ID" }
+    );
+  }
+  getStrictBoolFlag(flags, "json");
+  getStrictOptionalString3(flags, "ledger");
+  getStrictOptionalString3(flags, "project");
+  return flags.id;
 }
 function validateSetTaskDepsOptions(flags, args) {
   if (args.length)
@@ -2865,6 +2943,15 @@ removed=${report.removed}, pruned=${report.pruned}`
           text: textInputs.text
         });
         printOutput3(flags, { ok: true, ...res });
+        break;
+      }
+      case "retire-directive": {
+        const id = validateRetireDirectiveOptions(flags, args);
+        const result = await retireDirective({
+          ledgerDir: getLedger(flags),
+          id
+        });
+        printOutput3(flags, { ok: true, ...result });
         break;
       }
       case "pause-runner": {

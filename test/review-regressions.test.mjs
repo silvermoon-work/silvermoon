@@ -38,6 +38,7 @@ import {
   resolveObject,
   resolveWorkspaceRuntime,
   resolveStorage,
+  retireDirective,
   setRoleModel,
   setStageApprovers,
   setTaskDeps,
@@ -70,6 +71,186 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+it("all Worker submissions keep an addition stale even if it is retired before submission", async (t) => {
+  for (const action of ["propose", "approve", "reject"]) {
+    await t.test(action, async () => {
+      const ledgerDir = join(tmpRoot, `retirement-${action}`);
+      await initProject({ ledgerDir, slug: `retirement-${action}` });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      const role = action === "propose" ? "pm" : "arch";
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role,
+        model: "test",
+      });
+      const task = await createTask({
+        ledgerDir,
+        title: action,
+        activate: true,
+        towerJson: {
+          stages: [
+            {
+              id: "s1",
+              deliverable: "01-s1",
+              proposer: "pm",
+              approvers: ["arch"],
+            },
+          ],
+        },
+      });
+      const draftDir = makeDraft(
+        join(tmpRoot, `retirement-draft-${action}`),
+        "content",
+      );
+      const base = { ledgerDir, taskId: task.id, stageId: "s1" };
+      const proposal =
+        action !== "propose" &&
+        (await proposeStage({
+          ...base,
+          role: "pm",
+          fromDir: draftDir,
+        }));
+      const dispatch = async () =>
+        (
+          await computeNextAction(loadLedgerState(ledgerDir), {
+            ledgerDir,
+            adapter: "copilot",
+            skillRoot,
+          })
+        ).parallelizable[0];
+      const submit = (dispatchPreconditions, ackDirectiveSeq) => {
+        const args = { ...base, dispatchPreconditions, ackDirectiveSeq };
+        if (action === "propose")
+          return proposeStage({ ...args, role, fromDir: draftDir });
+        const review = {
+          ...args,
+          actor: role,
+          approver: role,
+          proposalId: proposal.proposalId,
+        };
+        return action === "approve"
+          ? approveStage(review)
+          : rejectStage({ ...review, reason: "Revise" });
+      };
+      const submitCli = (ackArgs, preconditions = null) =>
+        runCli(
+          silvermoonBin,
+          [
+            "worker",
+            "--as",
+            role,
+            "--ledger",
+            ledgerDir,
+            `${action}-stage`,
+            "--task",
+            task.id,
+            "--stage",
+            base.stageId,
+            ...(proposal
+              ? ["--proposal", String(proposal.proposalId)]
+              : ["--from", draftDir]),
+            ...(action === "reject" ? ["--reason", "-"] : []),
+            ...(preconditions ? [] : ["--manual"]),
+            ...ackArgs,
+            "--json",
+          ],
+          preconditions
+            ? {
+                SILVERMOON_DISPATCH_PRECONDITIONS:
+                  JSON.stringify(preconditions),
+              }
+            : {},
+          action === "reject" ? "Revise" : undefined,
+        );
+      const assertCliError = (result, code) => {
+        assert.notEqual(result.status, 0, result.stdout);
+        assert.equal(JSON.parse(result.stderr).code, code, result.stderr);
+      };
+      const existing = await addDirective({
+        ledgerDir,
+        scope: "project",
+        text: "Existing rule",
+      });
+      const old = await dispatch();
+      await retireDirective({ ledgerDir, id: existing.id });
+      await addDirective({
+        ledgerDir,
+        scope: "project",
+        role: "qa",
+        text: "Other role",
+      });
+      const unchanged = await dispatch();
+      assert.equal(unchanged.directiveWatermarkSeq, old.directiveWatermarkSeq);
+      assert.deepEqual(unchanged.activeDirectives, []);
+      await assert.rejects(() => submit(old, existing.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      const added = await addDirective({
+        ledgerDir,
+        scope: "project",
+        text: "Concurrent addition",
+      });
+      const before = readEvents(ledgerDir);
+      await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
+      assert.deepEqual(readEvents(ledgerDir), before);
+      await retireDirective({ ledgerDir, id: added.id });
+      const afterRetirement = readEvents(ledgerDir);
+      await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
+      const fresh = await dispatch();
+      assert.equal(fresh.directiveWatermarkSeq, added.seq);
+      assert.deepEqual(fresh.activeDirectives, []);
+      await assert.rejects(
+        () => submit({ ...fresh, directiveWatermarkSeq: added.seq + 1 }),
+        { code: "INVALID_DIRECTIVE_ACK" },
+      );
+      await assert.rejects(() => submit(fresh, added.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      await assert.rejects(() => submit(null, added.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      for (const invalid of [
+        ["--ack-directives", `${added.seq}.9`],
+        [`--ack-directives=${added.seq}junk`],
+        ["--ack-directives=1e0"],
+        ["--ack-directives=-1"],
+        ["--ack-directives=9007199254740992"],
+        ["--ack-directives="],
+        ["--ack-directives"],
+        ["--ack-directives=0", `--ack-directives=${added.seq}`],
+      ]) {
+        assertCliError(submitCli(invalid), "INVALID_DIRECTIVE_ACK");
+        assert.deepEqual(readEvents(ledgerDir), afterRetirement);
+      }
+      assertCliError(
+        submitCli([`--ack-directives=${added.seq}.9`], fresh),
+        "INVALID_DIRECTIVE_ACK",
+      );
+      assertCliError(
+        submitCli([`--ack-directives=${old.directiveWatermarkSeq}`], old),
+        "STALE_DISPATCH",
+      );
+      assert.deepEqual(readEvents(ledgerDir), afterRetirement);
+      assert.ok(existsSync(join(draftDir, "index.md")));
+      const valid = submitCli(
+        ["--ack-directives", String(added.seq)],
+        action === "propose" ? null : fresh,
+      );
+      assert.equal(valid.status, 0, valid.stderr);
+      const events = readEvents(ledgerDir);
+      assert.equal(events.length, afterRetirement.length + 1);
+      assert.equal(events.at(-1).payload.ackDirectiveSeq, added.seq);
+      assert.equal(
+        loadLedgerState(ledgerDir).directiveWatermarks.get(
+          `${task.id}:${role}`,
+        ),
+        added.seq,
+      );
+    });
+  }
+});
 
 function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
@@ -1706,7 +1887,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
       (err) => err.code === "INVALID_DIRECTIVE_ACK",
     );
 
-    // 2. Runner dispatch mode attempting to pass different --ack-directives MUST fail with FORBIDDEN
+    // 2. Runner dispatch mode must reject a different --ack-directives value.
     const pkt = (
       await computeNextAction(loadLedgerState(ledgerDir), {
         ledgerDir,
@@ -1725,7 +1906,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
           dispatchPreconditions: pkt,
           ackDirectiveSeq: d1.seq + 1,
         }),
-      (err) => err.code === "FORBIDDEN",
+      (err) => err.code === "INVALID_DIRECTIVE_ACK",
     );
   });
 

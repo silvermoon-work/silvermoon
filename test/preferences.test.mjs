@@ -265,7 +265,7 @@ const { FAULT_METHOD: method, FAULT_PATH: target, FAULT_HIT: hit } = process.env
 const original = fs[method];
 let hits = 0;
 fs[method] = (...args) => {
-  if ((method === "renameSync" ? args[1] : args[0]) === target && ++hits === Number(hit)) {
+  if ((method === "renameSync" ? args[1] : args[0]) === target && (hit === "all" || ++hits === Number(hit))) {
     if (process.env.FAULT_SWAP) {
       const stat = original(...args);
       fs.unlinkSync(target);
@@ -335,7 +335,12 @@ test("TC-B2-04 / TC-B2-ERR-02/04: corrupt content, I/O errors, and atomic write 
       fault("lstatSync", userFile, 2),
       /ACCESS_FAILED:/,
     ],
-    [[set, "--from=-"], "new", fault("renameSync", userFile), /WRITE_FAILED:/],
+    [
+      [set, "--from=-"],
+      "new",
+      fault("renameSync", userFile, "all"),
+      /WRITE_FAILED:/,
+    ],
     [
       [set, "--clear"],
       undefined,

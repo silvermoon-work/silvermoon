@@ -38,6 +38,49 @@ const tmp = (t) => {
   return dir;
 };
 
+test("isolated directive Eval reports unmeasured usage and preserves its first run", (t) => {
+  const out = tmp(t);
+  const scenario = "silvermoon-directive-persistence-v1";
+  const args = [
+    join(evalDir, "run-taskset.mjs"),
+    "--adapter",
+    "copilot",
+    "--model",
+    "fixed-model",
+    "--only",
+    scenario,
+    "--out",
+    out,
+  ];
+  const run = () =>
+    spawnSync(process.execPath, args, {
+      env: { ...process.env, IPAB_EVAL_GH_TOKEN: undefined },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+
+  const first = run();
+  assert.ifError(first.error);
+  assert.equal(first.status, 1, first.stderr);
+  assert.match(first.stderr, /IPAB_EVAL_GH_TOKEN is required/);
+  const summaryPath = join(out, "summary.json");
+  const summary = read(summaryPath);
+  const [row] = summary.results;
+  assert.equal(row.scenario, scenario);
+  assert.equal(row.verdict, "FAIL");
+  assert.equal(row.usage.master.coverage.input_tokens.expected, 0);
+  assert.equal(row.usage.workers.coverage.input_tokens.expected, null);
+  assert.deepEqual(row.usageDiagnostics, ["isolated-worker-usage-unavailable"]);
+  assert.equal(summary.usage.total.values.input_tokens, null);
+
+  const retry = run();
+  assert.ifError(retry.error);
+  assert.equal(retry.status, 2, retry.stderr);
+  assert.match(retry.stderr, /requires a fresh output directory/);
+  assert.deepEqual(read(summaryPath), summary);
+  assert.ok(!existsSync(join(out, ".silvermoon-taskset.lock")));
+});
+
 test("snapshot usage keeps only attributable attempts and distinguishes closed zero, missing, and damaged runs", (t) => {
   const root = tmp(t);
   const { run, snapshotDir, ledgerDir, usage } = createSyntheticEvalRunBundle(
@@ -282,6 +325,7 @@ test(
     const root = tmp(t);
     const fakeRoot = join(root, "ipab");
     mkdirSync(join(fakeRoot, "dist"), { recursive: true });
+    writeFileSync(join(fakeRoot, ".node-version"), "0.0.0\n");
     const fixture = pathToFileURL(
       join(import.meta.dirname, "helpers", "synthetic-eval-run.mjs"),
     ).href;
@@ -296,6 +340,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSyntheticEvalRunBundle, masterTelemetry, workerAttempts } from ${JSON.stringify(fixture)};
 import { computeDirectoryCid } from ${JSON.stringify(core)};
+if (existsSync(".node-version")) throw new Error("Taskset inherited the IPAB Eval Node pin");
 const [command, runDir, ...args] = process.argv.slice(2);
 const arg = (flag) => args[args.indexOf(flag) + 1];
 const out = arg("--out");

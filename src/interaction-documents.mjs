@@ -1,7 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import { computeBytesCid } from "./cid.mjs";
 import { withExclusiveLock } from "./events.mjs";
-import { lstatIfPresent } from "./interaction-files.mjs";
+import { interactionWriteHint, lstatIfPresent } from "./interaction-files.mjs";
 import {
   commitPreferences,
   inspectPreferences,
@@ -134,10 +134,15 @@ function interactionDocument(command) {
       commit: (content, present) => {
         try {
           return commitSoul(path, content, present);
-        } catch {
-          throw documentError(
-            content === null ? "CLEAR_FAILED" : "WRITE_FAILED",
-            "Check the Soul directory permissions and free space, then retry.",
+        } catch (cause) {
+          throw Object.assign(
+            documentError(
+              content === null ? "CLEAR_FAILED" : "WRITE_FAILED",
+              content === null
+                ? "Check the Soul directory permissions and free space, then retry."
+                : interactionWriteHint(cause),
+            ),
+            { cause },
           );
         }
       },

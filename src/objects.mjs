@@ -2,12 +2,16 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
-  renameSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  cleanupStagingAfterError,
+  renameWithRetrySync,
+} from "./atomic-write.mjs";
 import { computeDirectoryCid } from "./cid.mjs";
 
 export const OBJECTS_DIRNAME = "objects";
@@ -64,10 +68,7 @@ export async function storeObject(ledgerDir, sourceDir) {
   const objectsDir = getObjectsDir(ledgerDir);
   mkdirSync(objectsDir, { recursive: true });
 
-  const tmpDir = join(
-    objectsDir,
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
+  const tmpDir = mkdtempSync(join(objectsDir, ".tmp-"));
 
   try {
     // 1. Copy source into isolated staging directory before hashing
@@ -90,7 +91,7 @@ export async function storeObject(ledgerDir, sourceDir) {
     }
 
     try {
-      renameSync(tmpDir, targetDir);
+      renameWithRetrySync(tmpDir, targetDir);
       return { cid, objectDir: targetDir, existed: false };
     } catch (err) {
       // Another process may have concurrently published the exact same CID.
@@ -109,7 +110,7 @@ export async function storeObject(ledgerDir, sourceDir) {
       throw err;
     }
   } catch (err) {
-    rmSync(tmpDir, { recursive: true, force: true });
+    cleanupStagingAfterError(tmpDir, err, { recursive: true });
     throw err;
   }
 }

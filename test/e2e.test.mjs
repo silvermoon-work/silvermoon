@@ -74,7 +74,11 @@ function runCli(script, args, envExtra = {}, input = undefined) {
   };
 }
 
-function createMockAdapterScript(filePath, observerPath) {
+function createMockAdapterScript(
+  filePath,
+  observerPath,
+  { commitContext = true } = {},
+) {
   // Deterministic mock adapter: reads DispatchPacket on stdin, uses silvermoon worker to propose or approve
   const code = `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
@@ -102,7 +106,7 @@ if (pkt.action === "propose") {
   writeFileSync(join(draft.deliverableDir, "index.md"), \`# \${pkt.stageId} by \${pkt.role}\\n\\nModel: \${pkt.model}\\nCWD: \${process.cwd()}\\n\`, "utf8");
   ${observerPath ? 'writeFileSync(draft.context.draftFile, "Formal Worker context snapshot\\\\n", "utf8");' : ""}
   worker(["propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir, "--summary", \`auto-\${pkt.stageId}\`]);
-  worker(["commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup"]);
+  ${commitContext ? 'worker(["commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup"]);' : ""}
 } else if (pkt.action === "review") {
   worker(["approve-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--proposal", String(pkt.expectedProposalId), "--comment", "-"], \`approved-by-\${pkt.role}\`);
 }
@@ -446,6 +450,204 @@ await runRunnerCli(process.argv.slice(2), { async onBeforeBatchLock(seq, batch) 
     assert.equal(result.stepsExecuted, 1);
     assert.deepEqual(dispatchIds(result), ["2"]);
   });
+});
+
+it("re-dispatches active directives without a note and audits Master retirement after restart", async () => {
+  const ledgerDir = join(tmpRoot, "directive-lifecycle");
+  const home = join(tmpRoot, "directive-home");
+  mkdirSync(home);
+  const adapter = createMockAdapterScript(
+    join(home, "directive-adapter.mjs"),
+    undefined,
+    {
+      commitContext: false,
+    },
+  );
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+    }),
+  );
+  await initProject({ ledgerDir, slug: "directive-lifecycle" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+  await setRoleModel({
+    ledgerDir,
+    harness: "mock",
+    role: "dev",
+    model: "test",
+  });
+  const task = await createTask({
+    ledgerDir,
+    title: "Directive lifecycle",
+    activate: true,
+    towerJson: {
+      stages: [
+        {
+          id: "draft",
+          deliverable: "01-draft",
+          proposer: "dev",
+          approvers: ["user"],
+        },
+      ],
+    },
+  });
+  const cli = (args, { input, code } = {}) => {
+    const res = runCli(
+      silvermoonBin,
+      [...args, "--ledger", ledgerDir, "--json"],
+      { SILVERMOON_HOME: home },
+      input,
+    );
+    if (code) {
+      assert.notEqual(res.status, 0);
+      assert.equal(JSON.parse(res.stderr).code, code, res.stderr);
+      return;
+    }
+    assert.equal(res.status, 0, res.stderr);
+    return res.json();
+  };
+  const add = (scope, text, flags = []) =>
+    cli(
+      [
+        "add-directive",
+        "--scope",
+        scope,
+        "--text",
+        "-",
+        ...(scope === "task" ? ["--task", task.id] : []),
+        ...flags,
+      ],
+      { input: text },
+    );
+  const taskFlags = ["--task", task.id, "--stage", "draft"];
+  const next = () =>
+    cli(["next-action", "--adapter", "mock"]).parallelizable[0];
+  const propose = () => {
+    const [dispatch] = cli(["run", "--adapter", "mock"]).dispatches;
+    assert.ok(dispatch.matchedEvent, JSON.stringify(dispatch));
+    return dispatch;
+  };
+  const rework = () => {
+    const {
+      task: {
+        stages: [stage],
+      },
+    } = cli(["show-task", "--task", task.id]);
+    cli(
+      [
+        "reject-stage",
+        ...taskFlags,
+        "--proposal",
+        String(stage.currentProposalId),
+        "--reason",
+        "-",
+      ],
+      { input: "Revise example" },
+    );
+  };
+  const projectOld = add("project", "Project confirmed");
+  const taskOld = add("task", "Task confirmed");
+  const keep = add("task", "Still active");
+  const first = propose();
+  rework();
+  const second = next();
+  assert.notEqual(second.dispatchId, first.dispatchId);
+  assert.equal(
+    existsSync(join(ledgerDir, "tasks", task.id, "context", "dev.md")),
+    false,
+  );
+  assert.deepEqual(second.pendingDirectives, []);
+  assert.deepEqual(
+    second.activeDirectives.map(({ id, acknowledged }) => [id, acknowledged]),
+    [projectOld, taskOld, keep].map(({ id }) => [id, true]),
+  );
+  assert.notEqual(propose().dispatchId, first.dispatchId);
+  rework();
+  const projectNew = add("project", "Project unconfirmed");
+  const taskNew = add("task", "Task unconfirmed");
+  const targeted = add("task", "Role targeted", ["--role", "qa"]);
+  const before = readEvents(ledgerDir);
+  for (const [args, code] of [
+    [[], "INVALID_DIRECTIVE_ID"],
+    [["--id", "invalid"], "INVALID_DIRECTIVE_ID"],
+    [["--id", "dir-99999"], "DIRECTIVE_NOT_FOUND"],
+    [["--id", targeted.id], "UNSUPPORTED_DIRECTIVE_TARGET"],
+    [["--id", taskOld.id, "--scope", "project"], "INVALID_DIRECTIVE_ID"],
+    [["--id", taskOld.id, "--id", keep.id], "INVALID_DIRECTIVE_ID"],
+  ])
+    cli(["retire-directive", ...args], { code });
+  const forbidden = runCli(silvermoonBin, [
+    "worker",
+    "--as",
+    "dev",
+    "--ledger",
+    ledgerDir,
+    "retire-directive",
+    "--id",
+    keep.id,
+  ]);
+  assert.notEqual(forbidden.status, 0);
+  assert.match(forbidden.stderr, /unknown|unsupported/i);
+  assert.deepEqual(readEvents(ledgerDir), before);
+
+  const retired = [projectOld, projectNew, taskOld, taskNew].map(
+    ({ id, seq }) => {
+      const result = cli(["retire-directive", "--id", id]);
+      assert.deepEqual(result, {
+        ok: true,
+        id,
+        addedSeq: seq,
+        retiredSeq: result.retiredSeq,
+      });
+      cli(["retire-directive", "--id", id], {
+        code: "DIRECTIVE_ALREADY_RETIRED",
+      });
+      return {
+        type: "directive.retired",
+        actor: "silvermoon",
+        payload: { id, addedSeq: seq },
+        seq: result.retiredSeq,
+      };
+    },
+  );
+  const after = readEvents(ledgerDir);
+  assert.deepEqual(after.slice(0, before.length), before);
+  assert.deepEqual(
+    after
+      .slice(before.length)
+      .map(({ type, actor, payload, seq }) => ({ type, actor, payload, seq })),
+    retired,
+  );
+  const third = next();
+  assert.deepEqual(
+    third.activeDirectives.map((d) => d.id),
+    [keep.id],
+  );
+  assert.equal(third.directiveWatermarkSeq, taskNew.seq);
+  assert.match(composeDispatchPrompt(third), /Still active/);
+  assert.doesNotMatch(
+    composeDispatchPrompt(third),
+    /Project confirmed|Task confirmed|Project unconfirmed|Task unconfirmed|Role targeted/,
+  );
+  const completion = propose();
+  cli(
+    [
+      "approve-stage",
+      ...taskFlags,
+      "--proposal",
+      String(completion.matchedEvent.seq),
+      "--confirmation",
+      "-",
+    ],
+    { input: "Verified" },
+  );
+  const terminal = add("task", "Terminal legacy rule");
+  cli(["retire-directive", "--id", terminal.id]);
+  assert.equal(
+    loadLedgerState(ledgerDir).tasks.get(task.id).status,
+    "completed",
+  );
 });
 
 it("TC-F3: imported software-dev role bundles and effective feature prompts carry the review ownership rules", async () => {

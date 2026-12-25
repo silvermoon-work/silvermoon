@@ -1,8 +1,8 @@
 import { lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteSync } from "./atomic-write.mjs";
 import { decodeStrictUtf8 } from "./cli-shared.mjs";
 import { getSilvermoonHome } from "./config.mjs";
-import { atomicWriteInteractionFile } from "./interaction-files.mjs";
 
 export const SOUL_FILENAME = "soul.md";
 
@@ -88,7 +88,7 @@ export function soulReplacement(text) {
 export function commitSoul(path, content, present) {
   if (content !== null) {
     mkdirSync(dirname(path), { recursive: true });
-    atomicWriteInteractionFile(path, content, { restrictOwner: true });
+    atomicWriteSync(path, content, { mode: 0o600 });
   } else if (present) {
     try {
       unlinkSync(path);
