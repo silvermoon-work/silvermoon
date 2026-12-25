@@ -432,6 +432,27 @@ export function getFlagInt(flags, key, fallback = null) {
   return parsed;
 }
 
+export function getRunnerConcurrencyFlag(flags, { optional = false } = {}) {
+  const raw = flags.concurrency;
+  if (optional && !Object.hasOwn(flags, "concurrency")) return undefined;
+  const value = Number(typeof raw === "string" ? raw : NaN);
+  if (
+    typeof raw !== "string" ||
+    !raw ||
+    /[^0-9]/.test(raw) ||
+    !Number.isSafeInteger(value) ||
+    value < 1
+  ) {
+    throw Object.assign(
+      new Error(
+        "--concurrency must be a decimal integer in 1..9007199254740991.",
+      ),
+      { code: "INVALID_ARGUMENT" },
+    );
+  }
+  return value;
+}
+
 export function getFlagBool(flags, key, fallback = false) {
   const v = flags[key];
   if (v === undefined) return fallback;

@@ -519,58 +519,66 @@ export async function computeNextAction(
 export function waitForLedgerEvent(
   ledgerDir,
   afterSeq,
-  { timeoutMs = 0 } = {},
+  { timeoutMs = 0, signal } = {},
 ) {
   const eventsDir = getEventsDir(ledgerDir);
-  return new Promise((resolveWait) => {
-    const current = getLatestSeq(ledgerDir);
-    if (current > afterSeq) {
-      resolveWait({ changed: true, latestSeq: current });
-      return;
-    }
-
+  return new Promise((resolveWait, rejectWait) => {
     let settled = false;
     let watcher = null;
     let poller = null;
     let timer = null;
+    let rotationFailures = 0;
 
-    const finish = (res) => {
+    const finish = (res, error) => {
       if (settled) return;
       settled = true;
-      if (watcher) {
-        try {
-          watcher.close();
-        } catch {
-          // ignore
-        }
-      }
+      watcher?.close();
       if (poller) clearInterval(poller);
       if (timer) clearTimeout(timer);
-      resolveWait(res);
+      signal?.removeEventListener("abort", abort);
+      if (error) rejectWait(error);
+      else resolveWait(res);
     };
 
-    const check = () => {
+    const abort = () =>
+      finish({ changed: false, latestSeq: afterSeq, cancelled: true });
+
+    const check = (timedOut = false) => {
       try {
         const seq = getLatestSeq(ledgerDir);
-        if (seq > afterSeq) {
-          finish({ changed: true, latestSeq: seq });
+        rotationFailures = 0;
+        if (seq > afterSeq || timedOut) {
+          finish({ changed: seq > afterSeq, latestSeq: seq });
         }
-      } catch {
-        // ignore transient read during rotation
+      } catch (error) {
+        if (
+          error?.code !== "CONCURRENT_ROTATION" ||
+          timedOut ||
+          ++rotationFailures >= 4
+        )
+          finish(null, error);
       }
     };
 
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    check();
+    if (settled) return;
     try {
-      watcher = watch(eventsDir, () => check());
+      watcher = watch(eventsDir, (_event, filename) => {
+        if (typeof filename !== "string" || filename.endsWith(".jsonl"))
+          check();
+      }).on("error", () => {
+        watcher?.close();
+        watcher = null;
+      });
     } catch {
       // fallback to polling
     }
     poller = setInterval(check, 250);
     if (timeoutMs > 0) {
-      timer = setTimeout(
-        () => finish({ changed: false, latestSeq: getLatestSeq(ledgerDir) }),
-        timeoutMs,
-      );
+      timer = setTimeout(() => check(true), timeoutMs);
     }
+    check();
   });
 }

@@ -118,6 +118,31 @@ events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
 
+### 运行中调整 Runner 并发
+
+```sh
+silvermoon set-runner-concurrency --project demo --concurrency 2 --json
+silvermoon run --project demo --adapter copilot
+silvermoon runner-status --project demo --json
+```
+
+仅 Master 可设置项目并发目标，接受 `1..9007199254740991` 的十进制整数。
+命令成功表示设置已写入账本，不表示 Runner 已采纳；已有 Runner 时无需再次运行
+`run`，在另一终端设置、查询即可。调高后立即用符合条件的任务补槽；调低不打断
+在途 Worker，已占槽数低于新目标才继续派发。设置不会启动或恢复 Runner。
+
+启动未传 `--concurrency` 时，读取账本最近设定，未设置则用 `3`。显式值只覆盖本次
+启动的初始目标，不写账本；启动后的新设置（包括重设同值）取代覆盖，无参重启仍读账本。
+`--if-not-running` 返回 `already-running` 时不改变生效值。
+
+`runner-status --json` 和 `show-status --json` 的 `runner.concurrency`
+是已采纳的目标，
+`runner.activeWorkers` 是已派发且未释放的槽位数（空闲为 `0`，缩容中可超过目标，
+不可确认时为 `null`）。任务筛选不改变这两个项目级指标。
+
+首次写入新事件前，请协调停写、备份一致账本并升级全部共享读写端和 Runner。
+旧版本无法重放新事件，不要删除历史来降级。
+
 ## Structure
 
 - Repository root (`silvermoon@1.0.0-rc.1`) — deliverable

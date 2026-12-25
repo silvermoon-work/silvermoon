@@ -1582,6 +1582,27 @@ export async function resumeRunner({ ledgerDir }) {
   return { paused: false, seq: events[0].seq };
 }
 
+export async function setRunnerConcurrency({ ledgerDir, concurrency }) {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw Object.assign(
+      new Error("Runner concurrency must be in 1..9007199254740991."),
+      {
+        code: "INVALID_ARGUMENT",
+      },
+    );
+  }
+  const { events } = await transact(resolve(ledgerDir), () => ({
+    events: [
+      {
+        type: "runner.concurrency.set",
+        actor: "silvermoon",
+        payload: { concurrency },
+      },
+    ],
+  }));
+  return { concurrency, seq: events[0].seq };
+}
+
 // ============================================================================
 // 5. ChangeTower: configure / enable / approvers / insert / update
 // ============================================================================

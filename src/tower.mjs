@@ -28,6 +28,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "stage.rejected",
   "directive.added",
   "runner.paused",
+  "runner.concurrency.set",
   "runner.resumed",
 ]);
 
@@ -426,7 +427,12 @@ export function createEmptyRawState() {
     tasks: new Map(),
     directives: new Map(),
     directiveWatermarks: new Map(),
-    runner: { paused: false, reason: null, updatedAt: null },
+    runner: {
+      paused: false,
+      reason: null,
+      updatedAt: null,
+      concurrencySetting: null,
+    },
     nextTaskSeq: 1,
     latestSeq: 0,
     eventCount: 0,
@@ -1078,6 +1084,7 @@ export function applyEventToRawState(rawState, ev) {
 
     case "runner.paused": {
       rawState.runner = {
+        ...rawState.runner,
         paused: true,
         reason: p.reason || null,
         updatedAt: ev.ts,
@@ -1087,9 +1094,29 @@ export function applyEventToRawState(rawState, ev) {
 
     case "runner.resumed": {
       rawState.runner = {
+        ...rawState.runner,
         paused: false,
         reason: null,
         updatedAt: ev.ts,
+      };
+      break;
+    }
+
+    case "runner.concurrency.set": {
+      if (
+        ev.actor !== "silvermoon" ||
+        !Number.isSafeInteger(p.concurrency) ||
+        p.concurrency < 1 ||
+        !Number.isSafeInteger(ev.seq) ||
+        ev.seq < 1
+      ) {
+        throw new Error(
+          `Invalid runner.concurrency.set event (seq=${ev.seq}).`,
+        );
+      }
+      rawState.runner.concurrencySetting = {
+        value: p.concurrency,
+        seq: ev.seq,
       };
       break;
     }
@@ -1178,9 +1205,18 @@ export function deserializeRawState(snapshot) {
   raw.directiveWatermarks = new Map(
     cloneJson(snapshot.directiveWatermarks || []),
   );
-  raw.runner = cloneJson(
-    snapshot.runner || { paused: false, reason: null, updatedAt: null },
-  );
+  Object.assign(raw.runner, cloneJson(snapshot.runner ?? {}));
+  const setting = raw.runner.concurrencySetting;
+  if (
+    setting !== null &&
+    (!Number.isSafeInteger(setting?.value) ||
+      setting.value < 1 ||
+      !Number.isSafeInteger(setting.seq) ||
+      setting.seq < 1 ||
+      setting.seq > raw.latestSeq)
+  ) {
+    throw new Error("Invalid runner concurrency setting in snapshot.");
+  }
   return raw;
 }
 

@@ -600,6 +600,7 @@ export async function withExclusiveLock(
   try {
     osLock.check?.();
     validate?.();
+    if (typeof runnerInfo === "function") runnerInfo = runnerInfo();
   } catch (error) {
     await osLock.release();
     throw error;
@@ -611,6 +612,7 @@ export async function withExclusiveLock(
         startedAt: createdAt,
         adapter: runnerInfo.adapter,
         concurrency: runnerInfo.concurrency,
+        activeWorkers: runnerInfo.activeWorkers,
       }
     : {};
   const readOwner = () =>
@@ -618,19 +620,17 @@ export async function withExclusiveLock(
       ? parseRunnerLockBytes(readRunnerLockBytes(lockPath))?.ownerToken
       : readLockMeta(lockPath)?.ownerToken;
 
-  let lastRenewalWarning = -Infinity;
+  const lastWarningByPhase = new Map();
   const warnRunnerLock = (phase, error) => {
     if (!runnerInfo) return;
-    if (phase === "renewal") {
-      const now = performance.now();
-      if (now - lastRenewalWarning < 60_000) return;
-      lastRenewalWarning = now;
-    }
+    const now = performance.now();
+    if (now - (lastWarningByPhase.get(phase) ?? -Infinity) < 60_000) return;
+    lastWarningByPhase.set(phase, now);
     console.error(
       `[RUNNER_LOCK_DIAGNOSTIC] ${phase} failed (${error?.code ?? "ERROR"}); OS mutex still held.`,
     );
   };
-  const writeMeta = (renewedAt) => {
+  const writeMeta = (renewedAt, omitMetrics = false) => {
     const payload = JSON.stringify({
       ownerToken,
       pid: process.pid,
@@ -638,12 +638,15 @@ export async function withExclusiveLock(
       renewedAt,
       leaseMs,
       ...runnerFields,
+      ...(omitMetrics && { concurrency: undefined, activeWorkers: undefined }),
     });
     atomicWriteSync(lockPath, `${payload}\n`);
   };
 
+  let metadataPublished = false;
   try {
     writeMeta(createdAt);
+    metadataPublished = true;
   } catch (error) {
     if (onContention) {
       await osLock.release();
@@ -656,6 +659,7 @@ export async function withExclusiveLock(
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
       try {
+        osLock.check?.();
         if (readOwner() === ownerToken) writeMeta(new Date().toISOString());
       } catch (error) {
         warnRunnerLock("renewal", error);
@@ -666,9 +670,44 @@ export async function withExclusiveLock(
     }
   }
 
+  let held = true;
+  const publishRunnerMetrics = ({ concurrency, activeWorkers }) => {
+    if (!runnerInfo || !held) throw new Error("Runner lease is not held.");
+    if (
+      runnerFields.concurrency === concurrency &&
+      runnerFields.activeWorkers === activeWorkers
+    )
+      return;
+    Object.assign(runnerFields, { concurrency, activeWorkers });
+    if (!metadataPublished) return;
+    try {
+      osLock.check?.();
+      if (readOwner() !== ownerToken)
+        throw new Error("Runner lock owner changed.");
+    } catch (error) {
+      warnRunnerLock("metrics write", error);
+      return;
+    }
+    try {
+      writeMeta(new Date().toISOString());
+    } catch (error) {
+      warnRunnerLock("metrics write", error);
+      try {
+        osLock.check?.();
+        if (readOwner() === ownerToken)
+          writeMeta(new Date().toISOString(), true);
+      } catch (withdrawalError) {
+        warnRunnerLock("metrics withdrawal", withdrawalError);
+      }
+    }
+  };
   try {
-    return await fn({ ownerToken });
+    return await fn({
+      ownerToken,
+      ...(runnerInfo && { publishRunnerMetrics }),
+    });
   } finally {
+    held = false;
     if (renewTimer) {
       clearInterval(renewTimer);
     }

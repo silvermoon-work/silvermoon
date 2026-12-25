@@ -159,6 +159,31 @@ the operator; never delete a lock or implicitly resume.
 `silvermoon runner-status --project demo` is a local observation, not permission
 to start.
 
+### 运行中调整 Runner 并发
+
+```sh
+silvermoon set-runner-concurrency --project demo --concurrency 2 --json
+silvermoon run --project demo --adapter copilot
+silvermoon runner-status --project demo --json
+```
+
+仅 Master 可用 `set-runner-concurrency`，值须为 `1..9007199254740991`
+的十进制整数。
+成功仅表示项目目标已入账。已有 Runner 时无需重新执行
+`run`：调高立即补派符合条件的
+任务，调低不打断在途 Worker，已占槽数低于新目标才继续派发。设置不会启动或恢复 Runner。
+
+不指定 `run --concurrency` 时使用账本最近设定，缺省为
+`3`；显式值仅覆盖本次启动的
+初始目标，不写入账本，启动后的新设置取代覆盖，无参重启仍读账本。
+`already-running` 不改变持锁 Runner 的目标。
+
+`runner-status --json` 和 `show-status --json` 的 `runner.concurrency`
+是已采纳的目标，
+`runner.activeWorkers` 是已派发且未释放的槽位数。空闲为 `0`，缩容中可超过目标，
+不可确认时为 `null`；任务筛选不改变项目级指标。首次写入新事件前请协调停写、
+备份一致账本并升级所有共享读写端和 Runner，勿通过删除历史降级。
+
 Discover shared tags with `silvermoon list-tags --project demo`, then narrow
 your session's tasks and pending gates:
 
@@ -387,4 +412,5 @@ existing towers, or ask users to trim each task by hand.
 
 Authorization and validation are separate from preference writes. Workspaces
 still follow the template and explicit workspace rules; Runner parallelism is
-controlled by `run --concurrency`, not preferences.
+controlled by `set-runner-concurrency` and the initial `run --concurrency`
+override, not preferences.

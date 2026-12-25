@@ -22,13 +22,16 @@ import {
   listSnapshots,
   matchesTaskFocus,
   normalizeTowerSpec,
+  pauseRunner,
   proposeStage,
   readEvents,
   reduceEvents,
   resolveObject,
+  resumeRunner,
   retireRole,
   serializeRawState,
   setRoleModel,
+  setRunnerConcurrency,
   setStageApprovers,
   tagTask,
   updateStage,
@@ -50,6 +53,72 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+it("replays project concurrency across old snapshots, settings and pause transitions", async () => {
+  const ledgerDir = join(tmpRoot, "runner-settings");
+  await initProject({
+    ledgerDir,
+    slug: "runner-settings",
+    goal: "Replay settings",
+  });
+  await createTask({ ledgerDir, title: "Historical task" });
+  const historical = loadLedgerState(ledgerDir);
+  const oldSnapshot = serializeRawState(historical._raw);
+  delete oldSnapshot.runner.concurrencySetting;
+  assert.deepEqual(reduceEvents([], oldSnapshot), historical);
+  assert.equal(historical.runner.concurrencySetting, null);
+  await setRunnerConcurrency({ ledgerDir, concurrency: 4 });
+  await pauseRunner({ ledgerDir, reason: "maintenance" });
+  const paused = loadLedgerState(ledgerDir);
+  const first = await setRunnerConcurrency({ ledgerDir, concurrency: 2 });
+  const second = await setRunnerConcurrency({ ledgerDir, concurrency: 2 });
+  const current = loadLedgerState(ledgerDir);
+  assert.equal(second.seq, first.seq + 1);
+  assert.deepEqual(current.runner, {
+    ...paused.runner,
+    concurrencySetting: { value: 2, seq: second.seq },
+  });
+  for (const key of ["tasks", "directives", "directiveWatermarks"]) {
+    assert.deepEqual(current[key], historical[key]);
+  }
+  await resumeRunner({ ledgerDir });
+  const events = readEvents(ledgerDir);
+  const full = reduceEvents(events);
+  assert.equal(full.runner.paused, false);
+  assert.deepEqual(
+    full.runner.concurrencySetting,
+    current.runner.concurrencySetting,
+  );
+  for (let i = 0; i <= events.length; i++) {
+    const snapshot = serializeRawState(reduceEvents(events.slice(0, i))._raw);
+    assert.deepEqual(reduceEvents(events.slice(i), snapshot), full);
+  }
+  assert.deepEqual(
+    reduceEvents(events.slice(oldSnapshot.seq), oldSnapshot),
+    full,
+  );
+  const example = events.find((event) => event.seq === first.seq);
+  assert.throws(
+    () => reduceEvents([{ ...example, actor: "dev" }]),
+    /Invalid runner.concurrency.set/,
+  );
+  for (const concurrency of [null, "2", 0, -1, 2.5, 2 ** 53]) {
+    assert.throws(
+      () => reduceEvents([{ ...example, payload: { concurrency } }]),
+      /Invalid runner.concurrency.set/,
+    );
+    await assert.rejects(setRunnerConcurrency({ ledgerDir, concurrency }), {
+      code: "INVALID_ARGUMENT",
+    });
+  }
+  const badSnapshot = serializeRawState(full._raw);
+  badSnapshot.runner.concurrencySetting.seq = badSnapshot.seq + 1;
+  assert.throws(
+    () => deserializeRawState(badSnapshot),
+    /Invalid runner concurrency setting in snapshot/,
+  );
+  assert.deepEqual(readEvents(ledgerDir), events);
+});
 
 describe("task.closed persistence and replay", () => {
   it("TC-B1–B5: appends single audited events, preserves history, and replays snapshots across closure", async () => {

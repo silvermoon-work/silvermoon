@@ -29,6 +29,7 @@ import {
   getFlagInt,
   getFlagString,
   getLatestSeq,
+  getRunnerConcurrencyFlag,
   getStrictOptionalString,
   getTaskTagList,
   handleCliError,
@@ -68,6 +69,7 @@ import {
   runDoctor,
   selectListedTasks,
   setRoleModel,
+  setRunnerConcurrency,
   setSoul,
   setStageApprovers,
   setTower,
@@ -81,7 +83,7 @@ import {
   waitForLedgerEvent,
   waitForSelection,
 } from "../lib/core.mjs";
-import { runRunnerCli } from "./runner.mjs";
+import { runRunnerCli, RUNNER_CONCURRENCY_HELP } from "./runner.mjs";
 import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
@@ -184,10 +186,13 @@ Master Commands:
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
     pause-runner        [--reason <file|->]
     resume-runner
+    set-runner-concurrency --concurrency <n> [--json]  持久化项目 Runner 并发目标（仅 Master）
     next-action         --adapter <harness> [--max-rejections <n>]
     wait-event          [--tag <tag>] [--workspace <path>] [--task <id>]
                         [--on need-user,task-change,task-terminal,runner-stopped]
                         [--adapter <id>] [--after-seq <n>] [--timeout-ms <n>] [--json]
+
+${RUNNER_CONCURRENCY_HELP}
 
 Text Input Convention (<file|->):
   - Options typed <file|-> read strict UTF-8 text from a file path or "-" (stdin); inline text is not accepted.
@@ -602,6 +607,12 @@ async function main() {
   }
 
   const { command, args, flags } = parseArgs(rawArgv);
+  if (command === "set-runner-concurrency" && flags.help) {
+    console.log(`用法：silvermoon set-runner-concurrency [--project <slug> | --ledger <path>] --concurrency <n> [--json]
+
+${RUNNER_CONCURRENCY_HELP}`);
+    return;
+  }
   if (command === "prune-worktrees" && flags.help) {
     console.log(
       "Usage: silvermoon prune-worktrees [--project <slug> | --ledger <path>] --task <id> [--dry-run] [--json]\nStop the Runner and verify no external process is using the worktree. Only clean, merged worktrees of completed or closed tasks are eligible.",
@@ -1261,6 +1272,29 @@ async function main() {
           text: textInputs.text,
         });
         printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "set-runner-concurrency": {
+        if (
+          process.env.SILVERMOON_ROLE !== undefined ||
+          process.env.SILVERMOON_DISPATCH_ID !== undefined
+        ) {
+          throw Object.assign(new Error("仅 Master 可设置 Runner 并发。"), {
+            code: "WORKER_FORBIDDEN",
+          });
+        }
+        const concurrency = getRunnerConcurrencyFlag(flags);
+        const res = await setRunnerConcurrency({
+          ledgerDir: getLedger(flags),
+          concurrency,
+        });
+        printOutput(
+          flags,
+          { ok: true, ...res },
+          ({ concurrency, seq }) =>
+            `已记录 Runner 并发目标 ${concurrency}（账本序号 ${seq}）。`,
+        );
         break;
       }
 
