@@ -82,6 +82,9 @@ ledger-local `.worktree` layout.
 
 ## Multi-Session Collaboration
 
+For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
+device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
+
 Share one project ledger and one Runner. It does not matter which session starts
 the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 `--task` intersect when combined. The workspace is the configured root (the

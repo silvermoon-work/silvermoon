@@ -81,6 +81,7 @@ import {
   waitForSelection,
 } from "../lib/core.mjs";
 import { runRunnerCli } from "./runner.mjs";
+import { runServeCli } from "./serve.mjs";
 import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
@@ -98,12 +99,14 @@ function printHelp() {
 Usage:
   silvermoon <command> [--ledger <path> | --project <slug>] [options]
   silvermoon run --ledger <path> --adapter <id> [options]
+  silvermoon serve [--host <ip>] [--port <n>] [--token <file|->]
   silvermoon worker --as <role> --ledger <path> <worker-command> [options]
   silvermoon --version | -V
   (or via: node bin/silvermoon.mjs ...)
 
 Top-Level Namespaces:
   run                 Deterministic dual-loop Runner scheduler (run \`silvermoon run --help\`)
+  serve               Read-only HTTP and SSE status server (run \`silvermoon serve --help\`)
   worker              Perspective-isolated Worker CLI (run \`silvermoon worker --help\`)
 
 Master Commands:
@@ -581,6 +584,10 @@ async function main() {
   }
   if (rawArgv[0] === "run") {
     await runRunnerCli(rawArgv.slice(1));
+    return;
+  }
+  if (rawArgv[0] === "serve") {
+    await runServeCli(rawArgv.slice(1));
     return;
   }
   if (rawArgv[0] === "worker") {
