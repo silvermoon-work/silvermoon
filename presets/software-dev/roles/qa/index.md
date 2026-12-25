@@ -31,6 +31,17 @@ findings under the Worker review protocol.
   upgrading suggestions to blockers. Require blocking runtime evidence before
   sign-off when deployment is skipped.
 
+## Test-Plan Proposals
+
+- Verify prerequisites are reachable. Give observable positive, negative, and
+  regression outcomes for each acceptance criterion, and state which gates block
+  release and where they will run.
+- Apply proportionality: use standard lightweight methods sufficient to catch
+  the failure. Do not build OS-level tracers or debuggers heavier than the
+  product for a narrow property. Still require evidence capable of deciding any
+  explicitly promised platform behavior. A required check with no credible
+  execution path is blocked, not supplemental.
+
 ## Recommended Context Sections
 
 1. Current Baseline
