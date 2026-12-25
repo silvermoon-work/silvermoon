@@ -236,6 +236,46 @@ suggestions with the implementer on rework. Only the reviewer releasing the
 stage can file independent reproducible existing/out-of-scope defects and cite
 the IDs in the approval. See [Worker Protocol](WORKER_PROTOCOL.md).
 
+## Stage × Role Review Focus
+
+Set optional `review.byRole` in a `template.json` or custom tower stage:
+
+```json
+{
+  "id": "verification",
+  "proposer": "dev",
+  "approvers": ["pm", "qa"],
+  "review": {
+    "instructions": "List all blockers in the first review.",
+    "byRole": {
+      "pm": "Check user-observable acceptance criteria.",
+      "qa": "Check the runtime version, environment, and observed results."
+    }
+  }
+}
+```
+
+Only review dispatches get the matching role's focus, appended after general
+review instructions. A missing map, empty map, or unmatched role leaves the
+general instructions unchanged. Keys must be exact Worker role IDs (not `user`
+or `silvermoon`), and values must be non-blank strings. Unregistered or inactive
+Worker roles can have entries, but the map never grants approval permissions or
+changes approval gates. Preset role renames also rename keys and reject
+collisions. A stage update replaces the whole map when supplied; `{}` clears it.
+
+In the `software-dev` feature and bug towers, QA plans evidence proportional to
+the risk when `test-plan` runs. PM checks business coverage and executable,
+decidable gates without prescribing or escalating probes or fixtures. Re-review
+checks unresolved blockers and regressions introduced by the revision without
+raising the standard of proof. Arch checks the candidate diff and regressions
+during implementation, including required runtime evidence when deployment is
+skipped. Deployment QA verifies the landed version and observed results; blocked
+or unrun required checks cannot pass.
+
+Upgrade the CLI and Runner before explicitly re-importing the updated preset for
+new tasks. Existing frozen towers and old contracts remain valid and are not
+automatically migrated.
+
 ## Software Development Landing
 
 For `software-dev` feature and bug towers, keep `landing` after all required

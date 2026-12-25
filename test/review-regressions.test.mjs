@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -22,6 +23,7 @@ import {
   configureTower,
   createTask,
   deactivateTask,
+  defineTemplate,
   getTaskWorktreeMetaPath,
   importPreset,
   initProject,
@@ -92,6 +94,292 @@ function initGitRepo(repoDir) {
   spawnSync("git", ["add", "."], { cwd: repoDir });
   spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 }
+
+describe("stage × role review focus", () => {
+  const stageA = {
+    id: "stage-a",
+    proposer: "dev",
+    approvers: ["pm", "qa"],
+    propose: { instructions: "PROPOSE_A" },
+    review: {
+      instructions: "GENERAL_A",
+      byRole: { pm: "  PM_A\nsecond line  ", qa: "QA_A", sec: "SEC_A" },
+    },
+  };
+  const stageB = {
+    id: "stage-b",
+    proposer: "dev",
+    approvers: ["user"],
+    review: { byRole: { pm: "PM_B" } },
+  };
+  const normalize = (review, skipped = false) =>
+    normalizeTowerSpec({ stages: [{ ...stageA, review, skipped }] }).stages[0]
+      .review;
+
+  it("validates exact role IDs and non-blank text, including skipped stages", () => {
+    assert.equal(Object.hasOwn(normalize({}), "byRole"), false);
+    assert.deepEqual(normalize({ byRole: {} }).byRole, {});
+    assert.deepEqual(normalize(stageA.review).byRole, {
+      pm: "PM_A\nsecond line",
+      qa: "QA_A",
+      sec: "SEC_A",
+    });
+    for (const byRole of [null, [], "pm", 1, true, new Map()]) {
+      assert.throws(
+        () => normalize({ byRole }),
+        /stage-a.*review\.byRole.*object/,
+      );
+    }
+    for (const key of [
+      "PM",
+      " pm ",
+      "",
+      "user",
+      "silvermoon",
+      "pm_1",
+      "__proto__",
+    ]) {
+      assert.throws(
+        () => normalize({ byRole: { [key]: "NOT_IN_DIAGNOSTICS" } }, true),
+        ({ message }) =>
+          /stage-a.*review\.byRole.*key/.test(message) &&
+          message.includes(JSON.stringify(key)) &&
+          !message.includes("NOT_IN_DIAGNOSTICS"),
+      );
+    }
+    for (const text of [1, {}, null, "", " \n\t"]) {
+      assert.throws(
+        () => normalize({ byRole: { pm: text } }),
+        /stage-a.*review\.byRole.*"pm".*non-blank string/,
+      );
+    }
+  });
+
+  it("keeps focus isolated by stage/action/role without changing approval gates", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-dispatch");
+    await initProject({ ledgerDir, slug: "matrix-dispatch", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    for (const role of ["dev", "pm", "qa"]) {
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role,
+        model: "test",
+      });
+    }
+    const fromDir = makeDraft(join(tmpRoot, "matrix-artifact"), "Matrix");
+    const { id: taskId } = await createTask({
+      ledgerDir,
+      title: "Check review focus",
+      towerJson: { stages: [stageA, stageB] },
+      activate: true,
+    });
+    const state = () => loadLedgerState(ledgerDir);
+    const next = (maxRejections = 3) =>
+      computeNextAction(state(), {
+        ledgerDir,
+        skillRoot,
+        adapter: "copilot",
+        maxRejections,
+      });
+    const proposal = (stageId) =>
+      proposeStage({ ledgerDir, taskId, stageId, role: "dev", fromDir });
+    const review = (stageId, approver) => ({
+      ledgerDir,
+      taskId,
+      stageId,
+      approver,
+      actor: approver,
+      proposalId: state()
+        .tasks.get(taskId)
+        .tower.stages.find((s) => s.stageId === stageId).currentProposalId,
+    });
+
+    const [propose] = (await next()).parallelizable;
+    assert.equal(propose.action, "propose");
+    assert.match(composeDispatchPrompt(propose), /Instructions\*\*: PROPOSE_A/);
+    assert.doesNotMatch(
+      composeDispatchPrompt({
+        ...propose,
+        stageContract: {
+          ...propose.stageContract,
+          byRole: { dev: "PROPOSE_FOCUS" },
+        },
+      }),
+      /Review Focus|PROPOSE_FOCUS|GENERAL_A|PM_A/,
+    );
+    await proposal("stage-a");
+    const packets = (await next()).parallelizable;
+    assert.deepEqual(
+      packets.map((packet) => packet.role),
+      ["pm", "qa"],
+    );
+    for (const [packet, own, other] of [
+      [packets[0], "PM_A", "QA_A"],
+      [packets[1], "QA_A", "PM_A"],
+    ]) {
+      const prompt = composeDispatchPrompt(packet);
+      assert.ok(
+        prompt.includes(
+          `Review Instructions**: GENERAL_A\n\n- **Review Focus (${packet.role})**: ${own}`,
+        ),
+      );
+      assert.equal(prompt.split(own).length, 2);
+      assert.doesNotMatch(prompt, new RegExp(`${other}|PM_B|SEC_A`));
+    }
+
+    const [pm] = packets;
+    const baseline = { instructions: "GENERAL_A" };
+    const render = (stageContract, role = "pm") =>
+      composeDispatchPrompt({ ...pm, role, stageContract });
+    assert.equal(render({ ...baseline, byRole: {} }), render(baseline));
+    assert.equal(
+      render({ ...baseline, byRole: { qa: "QA_A" } }),
+      render(baseline),
+    );
+    assert.equal(
+      render({ ...baseline, byRole: {} }, "constructor"),
+      render(baseline, "constructor"),
+    );
+    const focusOnly = render({ byRole: { pm: "PM_A" } });
+    assert.match(focusOnly, /Review Focus \(pm\)\*\*: PM_A/);
+    assert.doesNotMatch(focusOnly, /Review Instructions/);
+
+    await assert.rejects(approveStage(review("stage-a", "sec")));
+    await rejectStage({
+      ...review("stage-a", "pm"),
+      reason: "Missing regression",
+    });
+    const blocked = await next(1);
+    assert.equal(blocked.needUserItems[0].reason, "max-rejections");
+    assert.equal(blocked.needUserItems[0].rejectionCount, 1);
+    assert.equal((await next()).parallelizable[0].action, "propose");
+    await proposal("stage-a");
+    await approveStage(review("stage-a", "pm"));
+    assert.deepEqual(
+      (await next()).parallelizable.map((packet) => packet.role),
+      ["qa"],
+    );
+    await approveStage(review("stage-a", "qa"));
+    await proposal("stage-b");
+    const human = await next();
+    assert.equal(human.needUserItems[0].reason, "user-approval");
+    assert.equal(human.needUserItems[0].role, "user");
+    assert.equal(human.parallelizable?.length ?? 0, 0);
+  });
+
+  it("preserves, replaces and clears the matrix with atomic stage edits", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-edit");
+    await initProject({ ledgerDir, slug: "matrix-edit", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const fromDir = makeDraft(join(tmpRoot, "matrix-template"), "Matrix");
+    writeFileSync(
+      join(fromDir, "template.json"),
+      JSON.stringify({
+        id: "matrix",
+        stages: [stageA],
+      }),
+    );
+    await defineTemplate({ ledgerDir, fromDir });
+    const { id: taskId } = await createTask({
+      ledgerDir,
+      title: "Edit stage",
+      templateId: "matrix",
+    });
+    const scope = { ledgerDir, taskId };
+    const stage = () =>
+      loadLedgerState(ledgerDir).tasks.get(taskId).tower.stages[0];
+    const update = (review) =>
+      updateStage({ ...scope, stageId: "stage-a", patch: { review } });
+    const original = normalize(stageA.review).byRole;
+    assert.deepEqual(stage().review.byRole, original);
+    await update({ instructions: "New common text" });
+    assert.deepEqual(stage().review.byRole, original);
+    await update({ byRole: { pm: "Replacement" } });
+    assert.deepEqual(stage().review.byRole, { pm: "Replacement" });
+    await update({ byRole: {} });
+    assert.deepEqual(stage().review.byRole, {});
+    await insertStage({ ...scope, stageSpec: stageB });
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(taskId).tower.stages[1].review
+        .byRole,
+      stageB.review.byRole,
+    );
+
+    const before = readEvents(ledgerDir);
+    const previousStage = stage();
+    const invalid = {
+      ...stageB,
+      id: "invalid-stage",
+      review: { byRole: { user: "Invalid" } },
+    };
+    await assert.rejects(
+      update({ byRole: null }),
+      /stage-a.*review\.byRole.*object/,
+    );
+    await assert.rejects(
+      update(invalid.review),
+      /stage-a.*review\.byRole.*user/,
+    );
+    await assert.rejects(
+      insertStage({ ...scope, stageSpec: invalid }),
+      /invalid-stage.*review\.byRole.*user/,
+    );
+    await assert.rejects(
+      createTask({
+        ledgerDir,
+        title: "Unknown approver is not enabled by focus",
+        towerJson: { stages: [{ ...stageA, approvers: ["sec"] }] },
+      }),
+      /sec/,
+    );
+    assert.deepEqual(readEvents(ledgerDir), before);
+    assert.deepEqual(stage(), previousStage);
+  });
+
+  it("renames matrix keys without changing source bundles or silently merging collisions", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-import");
+    const presetRef = join(tmpRoot, "matrix-preset");
+    cpSync(join(skillRoot, "presets", "software-dev"), presetRef, {
+      recursive: true,
+    });
+    const templateFile = join(
+      presetRef,
+      "templates",
+      "feature",
+      "template.json",
+    );
+    const template = JSON.parse(readFileSync(templateFile, "utf8"));
+    template.stages = [stageA, stageB];
+    const source = JSON.stringify(template);
+    writeFileSync(templateFile, source);
+    await initProject({ ledgerDir, slug: "matrix-import", goal: "test" });
+    const before = readEvents(ledgerDir);
+    await assert.rejects(
+      importPreset({ ledgerDir, presetRef, skillRoot, renames: ["pm=sec"] }),
+      /stage-a.*review\.byRole.*collision.*sec/,
+    );
+    assert.deepEqual(readEvents(ledgerDir), before);
+    await importPreset({
+      ledgerDir,
+      presetRef,
+      skillRoot,
+      renames: ["pm=lead", "dev=builder"],
+    });
+    const { towerSpec, cid } =
+      loadLedgerState(ledgerDir).templates.get("feature");
+    assert.equal(towerSpec.stages[0].proposer, "builder");
+    assert.deepEqual(towerSpec.stages[0].approvers, ["lead", "qa"]);
+    assert.deepEqual(towerSpec.stages[0].review.byRole, {
+      lead: "PM_A\nsecond line",
+      qa: "QA_A",
+      sec: "SEC_A",
+    });
+    const frozen = await resolveObject(ledgerDir, cid);
+    assert.equal(readFileSync(join(frozen, "template.json"), "utf8"), source);
+    assert.equal(readFileSync(templateFile, "utf8"), source);
+  });
+});
 
 describe("closure source, reference, and terminal-state guards", () => {
   it("TC-C1–C3: leaves an effective dispatch unchanged on failure and disallows every reopening path only for closed", async () => {

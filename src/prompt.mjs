@@ -55,6 +55,16 @@ export function composeDispatchPrompt(pkt) {
     if (contract.instructions) {
       lines.push(`- **Review Instructions**: ${contract.instructions}`);
     }
+    if (
+      pkt.action === "review" &&
+      contract.byRole &&
+      Object.hasOwn(contract.byRole, pkt.role)
+    ) {
+      const focus = contract.byRole[pkt.role];
+      if (typeof focus === "string" && focus.trim()) {
+        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
+      }
+    }
   }
 
   lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
