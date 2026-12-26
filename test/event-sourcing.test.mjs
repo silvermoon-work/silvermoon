@@ -831,10 +831,9 @@ describe("task.closed persistence and replay", () => {
     const raw = deserializeRawState(snapshot);
     raw.tasks.get(active.id).dispatchEpoch = Number.MAX_SAFE_INTEGER;
     const unsafe = serializeRawState(raw);
-    assert.throws(
-      () => applyEventToRawState(raw, invalid({})),
-      { code: "INVALID_STATE" },
-    );
+    assert.throws(() => applyEventToRawState(raw, invalid({})), {
+      code: "INVALID_STATE",
+    });
     assert.deepEqual(serializeRawState(raw), unsafe);
     const closedSnapshot = serializeRawState(full._raw);
     for (const type of [

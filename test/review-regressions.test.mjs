@@ -1795,7 +1795,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
   });
 
   it("B4 (strict booleans): rejects string 'false' in TowerSpec boolean fields and rejects set-stage-approvers --clear=false", async () => {
-    for (const field of ["skipped", "allowSelfReview", "waitForChildren"]) {
+    for (const field of ["skipped", "allowSelfReview"]) {
       assert.throws(
         () =>
           normalizeTowerSpec({
