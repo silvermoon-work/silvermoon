@@ -20322,34 +20322,28 @@ async function cachedObject(ledgerDir, cid, materialize, { fresh = false } = {})
   const root = getObjectCacheRoot(ledgerDir);
   const path = join7(root, cid);
   if (!fresh && lstatSync6(path, { throwIfNoEntry: false })) {
-    try {
-      await verifyObjectTree(path, cid);
+    const cached = await withCacheMutex(root, async () => {
+      if (!lstatSync6(path, { throwIfNoEntry: false })) return false;
+      try {
+        await verifyObjectTree(path, cid);
+      } catch (error) {
+        if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code) || leasedObjects(root).has(cid) || !lstatSync6(path).isDirectory())
+          throw error;
+        inspectObjectTree(path);
+        protectTree(path, false);
+        rmSync4(path, { recursive: true });
+        console.warn(
+          `SILVERMOON_OBJECT_CACHE ${cid}: OBJECT_CORRUPTED; rechecking from its bound source.`
+        );
+        return false;
+      }
       cacheUse(root, cid);
-      return path;
-    } catch (error) {
-      if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code))
-        throw error;
-      await withCacheMutex(root, async () => {
-        if (leasedObjects(root).has(cid)) throw error;
-        if (!lstatSync6(path, { throwIfNoEntry: false })) return;
-        try {
-          await verifyObjectTree(path, cid);
-        } catch (cause) {
-          const bad = lstatSync6(path);
-          if (!bad.isDirectory()) throw cause;
-          inspectObjectTree(path);
-          protectTree(path, false);
-          rmSync4(path, { recursive: true });
-          console.warn(
-            `SILVERMOON_OBJECT_CACHE ${cid}: OBJECT_CORRUPTED; rechecking from its bound source.`
-          );
-        }
-      });
-    }
+      return true;
+    });
+    if (cached) return path;
   }
   const scratch = mkdtempSync2(join7(root, ".get-"));
   const tree = join7(scratch, "tree");
-  let protectedTree = false;
   try {
     await materialize(tree);
     await verifyObjectTree(tree, cid);
@@ -20358,16 +20352,19 @@ async function cachedObject(ledgerDir, cid, materialize, { fresh = false } = {})
         await verifyObjectTree(path, cid);
       } else {
         makeCacheRoom(root, tree);
-        protectTree(tree, true);
-        protectedTree = true;
         renameSync4(tree, path);
-        protectedTree = false;
+        try {
+          protectTree(path, true);
+        } catch (error) {
+          protectTree(path, false);
+          rmSync4(path, { recursive: true });
+          throw error;
+        }
       }
       cacheUse(root, cid);
     });
     return path;
   } finally {
-    if (protectedTree) protectTree(tree, false);
     rmSync4(scratch, { recursive: true, force: true });
   }
 }

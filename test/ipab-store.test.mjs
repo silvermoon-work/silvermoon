@@ -6,6 +6,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  stat,
   readdir,
   readFile,
   rm,
@@ -1332,7 +1333,10 @@ test("historical cache rejects writes, re-fetches tampered bytes, and converges 
     defineRole({
       ledgerDir,
       id: "dev",
-      fromDir: await tree(`role ${version}`, { "index.md": `Role ${version}` }),
+      fromDir: await tree(`role ${version}`, {
+        "index.md": `Role ${version}`,
+        "skills/check/SKILL.md": "---\nname: check\ndescription: Check.\n---\n",
+      }),
     });
   const { cid } = await publish("one");
   await publish("two");
@@ -1373,6 +1377,17 @@ test("historical cache rejects writes, re-fetches tampered bytes, and converges 
     ),
   );
   const index = join(cached, "index.md");
+  if (process.platform !== "win32") {
+    const nested = join(cached, "skills", "check");
+    const skill = join(nested, "SKILL.md");
+    assert.equal((await stat(cached)).mode & 0o777, 0o500);
+    assert.equal((await stat(nested)).mode & 0o777, 0o500);
+    assert.equal((await stat(skill)).mode & 0o777, 0o400);
+    await assert.rejects(writeFile(join(nested, "injected.md"), "new"), {
+      code: "EACCES",
+    });
+    await assert.rejects(rm(skill), { code: "EACCES" });
+  }
   await assert.rejects(writeFile(index, "unauthorized"));
   if (process.platform === "win32") {
     const systemTool = (exe) => join(process.env.SystemRoot, "System32", exe);
@@ -1394,6 +1409,48 @@ test("historical cache rejects writes, re-fetches tampered bytes, and converges 
   assert.equal(await readFile(index, "utf8"), "Role one");
   await assert.rejects(writeFile(index, "unauthorized"));
 });
+
+test(
+  "POSIX cache rolls back partial read-only protection and can retry",
+  {
+    skip: process.platform === "win32",
+  },
+  async (t) => {
+    const { ledgerDir, tree } = await fixture(t);
+    const { cid } = await defineRole({
+      ledgerDir,
+      id: "dev",
+      fromDir: await tree("role", {
+        "index.md": "Dev",
+        "nested/reference.md": "Reference",
+      }),
+    });
+    const root = getObjectCacheRoot(ledgerDir);
+    const cached = join(root, cid);
+    const chmodSync = fs.chmodSync;
+    const failure = new Error("Injected cache protection failure");
+    fs.chmodSync = (path, mode) => {
+      if (path === cached && mode === 0o500) {
+        assert.equal(fs.statSync(join(cached, "nested")).mode & 0o777, 0o500);
+        throw failure;
+      }
+      return chmodSync(path, mode);
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        resolveObject(ledgerDir, cid),
+        (error) => error === failure,
+      );
+    } finally {
+      fs.chmodSync = chmodSync;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await readdir(root), []);
+    assert.equal(await resolveObject(ledgerDir, cid), cached);
+    assert.equal((await stat(cached)).mode & 0o777, 0o500);
+  },
+);
 
 test("resolves historical Role and Wiki bindings after both current views have changed (AC6-01/05/06)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
