@@ -1,5 +1,6 @@
 import {
   cp,
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -50,7 +51,14 @@ try {
       : await importTree(source);
     const file = binding(path);
     await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, cid, { flag: "wx" });
+    const scratch = await mkdtemp(join(dirname(file), ".bind-"));
+    try {
+      const sourceFile = join(scratch, "cid");
+      await writeFile(sourceFile, cid, { flag: "wx" });
+      await link(sourceFile, file);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
     write({ path, cid });
   } else if (family === "fs" && operation === "stat") {
     const [path] = args;
