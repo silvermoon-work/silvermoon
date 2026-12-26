@@ -733,7 +733,12 @@ describe("CLI File/Stdin Text Inputs (<file|->) — AC-1..AC-9", () => {
         `init-project (${mode}) wiki/index.md missing exact goal payload`,
       );
       const storedWikiIndex = readFileSync(
-        join(mLedger, "objects", ev.payload.wikiCid, "index.md"),
+        join(
+          process.env.IPAB_STATE_DIR,
+          "objects",
+          ev.payload.wikiCid,
+          "index.md",
+        ),
         "utf8",
       );
       assert.ok(

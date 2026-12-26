@@ -94,7 +94,6 @@ export function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
   mkdirSync(ledgerDir, { recursive: true });
   mkdirSync(join(ledgerDir, "events"), { recursive: true });
   mkdirSync(join(ledgerDir, "snapshots"), { recursive: true });
-  mkdirSync(join(ledgerDir, "objects"), { recursive: true });
   mkdirSync(join(ledgerDir, "roles"), { recursive: true });
   mkdirSync(join(ledgerDir, "templates"), { recursive: true });
   mkdirSync(join(ledgerDir, "tasks"), { recursive: true });
@@ -121,7 +120,7 @@ export function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
     "",
     "- `events/` — Segmented append-only event log (`000001-000500.jsonl`, ..., `current.jsonl`).",
     "- `snapshots/` — Rebuildable raw-state checkpoints (`000500.json`, ...).",
-    "- `objects/` — Immutable content-addressed object store (`<cid>/...`).",
+    "- Historical snapshots are retained by the local IPAB Store.",
     "- `roles/` — Latest working views of project roles.",
     "- `templates/` — Latest working views of project task templates.",
     "- `wiki/` — Shared project wiki IPAB artifact bundle.",

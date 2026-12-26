@@ -25,6 +25,12 @@ import {
 } from "./archive-format.mjs";
 import { replayArchiveLedger, verifyLedger } from "./archive-ledger.mjs";
 import {
+  exportArchiveObjects,
+  migrateObjectLayout,
+} from "./migrate-objects.mjs";
+import { OBJECT_INDEX, readObjectIndex } from "./object-index.mjs";
+import { OBJECT_VIEW_JOURNAL } from "./object-views.mjs";
+import {
   assertStorage,
   containsPath,
   inspectStoragePath,
@@ -34,6 +40,7 @@ import {
 import {
   getLedgerLockPath,
   PROJECT_IDENTITY_FILE,
+  readEvents,
   withOsMutex,
 } from "./events.mjs";
 import {
@@ -536,7 +543,12 @@ export async function archiveProject({
               };
               check();
               phase = "scan";
-              const entries = await scanLedger(actual);
+              if (present(join(actual, OBJECT_VIEW_JOURNAL)))
+                throw archiveError(
+                  "LEDGER_INVALID",
+                  "Repair the pending object views before archiving this ledger.",
+                );
+              const sourceEntries = await scanLedger(actual);
               let history;
               try {
                 history = replayArchiveLedger(actual);
@@ -573,14 +585,6 @@ export async function archiveProject({
                   "OUTPUT_EXISTS",
                   "Archive output already exists; choose a new --out path.",
                 );
-              const manifest = {
-                format: "silvermoon-project",
-                version: 1,
-                slug,
-                historySlug,
-                latestSeq: state.latestSeq,
-                entries,
-              };
               phase = "write";
               const tempDir = mkdtempSync(
                 join(output.parent, ".silvermoon-archive-"),
@@ -588,7 +592,23 @@ export async function archiveProject({
               const temp = join(tempDir, "bundle.tar.gz");
               let finalIdentity;
               try {
-                await writeArchive(temp, actual, manifest);
+                let objects;
+                if (readObjectIndex(actual)) {
+                  objects = join(tempDir, "objects");
+                  mkdirSync(objects, { mode: 0o700 });
+                  await exportArchiveObjects(actual, events, objects);
+                }
+                const manifest = {
+                  format: "silvermoon-project",
+                  version: 1,
+                  slug,
+                  historySlug,
+                  latestSeq: state.latestSeq,
+                  entries: objects
+                    ? await scanLedger(actual, { objects })
+                    : sourceEntries,
+                };
+                await writeArchive(temp, actual, manifest, { objects });
                 phase = "verify";
                 const verification = join(tempDir, "verification");
                 mkdirSync(verification, { mode: 0o700 });
@@ -637,7 +657,7 @@ export async function archiveProject({
                   ledger: actual,
                   state,
                   events,
-                  entries,
+                  entries: sourceEntries,
                   cwd,
                   check: recheck,
                   result,
@@ -744,6 +764,16 @@ export async function restoreProject(
             );
           phase = "replay";
           await verifyLedger(actual, manifest, target, { restoring: true });
+          const migration = await migrateObjectLayout(
+            actual,
+            readEvents(actual, { restoring: true }),
+            { check: () => assertSameLedger(actual, identity) },
+          );
+          if (!migration.ok)
+            throw archiveError(
+              "IO_ERROR",
+              "Restore could not clean up verified staging objects.",
+            );
           assertSameLedger(actual, identity);
           unlinkSync(marker);
           return {
@@ -756,6 +786,8 @@ export async function restoreProject(
         } catch (error) {
           try {
             assertSameLedger(actual, identity);
+            if (present(join(actual, OBJECT_INDEX)))
+              unlinkSync(join(actual, OBJECT_INDEX));
             if (eventsMoved)
               renameSync(
                 join(actual, "events"),
@@ -763,6 +795,13 @@ export async function restoreProject(
               );
             for (const { path, directory, device, inode } of owned.reverse()) {
               const stat = present(path, true);
+              if (
+                !stat &&
+                path.startsWith(
+                  `${join(actual, "objects")}${process.platform === "win32" ? "\\" : "/"}`,
+                )
+              )
+                continue;
               if (stat?.dev !== device || stat.ino !== inode)
                 storageUnsafe("Restore staging data changed during rollback.");
               if (path !== marker) (directory ? rmdirSync : unlinkSync)(path);

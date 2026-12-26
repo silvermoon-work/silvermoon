@@ -8,8 +8,14 @@ import {
   resolveStorage,
 } from "./config.mjs";
 import { getContextFilePath } from "./context.mjs";
+import { dispatchInputs, planComparisons } from "./dispatch-comparisons.mjs";
 import { getEventsDir, getLatestSeq } from "./events.mjs";
-import { resolveObject } from "./objects.mjs";
+import {
+  OBJECT_PREVIEW_TTL_MS,
+  resolveBoundObject,
+  resolveObject,
+} from "./objects.mjs";
+import { readObjectIndex } from "./object-index.mjs";
 import {
   compareTaskIds,
   deriveStageStatus,
@@ -21,11 +27,49 @@ import {
   isTerminalStatus,
 } from "./tower.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
+import { validateRoleId } from "./validate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export function resolveSkillRoot() {
   return resolve(__dirname, "..");
+}
+
+export async function resolveDispatchBindings(pkt, state) {
+  const { ledgerDir, role, roleCid, wikiCid } = pkt;
+  if (roleCid && validateRoleId(role) !== role)
+    throw new Error("Invalid bound role ID.");
+  const roleObjectPath = roleCid
+    ? join(
+        await resolveBoundObject(
+          ledgerDir,
+          roleCid,
+          state.roles.get(role)?.cid === roleCid
+            ? join(ledgerDir, "roles", role)
+            : null,
+          { stable: true },
+        ),
+        "index.md",
+      )
+    : null;
+  const wikiPath = wikiCid
+    ? await resolveBoundObject(
+        ledgerDir,
+        wikiCid,
+        state.wiki?.cid === wikiCid ? join(ledgerDir, "wiki") : null,
+        { stable: true },
+      )
+    : join(ledgerDir, "wiki");
+  return {
+    ...pkt,
+    roleObjectPath,
+    wikiPath,
+    ...(readObjectIndex(ledgerDir) && {
+      objectPathsExpireAt: new Date(
+        Date.now() + OBJECT_PREVIEW_TTL_MS,
+      ).toISOString(),
+    }),
+  };
 }
 
 function getMaxRelevantDirectiveSeq(state, taskId, role) {
@@ -339,6 +383,7 @@ export async function computeNextAction(
     }));
 
     let upstreamArtifact = null;
+    const inputs = dispatchInputs(task, stageIdx);
     for (let i = stageIdx - 1; i >= 0; i -= 1) {
       const prev = task.tower.stages[i];
       if (!prev.skipped && prev.currentProposalId !== null) {
@@ -382,14 +427,6 @@ export async function computeNextAction(
         role,
       );
 
-      let roleObjectPath = null;
-      if (roleRec?.cid) {
-        roleObjectPath = join(
-          await resolveObject(ledgerDir, roleRec.cid),
-          "index.md",
-        );
-      }
-
       const rawAtts =
         action === "propose"
           ? stage.propose?.attachments || []
@@ -413,62 +450,70 @@ export async function computeNextAction(
       const currentDeliverablePath = currentProp
         ? await resolveObject(ledgerDir, currentProp.artifactCid)
         : null;
-      const wikiPath = state.wiki?.cid
-        ? await resolveObject(ledgerDir, state.wiki.cid)
-        : join(ledgerDir, "wiki");
       const latestRejection =
         stageStatus === "rejected"
           ? [...stage.reviews].reverse().find((r) => r.decision === "rejected")
               ?.reason || null
           : null;
 
-      return {
-        protocolVersion: 1,
-        dispatchId: `dsp_${randomUUID()}`,
-        harness: adapter || null,
-        adapter: adapterInfo
-          ? { id: adapterInfo.id, source: adapterInfo.source }
-          : null,
-        model,
-        taskId: task.id,
-        taskTitle: task.title,
-        taskDescription: task.description || "",
-        taskReadmePath: join(ledgerDir, "tasks", task.id, "README.md"),
-        stageId: stage.stageId,
-        stageLabel: stage.label,
-        action,
-        role,
-        roleCid: roleRec?.cid || null,
-        dispatchEpoch: task.dispatchEpoch,
-        towerRevision: task.towerRevision,
-        contractRevision: stage.contractRevision,
-        approvalPolicyRevision: stage.approvalPolicyRevision,
-        expectedUpstreamConsensusId: upstreamConsensusId,
-        expectedProposalId: stage.currentProposalId,
-        workspaceRevision: task.workspaceRevision,
-        directiveWatermarkSeq,
-        wikiCid: state.wiki?.cid || null,
-        wikiPath,
-        ledgerDir,
-        cliPath: join(skillRoot, "bin", "silvermoon.mjs"),
-        workerProtocolPath: join(
-          skillRoot,
-          "skills",
-          "silvermoon",
-          "WORKER_PROTOCOL.md",
-        ),
-        roleObjectPath,
-        contextPath: getContextFilePath(ledgerDir, task.id, role),
-        workspace: wsRuntime,
-        stageContract: action === "propose" ? stage.propose : stage.review,
-        attachmentPaths,
-        towerRoadmap,
-        upstreamArtifact,
-        currentArtifactCid: currentProp?.artifactCid || null,
-        currentDeliverablePath,
-        rejectionReason: latestRejection,
-        pendingDirectives,
-      };
+      return resolveDispatchBindings(
+        {
+          protocolVersion: 1,
+          dispatchId: `dsp_${randomUUID()}`,
+          harness: adapter || null,
+          adapter: adapterInfo
+            ? { id: adapterInfo.id, source: adapterInfo.source }
+            : null,
+          model,
+          taskId: task.id,
+          taskTitle: task.title,
+          taskDescription: task.description || "",
+          taskReadmePath: join(ledgerDir, "tasks", task.id, "README.md"),
+          stageId: stage.stageId,
+          stageLabel: stage.label,
+          action,
+          role,
+          roleCid: roleRec?.cid || null,
+          dispatchEpoch: task.dispatchEpoch,
+          towerRevision: task.towerRevision,
+          contractRevision: stage.contractRevision,
+          approvalPolicyRevision: stage.approvalPolicyRevision,
+          expectedUpstreamConsensusId: upstreamConsensusId,
+          expectedProposalId: stage.currentProposalId,
+          eventWatermark: latestSeq,
+          inputs,
+          comparisons: planComparisons(
+            ledgerDir,
+            task,
+            stage,
+            action,
+            inputs,
+            state._raw.consensusHistory,
+          ),
+          workspaceRevision: task.workspaceRevision,
+          directiveWatermarkSeq,
+          wikiCid: state.wiki?.cid || null,
+          ledgerDir,
+          cliPath: join(skillRoot, "bin", "silvermoon.mjs"),
+          workerProtocolPath: join(
+            skillRoot,
+            "skills",
+            "silvermoon",
+            "WORKER_PROTOCOL.md",
+          ),
+          contextPath: getContextFilePath(ledgerDir, task.id, role),
+          workspace: wsRuntime,
+          stageContract: action === "propose" ? stage.propose : stage.review,
+          attachmentPaths,
+          towerRoadmap,
+          upstreamArtifact,
+          currentArtifactCid: currentProp?.artifactCid || null,
+          currentDeliverablePath,
+          rejectionReason: latestRejection,
+          pendingDirectives,
+        },
+        state,
+      );
     };
 
     for (const entry of entries) {

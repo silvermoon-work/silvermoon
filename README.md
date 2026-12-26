@@ -34,6 +34,35 @@ Relative ledger overrides are resolved from the calling directory and do not
 change the other roots. `silvermoon doctor --json` reports the effective paths,
 their sources, and configuration problems without creating directories.
 
+### Local IPAB object storage
+
+Start the local IPAB Host before publishing or running workers. Use an IPAB
+build that supports `bundle import`, `fs set/stat/get` (including empty
+directory exports), and `bundle diff`. Silvermoon uses `ipab` on `PATH` on
+POSIX; on Windows or for an isolated installation, set `IPAB_CLI_ENTRY` to the
+absolute path of the CLI JavaScript entry or native executable. Set
+`IPAB_STATE_DIR` to an absolute path when using a nondefault local Store. Use
+the same entry and Store for the Runner and workers. `doctor` distinguishes
+unavailable storage from optional diff support.
+
+Published snapshots are retained by their CID under `/silvermoon/objects/<cid>`
+in the local IPAB content tree. Ledger directories such as `roles/`,
+`templates/`, `tasks/<id>/<deliverable>/` and `wiki/` contain only the current
+views. Do not replace or remove the IPAB retention bindings. Cross-device sync
+is not part of this storage mode.
+
+For an existing ledger, stop the Runner, old clients, and checkout users. Make a
+consistent archive with `--keep-source`, inspect
+`silvermoon migrate-objects --project demo --dry-run --json`, then run it
+without `--dry-run`. Migration retains original CIDs and events and only removes
+verified legacy copies. Incompatible legacy paths such as `#` and `%` are
+reported and retained under the original `objects/<cid>/`; Silvermoon reads
+those particular objects through a verified read-only checkout. New publications
+with unsupported paths are rejected. Do not switch back to older writers after
+migration. If a publication reports `OBJECT_VIEW_PENDING`, the event already
+committed; use `silvermoon repair-object-views --project demo` instead of
+resubmitting it.
+
 ### Offline project archives
 
 ```sh
@@ -57,11 +86,14 @@ archive and what was removed; inspect the reported blockers or residual path
 before retrying. Do not manually remove maintenance markers until you have
 verified that no process owns them and checked the archive and source state.
 
-Restore replays the history into a new project, using the archived slug unless
-`--slug` is supplied. Even an empty existing target is refused. Restore does not
-recreate worktrees or start the Runner. Check repository paths and task branches
-before resuming work. Use trusted local storage and treat archives as private:
-checksums detect corruption, not provenance.
+Archives include the referenced objects and retained extras, so a matching live
+Store cannot mask a damaged archive. Restore replays the history and imports
+verified objects into the selected local Store before opening the new project,
+using the archived slug unless `--slug` is supplied. Even an empty existing
+target is refused. Restore does not recreate worktrees or start the Runner.
+Check repository paths and task branches before resuming work. Use trusted local
+storage and treat archives as private: checksums detect corruption, not
+provenance.
 
 Git task checkouts live at `<worktreeDir>/<slug>/task-<id>`. Stop the project
 Runner and any external users of the checkout before cleanup:

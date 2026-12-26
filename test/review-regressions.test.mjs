@@ -34,6 +34,7 @@ import {
   rejectStage,
   resolveFlockPath,
   resolveObject,
+  getObjectCacheRoot,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
@@ -370,18 +371,23 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     await initProject({ ledgerDir, slug: "b3", goal: "test" });
 
     const src = makeDraft(join(tmpRoot, "b3-src"), "Original content");
-    const stored = await storeObject(ledgerDir, src);
+    const stored = await storeObject(ledgerDir, src, { bundle: false });
 
     // Tamper with stored immutable object on disk
-    writeFileSync(join(stored.objectDir, "index.md"), "# TAMPERED!\n", "utf8");
+    writeFileSync(
+      join(process.env.IPAB_STATE_DIR, "objects", stored.cid, "index.md"),
+      "# TAMPERED!\n",
+      "utf8",
+    );
 
     await assert.rejects(
       () => resolveObject(ledgerDir, stored.cid),
       (err) => err.code === "OBJECT_CORRUPTED",
     );
     await assert.rejects(
-      () => storeObject(ledgerDir, src),
-      (err) => err.code === "OBJECT_CORRUPTED",
+      () => storeObject(ledgerDir, src, { bundle: false }),
+      (err) =>
+        err.code === "OBJECT_CORRUPTED" || err.code === "IPAB_OPERATION_FAILED",
     );
   });
 
@@ -1174,7 +1180,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
     );
   });
 
-  it("B8 (immutable wikiPath): DispatchPacket.wikiPath points to immutable objects/<wikiCid> matching wikiCid", async () => {
+  it("B8 (immutable wikiPath): DispatchPacket.wikiPath points to a frozen checkout matching wikiCid", async () => {
     const ledgerDir = join(tmpRoot, "ledger-b8-pkt");
     await initProject({ ledgerDir, slug: "b8-pkt", goal: "wiki" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -1217,7 +1223,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
     });
     const pkt = next.parallelizable[0];
     assert.equal(pkt.wikiCid, upd.cid);
-    assert.equal(pkt.wikiPath, join(ledgerDir, "objects", upd.cid));
+    assert.equal(pkt.wikiPath, join(getObjectCacheRoot(ledgerDir), upd.cid));
     assert.equal(
       readFileSync(join(pkt.wikiPath, "index.md"), "utf8"),
       "# Immutable Wiki v2\n",

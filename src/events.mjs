@@ -358,7 +358,10 @@ export function loadLedgerState(
   const cap = upToSeq === undefined ? Infinity : upToSeq;
   // Always verify full physical segment boundaries & sequence continuity before filtering!
   const allEvents = readAllEventsVerified(ledgerDir, restoring);
-  const snapshot = readLatestSnapshot(ledgerDir, cap);
+  const latestSnapshot = readLatestSnapshot(ledgerDir, cap);
+  const snapshot = Array.isArray(latestSnapshot?.consensusHistory)
+    ? latestSnapshot
+    : null;
   const minSeq = snapshot ? snapshot.seq : 0;
   const deltaEvents = allEvents.filter((e) => e.seq > minSeq && e.seq <= cap);
   return applyProjectIdentity(ledgerDir, reduceEvents(deltaEvents, snapshot));
@@ -691,7 +694,10 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
   const sealedName = `${padSeq(startSeq)}-${padSeq(endSeq)}.jsonl`;
   const sealedPath = join(eventsDir, sealedName);
 
-  const prevSnap = readLatestSnapshot(ledgerDir, startSeq - 1);
+  const latestSnapshot = readLatestSnapshot(ledgerDir, startSeq - 1);
+  const prevSnap = Array.isArray(latestSnapshot?.consensusHistory)
+    ? latestSnapshot
+    : null;
   const rawState =
     (prevSnap ? deserializeRawState(prevSnap) : null) || createEmptyRawState();
   if (rawState.latestSeq === startSeq - 1) {
@@ -719,7 +725,7 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
 export async function transact(
   ledgerDir,
   fn,
-  { segmentSize, afterCommit = null } = {},
+  { segmentSize, beforeCommit = null, afterCommit = null } = {},
 ) {
   assertLedgerInitialized(ledgerDir);
   const lockPath = getLedgerLockPath(ledgerDir);
@@ -762,6 +768,7 @@ export async function transact(
           ? readFileSync(currentPath, "utf8")
           : "";
         const lines = committed.map((e) => `${JSON.stringify(e)}\n`).join("");
+        if (beforeCommit) await beforeCommit({ events: committed, result });
         atomicWriteSync(currentPath, existingRaw + lines);
 
         const currentEvents = parseJsonlFile(currentPath);

@@ -13,7 +13,9 @@ import {
   loadLedgerState,
   readEvents,
 } from "./events.mjs";
-import { assertSafeCid, resolveObject } from "./objects.mjs";
+import { assertSafeCid, resolveLocalObject } from "./objects.mjs";
+import { isObjectCid } from "./ipab-store.mjs";
+import { OBJECT_INDEX } from "./object-index.mjs";
 import {
   EVENT_SCHEMA_VERSION,
   isCanonicalTaskId,
@@ -104,6 +106,12 @@ function eventReferences(event, refs) {
   if (p.stage) checkTower({ stages: [p.stage] });
 }
 
+export function collectObjectReferences(events) {
+  const refs = new Map();
+  for (const event of events) eventReferences(event, refs);
+  return refs;
+}
+
 export function replayArchiveLedger(root, { restoring = false } = {}) {
   const events = readEvents(root, { restoring });
   if (
@@ -129,6 +137,10 @@ export async function verifyLedger(
   { restoring = false } = {},
 ) {
   try {
+    if (lstatSync(join(root, OBJECT_INDEX), { throwIfNoEntry: false }))
+      throw new Error(
+        "Archives must contain object bytes, not an active IPAB index.",
+      );
     for (const dir of [
       "events",
       "roles",
@@ -202,13 +214,17 @@ export async function verifyLedger(
       verifyBundle(join(root, "tasks", String(task.id)));
     }
     for (const [cid, { bundle, assets }] of refs) {
-      const object = await resolveObject(root, cid);
+      const object = await resolveLocalObject(root, cid);
       verifyBundle(object, bundle);
       for (const path of assets) {
         const stat = lstatSync(join(object, ...pathParts(path)));
         if (!(stat.isFile() || stat.isDirectory()))
           throw new Error("Missing or invalid tower asset.");
       }
+    }
+    for (const cid of readdirSync(join(root, "objects"))) {
+      if (isObjectCid(cid) && !refs.has(cid))
+        await resolveLocalObject(root, cid);
     }
     const loaded = loadLedgerState(root, { restoring });
     if (

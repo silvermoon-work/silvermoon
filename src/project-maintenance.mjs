@@ -3,9 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmdirSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -126,15 +129,37 @@ export async function withProjectInitialization(ledgerDir, fn) {
   const path = resolve(ledgerDir);
   mkdirSync(dirname(path), { recursive: true });
   return withProjectMaintenance(path, "init", async (ledger) => {
-    if (lstatSync(ledger, { throwIfNoEntry: false })) ledgerIdentity(ledger);
-    else mkdirSync(ledger, { mode: 0o700 });
-    if (lstatSync(join(ledger, RESTORE_MARKER), { throwIfNoEntry: false }))
-      throw busy();
-    const lease = { identity: ledgerIdentity(ledger), open: true };
+    const existing = lstatSync(ledger, { throwIfNoEntry: false });
+    if (existing && (!existing.isDirectory() || readdirSync(ledger).length))
+      throw Object.assign(
+        new Error(
+          `Project initialization requires an absent or empty ledger: ${ledger}.`,
+        ),
+        { code: "LOCK_BUSY" },
+      );
+    const stage = mkdtempSync(join(dirname(ledger), ".silvermoon-init-"));
+    const lease = { identity: ledgerIdentity(stage), open: true };
     try {
-      return await writers.run(new Map([[ledger, lease]]), fn);
+      const result = await writers.run(new Map([[stage, lease]]), () =>
+        fn(stage),
+      );
+      if (existing) rmdirSync(ledger);
+      else {
+        mkdirSync(ledger, { mode: 0o700 });
+        rmdirSync(ledger);
+      }
+      try {
+        renameSync(stage, ledger);
+      } catch (error) {
+        if (existing && !lstatSync(ledger, { throwIfNoEntry: false }))
+          mkdirSync(ledger, { mode: existing.mode });
+        throw error;
+      }
+      return { ...result, ledgerDir: path };
     } finally {
       lease.open = false;
+      if (lstatSync(stage, { throwIfNoEntry: false }))
+        rmSync(stage, { recursive: true });
     }
   });
 }

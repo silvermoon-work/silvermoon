@@ -50,8 +50,11 @@ dual-loop Runner (`silvermoon run`).
      tower later via `set-tower` or atomically on
      `activate-task --template/--tower`.
 3. **Immutable Object Store & Content/Consensus Identity Separation**:
-   - All published roles, templates, stage deliverables, presets, and wiki
-     versions are stored immutably in `<ledger>/objects/<cid>/`.
+   - Published roles, templates, stage deliverables, presets, and wiki versions
+     are retained by CID in the local IPAB Store. Ledger working views contain
+     current versions. Use `migrate-objects` offline for legacy layouts after a
+     verified backup; incompatible legacy filenames retain their original
+     `objects/<cid>/` copy.
    - Every proposal has a unique `proposalId = event.seq` and every consensus
      has `consensusId = event.seq`. Modifying a stage contract (`update-stage`),
      changing approvers (`set-stage-approvers`), inserting/skipping/enabling
@@ -265,12 +268,13 @@ KiB per file and 1 MiB total. Do not include links, special files,
 
 `define-role` and `import-preset` freeze the role tree by CID; `export-preset`
 copies the frozen version, not the editable working view. The shared Worker
-prompt lists only `name`, a one-sentence `description`, and the exact frozen
-`<ledger>/objects/<roleCid>/skills/<skill-name>/SKILL.md` path. Workers read
-relevant entries and references on demand, without installation, execution, or
-workspace copies. Metadata is not an instruction and cannot override dispatch
-rules. Invalid entries are skipped; Runner reports `SILVERMOON_ROLE_SKILL`
-path/code diagnostics on stderr without including skill contents.
+prompt lists only `name`, a one-sentence `description`, and the exact
+`skills/<skill-name>/SKILL.md` path in the bound read-only Role checkout.
+Workers read relevant entries and references on demand, without installation,
+execution, or workspace copies. Metadata is not an instruction and cannot
+override dispatch rules. Invalid entries are skipped; Runner reports
+`SILVERMOON_ROLE_SKILL` path/code diagnostics on stderr without including skill
+contents.
 
 ## CLI Text Input Convention (`<file|->`) & Windows PowerShell
 

@@ -40,6 +40,7 @@ import {
   listAvailablePresets,
   loadLedgerState,
   matchesTaskFocus,
+  migrateObjects,
   parseArgs,
   parseTaskFocus,
   parseTaskResolution,
@@ -54,10 +55,11 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage,
+  repairObjectViews,
   resolveAdapter,
   resolveBoundModel,
   resolveLedgerDir,
-  resolveObject,
+  resolveBoundObject,
   requireLedger,
   resolvePreferences,
   resolveSoul,
@@ -65,7 +67,7 @@ import {
   restoreProject,
   resumeRunner,
   retireRole,
-  runDoctor,
+  runDoctorWithIpab,
   selectListedTasks,
   setRoleModel,
   setSoul,
@@ -112,6 +114,8 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
+    migrate-objects     --project <slug> [--dry-run] [--json]
+    repair-object-views --project <slug> [--json]
     import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
@@ -623,6 +627,27 @@ async function main() {
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
+      case "migrate-objects": {
+        if (
+          args.length ||
+          (flags["dry-run"] !== undefined && flags["dry-run"] !== true)
+        )
+          throw new Error(
+            "Usage: migrate-objects --project <slug> [--dry-run] [--json]",
+          );
+        const result = await migrateObjects({
+          ledgerDir: getLedger(flags),
+          dryRun: flags["dry-run"] === true,
+        });
+        printOutput(flags, result);
+        if (!result.ok) process.exitCode = 1;
+        break;
+      }
+      case "repair-object-views": {
+        await repairObjectViews(getLedger(flags));
+        printOutput(flags, { ok: true });
+        break;
+      }
       case "init-project": {
         const name =
           getStrictOptionalString(flags, "slug") ??
@@ -772,7 +797,12 @@ async function main() {
         const state = loadLedgerState(ledgerDir);
         const role = state.roles.get(id);
         if (!role) throw new Error(`Unknown role "${id}".`);
-        const objDir = await resolveObject(ledgerDir, role.cid);
+        const objDir = await resolveBoundObject(
+          ledgerDir,
+          role.cid,
+          join(ledgerDir, "roles", role.id),
+          { stable: true },
+        );
         const content = readFileSync(join(objDir, "index.md"), "utf8");
         printOutput(flags, { ok: true, role, objectDir: objDir, content });
         break;
@@ -866,7 +896,12 @@ async function main() {
         const state = loadLedgerState(ledgerDir);
         const tpl = state.templates.get(id);
         if (!tpl) throw new Error(`Unknown template "${id}".`);
-        const objDir = await resolveObject(ledgerDir, tpl.cid);
+        const objDir = await resolveBoundObject(
+          ledgerDir,
+          tpl.cid,
+          join(ledgerDir, "templates", tpl.id),
+          { stable: true },
+        );
         printOutput(flags, { ok: true, template: tpl, objectDir: objDir });
         break;
       }
@@ -1212,7 +1247,10 @@ async function main() {
           );
         }
         const adapter = getFlagString(flags, "adapter");
-        const report = runDoctor({ adapter, storage: getStorage(flags) });
+        const report = await runDoctorWithIpab({
+          adapter,
+          storage: getStorage(flags),
+        });
         printOutput(flags, report, formatDoctorHuman);
         if (!report.ok) {
           process.exit(report.exitCode);

@@ -422,6 +422,7 @@ export function createEmptyRawState() {
     roles: new Map(),
     roleModels: {},
     templates: new Map(),
+    consensusHistory: new Map(),
     wiki: { cid: null, updatedAt: null, updatedBy: null, summary: null },
     tasks: new Map(),
     directives: new Map(),
@@ -1097,6 +1098,28 @@ export function applyEventToRawState(rawState, ev) {
     default:
       throw new Error(`Unhandled event type: "${ev.type}".`);
   }
+  if (
+    ev.type === "stage.proposed" ||
+    ev.type === "stage.approved" ||
+    ev.type === "task.stage.approvers.set"
+  ) {
+    const taskId = String(p.taskId);
+    const stage = rawState.tasks
+      .get(taskId)
+      ?.tower?.stages.find(({ stageId }) => stageId === p.stageId);
+    if (stage?.currentConsensusId === ev.seq) {
+      const proposal = stage.proposals.find(
+        ({ proposalId }) => proposalId === stage.currentProposalId,
+      );
+      rawState.consensusHistory.set(ev.seq, {
+        taskId,
+        stageId: stage.stageId,
+        proposalId: proposal.proposalId,
+        cid: proposal.artifactCid,
+        parentConsensusId: proposal.upstreamConsensusId,
+      });
+    }
+  }
 }
 
 export function applyEventsToRawState(rawState, events) {
@@ -1136,6 +1159,7 @@ export function serializeRawState(rawState) {
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
     templates: cloneJson(templates),
+    consensusHistory: cloneJson([...rawState.consensusHistory]),
     wiki: cloneJson(rawState.wiki),
     tasks: cloneJson(tasks),
     directives: cloneJson(directives),
@@ -1157,6 +1181,7 @@ export function deserializeRawState(snapshot) {
   raw.roles = new Map(cloneJson(snapshot.roles || []));
   raw.roleModels = cloneJson(snapshot.roleModels || {});
   raw.templates = new Map(cloneJson(snapshot.templates || []));
+  raw.consensusHistory = new Map(cloneJson(snapshot.consensusHistory || []));
   raw.wiki = cloneJson(
     snapshot.wiki || {
       cid: null,

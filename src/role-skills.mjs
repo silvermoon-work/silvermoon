@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { isMap, isScalar, parseDocument, visit } from "yaml";
-import { assertSafeCid, getObjectsDir } from "./objects.mjs";
+import {
+  assertSafeCid,
+  getObjectCacheRoot,
+  getObjectsDir,
+} from "./objects.mjs";
+import { readObjectIndex } from "./object-index.mjs";
 
 const MAX_SKILLS = 16;
 const MAX_FILES = 128;
@@ -220,7 +225,10 @@ export function discoverRoleSkills(pkt) {
     issue(pkt.roleObjectPath, "UNSAFE_PATH");
     return result;
   }
-  const objects = getObjectsDir(resolve(pkt.ledgerDir));
+  const ledger = resolve(pkt.ledgerDir);
+  const objects = readObjectIndex(ledger)
+    ? getObjectCacheRoot(ledger)
+    : getObjectsDir(ledger);
   const object = join(objects, cid);
   const index = join(object, "index.md");
   if (

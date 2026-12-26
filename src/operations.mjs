@@ -22,10 +22,15 @@ import { makeError } from "./errors.mjs";
 import { isLedgerInitialized, loadLedgerState, transact } from "./events.mjs";
 import {
   copyDirSync,
+  resolveBoundObject,
   resolveObject,
+  stageObject,
   storeObject,
   syncWorkingView,
+  withObjectSnapshots,
 } from "./objects.mjs";
+import { readObjectIndex, writeObjectIndex } from "./object-index.mjs";
+import { publishObjectViews } from "./object-views.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
   assertTaskNotClosed,
@@ -323,7 +328,9 @@ function readRoleFromDir(roleDir, overrides = {}) {
   }
   const raw = readFileSync(indexPath, "utf8");
   const { meta } = parseFrontmatter(raw);
-  const id = validateRoleId(overrides.id || meta.id || basename(roleDir));
+  const id = validateRoleId(
+    overrides.id || meta.id || overrides.fallbackId || basename(roleDir),
+  );
   const title = String(overrides.title || meta.title || id).trim();
   const summary = String(overrides.summary || meta.summary || "").trim();
   const modelProfile = String(
@@ -348,7 +355,9 @@ function readTemplateFromDir(templateDir, overrides = {}) {
       `Unsupported template schemaVersion ${raw.schemaVersion} in ${tplJsonPath}.`,
     );
   }
-  const id = String(overrides.id || raw.id || basename(templateDir)).trim();
+  const id = String(
+    overrides.id || raw.id || overrides.fallbackId || basename(templateDir),
+  ).trim();
   if (!id) {
     throw new Error(`Template id cannot be empty (${tplJsonPath}).`);
   }
@@ -459,8 +468,8 @@ function assertWorkspaceReadyForActivation(ws) {
 // ============================================================================
 
 export async function initProject({ ledgerDir, slug, goal }) {
-  return withProjectInitialization(ledgerDir, () =>
-    initializeProject({ ledgerDir, slug, goal }),
+  return withProjectInitialization(ledgerDir, (stage) =>
+    initializeProject({ ledgerDir: stage, slug, goal }),
   );
 }
 
@@ -470,6 +479,7 @@ async function initializeProject({ ledgerDir, slug, goal }) {
     throw new Error(`Project ledger already initialized: ${absLedger}`);
   }
   scaffoldProjectBundle(absLedger, { slug, goal });
+  writeObjectIndex(absLedger);
   const wikiObj = await storeObject(absLedger, join(absLedger, "wiki"));
 
   const { events, state } = await transact(absLedger, () => ({
@@ -541,6 +551,8 @@ async function importPresetImpl({
   if (!existsSync(presetDir) || !statSync(presetDir).isDirectory()) {
     throw new Error(`Preset directory not found: ${presetRef}`);
   }
+  validatePresetRoleTrees(presetDir);
+  presetDir = await stageObject(presetDir);
   const packPath = join(presetDir, "pack.json");
   if (!existsSync(packPath)) {
     throw new Error(`Invalid preset bundle (missing pack.json): ${presetDir}`);
@@ -557,9 +569,6 @@ async function importPresetImpl({
       throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
     }
   }
-  const presetObj = await storeObject(absLedger, presetDir);
-
-  // Store every role and template bundle into immutable objects/<cid>/ first
   const stagedRoles = [];
   for (const rId of pack.roles || []) {
     const rDir = join(presetDir, "roles", rId);
@@ -581,6 +590,10 @@ async function importPresetImpl({
 
   const stagedTemplates = [];
   for (const tId of pack.templates || []) {
+    if (typeof tId !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(tId))
+      throw new Error(
+        `Invalid preset template directory: ${JSON.stringify(tId)}.`,
+      );
     const tDir = join(presetDir, "templates", tId);
     ensureValidBundle(tDir, {
       fallbackTitle: `Template: ${tId}`,
@@ -598,165 +611,173 @@ async function importPresetImpl({
       meta,
     });
   }
-
-  // Single atomic transaction: conflict check + closure validation + commit
-  const { events, result } = await transact(absLedger, async (state) => {
-    const roleMappings = [];
-    const rolesToCommit = [];
-    const mergedRoles = new Map(state.roles);
-
-    for (const sr of stagedRoles) {
-      const existing = state.roles.get(sr.targetId);
-      if (existing) {
-        if (existing.cid === sr.cid && existing.status === "active") {
-          roleMappings.push({
-            sourceId: sr.sourceId,
-            targetId: sr.targetId,
-            cid: sr.cid,
-            action: "reused",
-          });
-          continue;
-        }
-        if (onConflict === "reuse") {
-          roleMappings.push({
-            sourceId: sr.sourceId,
-            targetId: sr.targetId,
-            cid: existing.cid,
-            action: "reused",
-          });
-          continue;
-        }
-        if (onConflict !== "overwrite") {
-          throw makeError(
-            "PRESET_CONFLICT",
-            `Role conflict on "${sr.targetId}" (existing cid=${existing.cid}, incoming cid=${sr.cid}). Pass --on-conflict reuse|overwrite or --rename ${sr.sourceId}=<newId>.`,
-            {
-              entity: "role",
-              id: sr.targetId,
-              existingCid: existing.cid,
-              incomingCid: sr.cid,
-            },
-          );
-        }
-      }
-      const roleRec = {
-        id: sr.targetId,
-        title: sr.meta.title,
-        summary: sr.meta.summary,
-        modelProfile: sr.meta.modelProfile,
-        cid: sr.cid,
-        status: "active",
-      };
-      rolesToCommit.push(roleRec);
-      mergedRoles.set(sr.targetId, roleRec);
-      roleMappings.push({
-        sourceId: sr.sourceId,
-        targetId: sr.targetId,
-        cid: sr.cid,
-        action: existing ? "overwritten" : "imported",
-      });
-    }
-
-    const templateMappings = [];
-    const templatesToCommit = [];
-    for (const st of stagedTemplates) {
-      const existing = state.templates.get(st.targetId);
-      if (existing) {
-        if (existing.cid === st.cid) {
-          templateMappings.push({
-            sourceId: st.sourceId,
-            targetId: st.targetId,
-            cid: st.cid,
-            action: "reused",
-          });
-          continue;
-        }
-        if (onConflict === "reuse") {
-          templateMappings.push({
-            sourceId: st.sourceId,
-            targetId: st.targetId,
-            cid: existing.cid,
-            action: "reused",
-          });
-          continue;
-        }
-        if (onConflict !== "overwrite") {
-          throw makeError(
-            "PRESET_CONFLICT",
-            `Template conflict on "${st.targetId}" (existing cid=${existing.cid}, incoming cid=${st.cid}). Pass --on-conflict reuse|overwrite or --rename ${st.sourceId}=<newId>.`,
-            {
-              entity: "template",
-              id: st.targetId,
-              existingCid: existing.cid,
-              incomingCid: st.cid,
-            },
-          );
-        }
-      }
-      const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
-      const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
-      await validateTowerSpec(towerSpec, {
-        roles: mergedRoles,
-        ledgerDir: absLedger,
-      });
-      templatesToCommit.push({
-        id: st.targetId,
-        title: st.meta.title,
-        description: st.meta.description,
-        cid: st.cid,
-        workspace: st.meta.workspace,
-        towerSpec,
-      });
-      templateMappings.push({
-        sourceId: st.sourceId,
-        targetId: st.targetId,
-        cid: st.cid,
-        action: existing ? "overwritten" : "imported",
-      });
-    }
-
-    return {
-      events: [
-        {
-          type: "preset.imported",
-          actor: "silvermoon",
-          payload: {
-            id: pack.id,
-            title: pack.title || pack.id,
-            sourceCid: presetObj.cid,
-            roleMappings,
-            templateMappings,
-            roles: rolesToCommit,
-            templates: templatesToCommit,
-          },
-        },
-      ],
-      result: {
-        presetId: pack.id,
-        sourceCid: presetObj.cid,
-        roleMappings,
-        templateMappings,
-      },
-    };
+  const presetObj = await storeObject(absLedger, presetDir, {
+    bundle: existsSync(join(presetDir, ".bundle.yaml")),
   });
+  for (const staged of [stagedRoles, stagedTemplates]) {
+    if (new Set(staged.map(({ targetId }) => targetId)).size !== staged.length)
+      throw makeError(
+        "PRESET_CONFLICT",
+        "Preset rename maps more than one bundle to the same destination.",
+      );
+  }
 
-  // Sync latest working views for imported/overwritten roles and templates
-  for (const rm of result.roleMappings) {
-    if (rm.action === "imported" || rm.action === "overwritten") {
-      syncWorkingView(
-        await resolveObject(absLedger, rm.cid),
-        join(absLedger, "roles", rm.targetId),
-      );
-    }
-  }
-  for (const tm of result.templateMappings) {
-    if (tm.action === "imported" || tm.action === "overwritten") {
-      syncWorkingView(
-        await resolveObject(absLedger, tm.cid),
-        join(absLedger, "templates", tm.targetId),
-      );
-    }
-  }
+  const { events, result } = await publishObjectViews(
+    absLedger,
+    async (state) => {
+      const roleMappings = [];
+      const rolesToCommit = [];
+      const mergedRoles = new Map(state.roles);
+
+      for (const sr of stagedRoles) {
+        const existing = state.roles.get(sr.targetId);
+        if (existing) {
+          if (existing.cid === sr.cid && existing.status === "active") {
+            roleMappings.push({
+              sourceId: sr.sourceId,
+              targetId: sr.targetId,
+              cid: sr.cid,
+              action: "reused",
+            });
+            continue;
+          }
+          if (onConflict === "reuse") {
+            roleMappings.push({
+              sourceId: sr.sourceId,
+              targetId: sr.targetId,
+              cid: existing.cid,
+              action: "reused",
+            });
+            continue;
+          }
+          if (onConflict !== "overwrite") {
+            throw makeError(
+              "PRESET_CONFLICT",
+              `Role conflict on "${sr.targetId}" (existing cid=${existing.cid}, incoming cid=${sr.cid}). Pass --on-conflict reuse|overwrite or --rename ${sr.sourceId}=<newId>.`,
+              {
+                entity: "role",
+                id: sr.targetId,
+                existingCid: existing.cid,
+                incomingCid: sr.cid,
+              },
+            );
+          }
+        }
+        const roleRec = {
+          id: sr.targetId,
+          title: sr.meta.title,
+          summary: sr.meta.summary,
+          modelProfile: sr.meta.modelProfile,
+          cid: sr.cid,
+          status: "active",
+        };
+        rolesToCommit.push(roleRec);
+        mergedRoles.set(sr.targetId, roleRec);
+        roleMappings.push({
+          sourceId: sr.sourceId,
+          targetId: sr.targetId,
+          cid: sr.cid,
+          action: existing ? "overwritten" : "imported",
+        });
+      }
+
+      const templateMappings = [];
+      const templatesToCommit = [];
+      for (const st of stagedTemplates) {
+        const existing = state.templates.get(st.targetId);
+        if (existing) {
+          if (existing.cid === st.cid) {
+            templateMappings.push({
+              sourceId: st.sourceId,
+              targetId: st.targetId,
+              cid: st.cid,
+              action: "reused",
+            });
+            continue;
+          }
+          if (onConflict === "reuse") {
+            templateMappings.push({
+              sourceId: st.sourceId,
+              targetId: st.targetId,
+              cid: existing.cid,
+              action: "reused",
+            });
+            continue;
+          }
+          if (onConflict !== "overwrite") {
+            throw makeError(
+              "PRESET_CONFLICT",
+              `Template conflict on "${st.targetId}" (existing cid=${existing.cid}, incoming cid=${st.cid}). Pass --on-conflict reuse|overwrite or --rename ${st.sourceId}=<newId>.`,
+              {
+                entity: "template",
+                id: st.targetId,
+                existingCid: existing.cid,
+                incomingCid: st.cid,
+              },
+            );
+          }
+        }
+        const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
+        const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+        await validateTowerSpec(towerSpec, {
+          roles: mergedRoles,
+          ledgerDir: absLedger,
+        });
+        templatesToCommit.push({
+          id: st.targetId,
+          title: st.meta.title,
+          description: st.meta.description,
+          cid: st.cid,
+          workspace: st.meta.workspace,
+          towerSpec,
+        });
+        templateMappings.push({
+          sourceId: st.sourceId,
+          targetId: st.targetId,
+          cid: st.cid,
+          action: existing ? "overwritten" : "imported",
+        });
+      }
+
+      return {
+        events: [
+          {
+            type: "preset.imported",
+            actor: "silvermoon",
+            payload: {
+              id: pack.id,
+              title: pack.title || pack.id,
+              sourceCid: presetObj.cid,
+              roleMappings,
+              templateMappings,
+              roles: rolesToCommit,
+              templates: templatesToCommit,
+            },
+          },
+        ],
+        result: {
+          presetId: pack.id,
+          sourceCid: presetObj.cid,
+          roleMappings,
+          templateMappings,
+        },
+        views: [
+          ...rolesToCommit.map(({ id, cid }) => ({
+            parts: ["roles", id],
+            cid,
+            source: stagedRoles.find(({ targetId }) => targetId === id)
+              .objectDir,
+          })),
+          ...templatesToCommit.map(({ id, cid }) => ({
+            parts: ["templates", id],
+            cid,
+            source: stagedTemplates.find(({ targetId }) => targetId === id)
+              .objectDir,
+          })),
+        ],
+      };
+    },
+  );
 
   return { ...result, seq: events[0].seq };
 }
@@ -771,8 +792,15 @@ async function exportPresetImpl({
   defaultTaskKind = "task",
 }) {
   const absLedger = resolve(ledgerDir);
-  const absOut = resolve(outputDir);
+  const finalOut = resolve(outputDir);
   const state = loadLedgerState(absLedger);
+  const index = readObjectIndex(absLedger);
+  if (!index)
+    throw makeError(
+      "OBJECT_MIGRATION_REQUIRED",
+      "Run migrate-objects offline before exporting from this legacy ledger.",
+    );
+  const absOut = await stageObject(existsSync(finalOut) ? finalOut : null);
 
   const activeRoles = [...state.roles.values()].filter(
     (r) => r.status === "active",
@@ -834,8 +862,15 @@ async function exportPresetImpl({
 
   validatePresetRoleTrees(absOut);
   const stored = await storeObject(absLedger, absOut);
+  await transact(absLedger, () => {
+    const latest = readObjectIndex(absLedger);
+    latest.extra.add(stored.cid);
+    writeObjectIndex(absLedger, latest);
+    return { events: [] };
+  });
+  syncWorkingView(absOut, finalOut);
   return {
-    outputDir: absOut,
+    outputDir: finalOut,
     id: presetId,
     cid: stored.cid,
     roles: pack.roles,
@@ -852,13 +887,15 @@ async function defineRoleImpl({
   modelProfile,
 }) {
   const absLedger = resolve(ledgerDir);
-  const absFrom = resolve(fromDir);
+  validateRoleSkillTree(resolve(fromDir));
+  const absFrom = await stageObject(fromDir);
   validateRoleSkillTree(absFrom);
   const meta = readRoleFromDir(absFrom, {
     id,
     title,
     summary,
     modelProfile,
+    fallbackId: basename(resolve(fromDir)),
   });
 
   ensureValidBundle(absFrom, {
@@ -868,7 +905,7 @@ async function defineRoleImpl({
   });
   const obj = await storeObject(absLedger, absFrom);
 
-  const { events } = await transact(absLedger, () => ({
+  const { events } = await publishObjectViews(absLedger, () => ({
     events: [
       {
         type: "role.defined",
@@ -882,9 +919,9 @@ async function defineRoleImpl({
         },
       },
     ],
+    views: [{ parts: ["roles", meta.id], cid: obj.cid, source: obj.objectDir }],
   }));
 
-  syncWorkingView(obj.objectDir, join(absLedger, "roles", meta.id));
   return { ...meta, cid: obj.cid, seq: events[0].seq };
 }
 
@@ -988,8 +1025,11 @@ export async function syncRoleModels({
 
 async function defineTemplateImpl({ ledgerDir, fromDir, id }) {
   const absLedger = resolve(ledgerDir);
-  const absFrom = resolve(fromDir);
-  const meta = readTemplateFromDir(absFrom, { id });
+  const absFrom = await stageObject(fromDir);
+  const meta = readTemplateFromDir(absFrom, {
+    id,
+    fallbackId: basename(resolve(fromDir)),
+  });
   ensureValidBundle(absFrom, {
     fallbackTitle: `Template: ${meta.title}`,
     fallbackDescription: meta.description,
@@ -998,38 +1038,47 @@ async function defineTemplateImpl({ ledgerDir, fromDir, id }) {
   });
   const obj = await storeObject(absLedger, absFrom);
 
-  const { events, result } = await transact(absLedger, async (state) => {
-    const towerSpec = normalizeTowerSpec(meta.rawSpec, {
-      templateCid: obj.cid,
-    });
-    await validateTowerSpec(towerSpec, {
-      roles: state.roles,
-      ledgerDir: absLedger,
-    });
-    return {
-      events: [
-        {
-          type: "template.defined",
-          actor: "silvermoon",
-          payload: {
-            id: meta.id,
-            title: meta.title,
-            description: meta.description,
-            cid: obj.cid,
-            workspace: meta.workspace,
-            towerSpec,
+  const { events, result } = await publishObjectViews(
+    absLedger,
+    async (state) => {
+      const towerSpec = normalizeTowerSpec(meta.rawSpec, {
+        templateCid: obj.cid,
+      });
+      await validateTowerSpec(towerSpec, {
+        roles: state.roles,
+        ledgerDir: absLedger,
+      });
+      return {
+        events: [
+          {
+            type: "template.defined",
+            actor: "silvermoon",
+            payload: {
+              id: meta.id,
+              title: meta.title,
+              description: meta.description,
+              cid: obj.cid,
+              workspace: meta.workspace,
+              towerSpec,
+            },
           },
+        ],
+        result: {
+          id: meta.id,
+          cid: obj.cid,
+          stageCount: towerSpec.stages.length,
         },
-      ],
-      result: {
-        id: meta.id,
-        cid: obj.cid,
-        stageCount: towerSpec.stages.length,
-      },
-    };
-  });
+        views: [
+          {
+            parts: ["templates", meta.id],
+            cid: obj.cid,
+            source: obj.objectDir,
+          },
+        ],
+      };
+    },
+  );
 
-  syncWorkingView(obj.objectDir, join(absLedger, "templates", meta.id));
   return { ...result, seq: events[0].seq };
 }
 
@@ -1925,9 +1974,6 @@ async function proposeStageImpl({
   ackDirectiveSeq = null,
 }) {
   const absLedger = resolve(ledgerDir);
-  const absFrom = resolve(fromDir);
-
-  // Validate bundle & store immutable object before locking
   const preState = loadLedgerState(absLedger);
   const preTask = preState.tasks.get(String(taskId));
   if (preTask?.status === "closed") {
@@ -1937,6 +1983,7 @@ async function proposeStageImpl({
     );
   }
   const preStage = preTask?.tower?.stages.find((s) => s.stageId === stageId);
+  const absFrom = await stageObject(fromDir);
   ensureValidStageBundle(absFrom, {
     taskId: String(taskId),
     stageId,
@@ -1944,7 +1991,7 @@ async function proposeStageImpl({
   });
   const storedObj = await storeObject(absLedger, absFrom);
 
-  const { events, state } = await transact(absLedger, (st) => {
+  const { events, state } = await publishObjectViews(absLedger, (st) => {
     const task = st.tasks.get(String(taskId));
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
@@ -2026,19 +2073,20 @@ async function proposeStageImpl({
           },
         },
       ],
+      views: [
+        {
+          parts: ["tasks", task.id, stage.deliverable],
+          cid: storedObj.cid,
+          source: storedObj.objectDir,
+        },
+      ],
     };
   });
 
-  // Sync latest deliverable working view
   const updatedTask = state.tasks.get(String(taskId));
   const updatedStage = updatedTask.tower.stages.find(
     (s) => s.stageId === stageId,
   );
-  syncWorkingView(
-    storedObj.objectDir,
-    join(absLedger, "tasks", updatedTask.id, updatedStage.deliverable),
-  );
-
   return {
     taskId: updatedTask.id,
     stageId,
@@ -2340,7 +2388,12 @@ async function prepareWikiDraftImpl({ ledgerDir, draftDir = null }) {
   mkdirSync(targetDir, { recursive: true });
 
   if (baseCid) {
-    const objDir = await resolveObject(absLedger, baseCid);
+    const objDir = await resolveBoundObject(
+      absLedger,
+      baseCid,
+      join(absLedger, "wiki"),
+      { stable: true },
+    );
     copyDirSync(objDir, targetDir);
   } else {
     copyDirSync(join(absLedger, "wiki"), targetDir);
@@ -2370,52 +2423,45 @@ async function updateWikiImpl({
       "update-wiki requires --from <draftDir> (prepare an isolated draft via prepare-wiki-draft; never edit shared wiki/ in place).",
     );
   }
-  const absFrom = resolve(fromDir);
+  const source = resolve(fromDir);
   const sharedWikiDir = resolve(join(absLedger, "wiki"));
-  if (absFrom.toLowerCase() === sharedWikiDir.toLowerCase()) {
+  if (source.toLowerCase() === sharedWikiDir.toLowerCase()) {
     throw makeError(
       "FORBIDDEN",
       "update-wiki --from cannot point to the shared wiki/ working view. Use an isolated draft directory from prepare-wiki-draft.",
     );
   }
 
+  const absFrom = await stageObject(source);
   ensureValidBundle(absFrom, {
     fallbackTitle: "Project Wiki",
     fallbackEntry: "index.md",
   });
   const stored = await storeObject(absLedger, absFrom);
 
-  const { events } = await transact(
-    absLedger,
-    (st) => {
-      if (st.wiki.cid !== expectedCid) {
-        throw makeError(
-          "WIKI_CAS_CONFLICT",
-          `Wiki CAS conflict: expectedCid=${expectedCid}, currentHeadCid=${st.wiki.cid}. Re-read wiki and merge before retrying (shared wiki/ untouched).`,
-          { expectedCid, headCid: st.wiki.cid },
-        );
-      }
-      return {
-        events: [
-          {
-            type: "wiki.updated",
-            actor,
-            payload: {
-              cid: stored.cid,
-              expectedCid,
-              summary,
-            },
+  const { events } = await publishObjectViews(absLedger, (st) => {
+    if (st.wiki.cid !== expectedCid) {
+      throw makeError(
+        "WIKI_CAS_CONFLICT",
+        `Wiki CAS conflict: expectedCid=${expectedCid}, currentHeadCid=${st.wiki.cid}. Re-read wiki and merge before retrying (shared wiki/ untouched).`,
+        { expectedCid, headCid: st.wiki.cid },
+      );
+    }
+    return {
+      events: [
+        {
+          type: "wiki.updated",
+          actor,
+          payload: {
+            cid: stored.cid,
+            expectedCid,
+            summary,
           },
-        ],
-      };
-    },
-    {
-      // Update shared wiki/ working view strictly inside the ledger write lock after commit!
-      afterCommit: () => {
-        syncWorkingView(stored.objectDir, sharedWikiDir);
-      },
-    },
-  );
+        },
+      ],
+      views: [{ parts: ["wiki"], cid: stored.cid, source: stored.objectDir }],
+    };
+  });
 
   return {
     previousCid: expectedCid,
@@ -2429,14 +2475,16 @@ async function updateWikiImpl({
 // Helper: list available builtin + imported presets
 // ============================================================================
 
-export const importPreset = projectWriter(importPresetImpl);
-export const exportPreset = projectWriter(exportPresetImpl);
-export const defineRole = projectWriter(defineRoleImpl);
-export const defineTemplate = projectWriter(defineTemplateImpl);
+const objectWriter = (fn) =>
+  projectWriter((options) => withObjectSnapshots(() => fn(options)));
+export const importPreset = objectWriter(importPresetImpl);
+export const exportPreset = objectWriter(exportPresetImpl);
+export const defineRole = objectWriter(defineRoleImpl);
+export const defineTemplate = objectWriter(defineTemplateImpl);
 export const createTask = projectWriter(createTaskImpl);
-export const proposeStage = projectWriter(proposeStageImpl);
+export const proposeStage = objectWriter(proposeStageImpl);
 export const prepareWikiDraft = projectWriter(prepareWikiDraftImpl);
-export const updateWiki = projectWriter(updateWikiImpl);
+export const updateWiki = objectWriter(updateWikiImpl);
 
 export function listAvailablePresets({ ledgerDir, skillRoot }) {
   const state =

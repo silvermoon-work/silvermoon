@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { computeFileCid } from "./cid.mjs";
-import { copyDirSync } from "./objects.mjs";
+import { copyDirSync, resolveBoundObject } from "./objects.mjs";
 import { assertDispatchSource } from "./dispatch-source.mjs";
 import {
   getLedgerLockPath,
@@ -284,7 +284,16 @@ async function prepareDraftDirImpl({
       String(task.id),
       stage.deliverable,
     );
-    if (existsSync(publishedStageDir)) {
+    const prior = stage.proposals.at(-1);
+    if (prior) {
+      const frozen = await resolveBoundObject(
+        ledgerDir,
+        prior.artifactCid,
+        publishedStageDir,
+        { stable: true },
+      );
+      copyDirSync(frozen, deliverableDir);
+    } else if (existsSync(publishedStageDir)) {
       copyDirSync(publishedStageDir, deliverableDir);
     } else {
       scaffoldStageBundle(deliverableDir, {

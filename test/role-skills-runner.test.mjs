@@ -18,6 +18,7 @@ import {
   computeNextAction,
   createTask,
   defineRole,
+  getObjectCacheRoot,
   initProject,
   loadLedgerState,
   resolveWorkspaceRuntime,
@@ -49,7 +50,12 @@ function success(res) {
 
 async function setup(
   t,
-  { harness = "copilot", worktree = false, invalid = false } = {},
+  {
+    harness = "copilot",
+    worktree = false,
+    invalid = false,
+    unique = false,
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "sm-skills-run-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -65,7 +71,10 @@ async function setup(
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), contents);
   }
-  writeFileSync(join(source, "index.md"), "---\nid: dev\n---\n# dev\n");
+  writeFileSync(
+    join(source, "index.md"),
+    `---\nid: dev\n---\n# dev\n${unique ? root : ""}`,
+  );
   const { cid } = await defineRole({ ledgerDir, fromDir: source });
   await setRoleModel({ ledgerDir, role: "dev", harness, model: "test-model" });
   let workspace;
@@ -246,8 +255,7 @@ test("the three real adapters transport the same full prompt to isolated local h
     }
     for (const name of ["one", "two"]) {
       const path = join(
-        ledgerDir,
-        "objects",
+        getObjectCacheRoot(ledgerDir),
         pkt.roleCid,
         "skills",
         name,
@@ -316,7 +324,13 @@ test("Runner forwards only schema-valid skill diagnostics after a successful dis
     harness: "mock",
     invalid: true,
   });
-  const path = join(ledgerDir, "objects", cid, "skills", "bad", "SKILL.md");
+  const path = join(
+    getObjectCacheRoot(ledgerDir),
+    cid,
+    "skills",
+    "bad",
+    "SKILL.md",
+  );
   const env = runnerEnv(
     root,
     `
@@ -365,13 +379,17 @@ worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", 
 test("missing and corrupted role objects block dispatch before an adapter starts", async (t) => {
   for (const code of ["OBJECT_NOT_FOUND", "OBJECT_CORRUPTED"]) {
     await t.test(code, async (t) => {
-      const { root, ledgerDir, cid } = await setup(t, { harness: "mock" });
+      const { root, ledgerDir, cid } = await setup(t, {
+        harness: "mock",
+        unique: true,
+      });
       const marker = join(root, "adapter-started");
       const env = runnerEnv(
         root,
         `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "started");`,
       );
-      const dir = join(ledgerDir, "objects", cid);
+      const dir = join(process.env.IPAB_STATE_DIR, "objects", cid);
+      rmSync(join(ledgerDir, "roles", "dev"), { recursive: true });
       if (code === "OBJECT_NOT_FOUND") rmSync(dir, { recursive: true });
       else writeFileSync(join(dir, "skills", "one", "SKILL.md"), skill("ONE"));
 

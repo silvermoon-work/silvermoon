@@ -495,11 +495,11 @@ test("archive excludes real writers before an object transaction and after a tas
   ]) {
     const ready = join(f.root, `${window}-ready`);
     const release = join(f.root, `${window}-release`);
-    const objects = join(f.ledger, "objects");
+    const view = join(f.ledger, ".object-views.json");
     const context = join(f.ledger, "tasks", "1", "context");
     const preload = installFault(
       f.root,
-      (fs, _cp, { window, objects, context, ready, release }) => {
+      (fs, _cp, { window, view, context, ready, release }) => {
         function barrier() {
           fs.writeFileSync(ready, "");
           const cell = new Int32Array(new SharedArrayBuffer(4));
@@ -511,13 +511,7 @@ test("archive excludes real writers before an object transaction and after a tas
         }
         const rename = fs.renameSync;
         fs.renameSync = (from, to) => {
-          if (
-            window === "object" &&
-            String(from).startsWith(
-              `${objects}${process.platform === "win32" ? "\\" : "/"}.tmp-`,
-            )
-          )
-            barrier();
+          if (window === "object" && to === view) barrier();
           return rename(from, to);
         };
         const mkdir = fs.mkdirSync;
@@ -526,7 +520,7 @@ test("archive excludes real writers before an object transaction and after a tas
           return mkdir(path, options);
         };
       },
-      { window, objects, context, ready, release },
+      { window, view, context, ready, release },
     );
     const writer = start(
       f.home,

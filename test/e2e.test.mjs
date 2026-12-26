@@ -392,7 +392,7 @@ export async function inspect(pkt) {
 });
 
 describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Custom Tower, Multi-Harness)", () => {
-  it("Scenario A / TC-B6-01: software preset, Runner/Worker preference isolation and user approval", () => {
+  it("Scenario A / TC-B6-01: software preset, Runner/Worker preference isolation and user approval", async () => {
     const homeDir = join(tmpRoot, "home-a");
     const ledgerDir = join(tmpRoot, "ledger-a");
     const { observer, collection, markers, needles } = isolationObserver(
@@ -683,14 +683,14 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
       );
     }
     for (const role of ["dev", "pm"]) {
-      const frozenRole = (dir, state) =>
+      const frozenRole = async (dir, state) =>
         readFileSync(
-          join(dir, "objects", state.roles.get(role).cid, "index.md"),
+          join(await resolveObject(dir, state.roles.get(role).cid), "index.md"),
           "utf8",
         );
       assert.equal(
-        frozenRole(roundTripDir, roundTrip),
-        frozenRole(ledgerDir, st),
+        await frozenRole(roundTripDir, roundTrip),
+        await frozenRole(ledgerDir, st),
       );
     }
 
@@ -722,7 +722,10 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.ok(proposal, "proposal event positive control");
     assert.match(
       readFileSync(
-        join(ledgerDir, "objects", proposal.payload.artifactCid, "index.md"),
+        join(
+          await resolveObject(ledgerDir, proposal.payload.artifactCid),
+          "index.md",
+        ),
         "utf8",
       ),
       /requirements by pm/,

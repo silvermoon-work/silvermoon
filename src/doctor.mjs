@@ -7,6 +7,8 @@ import {
   storagePathIssues,
 } from "./config.mjs";
 import { isLedgerInitialized, loadLedgerState } from "./events.mjs";
+import { probeIpab } from "./ipab-store.mjs";
+import { readObjectIndex } from "./object-index.mjs";
 import { readUserSoulFile, SOUL_FILENAME } from "./soul.mjs";
 
 const MIN_NODE_MAJOR = 20;
@@ -404,6 +406,7 @@ export function formatDoctorHuman(report) {
         : `${field}: (not resolved)`,
     );
   }
+
   for (const c of report.checks) {
     const tag = c.status.toUpperCase().padEnd(4, " ");
     lines.push(`[${tag}] ${c.id} — ${c.detail}`);
@@ -412,4 +415,48 @@ export function formatDoctorHuman(report) {
     }
   }
   return lines.join("\n");
+}
+
+export async function runDoctorWithIpab(options) {
+  const report = runDoctor(options);
+  const ledger = report.paths.ledger?.path;
+  const push = (id, status, detail, code) =>
+    report.checks.push({
+      id,
+      label: id,
+      status,
+      blocking: status === "fail",
+      detail,
+      ...(code && { code }),
+    });
+  if (report.ok) {
+    try {
+      if (ledger && isLedgerInitialized(ledger) && !readObjectIndex(ledger)) {
+        push(
+          "ipab.storage",
+          options.runner ? "fail" : "warn",
+          "Legacy ledger: stop the Runner, back up the ledger, and run migrate-objects before publishing.",
+        );
+      } else {
+        const { diff } = await probeIpab();
+        push(
+          "ipab.storage",
+          "pass",
+          "Local IPAB storage commands and Host are available.",
+        );
+        push(
+          "ipab.diff",
+          diff ? "pass" : "warn",
+          diff
+            ? "IPAB bundle diff is available."
+            : "IPAB bundle diff is unavailable; comparisons may be degraded.",
+        );
+      }
+    } catch (error) {
+      push("ipab.storage", "fail", error.message, error.code);
+    }
+  }
+  report.ok = !report.checks.some(({ blocking }) => blocking);
+  report.exitCode = report.ok ? 0 : 3;
+  return report;
 }

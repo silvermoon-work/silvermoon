@@ -9,14 +9,17 @@ import {
   createTask,
   defineRole,
   exportPreset,
+  getObjectCacheRoot,
   importPreset,
   initProject,
   loadLedgerState,
   proposeStage,
+  resolveObject,
   setRoleModel,
   storeObject,
   transact,
 } from "../src/core.mjs";
+import { writeBundleManifest } from "../src/bundle.mjs";
 import {
   discoverRoleSkills,
   formatRoleSkillIssue,
@@ -94,12 +97,14 @@ async function dispatch(ledgerDir, taskId) {
 }
 
 function object(ledgerDir, cid) {
-  return join(ledgerDir, "objects", cid);
+  return cid === "legacy"
+    ? join(ledgerDir, "objects", cid)
+    : join(getObjectCacheRoot(ledgerDir), cid);
 }
 
 function stateFiles(ledgerDir) {
   return {
-    objects: fs.readdirSync(join(ledgerDir, "objects")).sort(),
+    objects: fs.existsSync(join(ledgerDir, "objects")),
     events: fs.readFileSync(join(ledgerDir, "events", "current.jsonl")),
   };
 }
@@ -147,7 +152,7 @@ test("publishes old roles and freezes skill entries and references byte-for-byte
   const v1 = await defineRole({ ledgerDir, fromDir });
   const original = snapshot(join(fromDir, "skills"));
   assert.deepEqual(
-    snapshot(join(object(ledgerDir, v1.cid), "skills")),
+    snapshot(join(await resolveObject(ledgerDir, v1.cid), "skills")),
     original,
   );
   write(
@@ -158,11 +163,11 @@ test("publishes old roles and freezes skill entries and references byte-for-byte
   const v2 = await defineRole({ ledgerDir, fromDir });
   assert.notEqual(v1.cid, v2.cid);
   assert.deepEqual(
-    snapshot(join(object(ledgerDir, v1.cid), "skills")),
+    snapshot(join(await resolveObject(ledgerDir, v1.cid), "skills")),
     original,
   );
   assert.deepEqual(
-    snapshot(join(object(ledgerDir, v2.cid), "skills")),
+    snapshot(join(await resolveObject(ledgerDir, v2.cid), "skills")),
     snapshot(join(fromDir, "skills")),
   );
 });
@@ -179,7 +184,7 @@ test("allows exact delivery budgets and freezes malformed (but lightweight) entr
     write(join(skills, `s${i % 16}`, `f${i}`), i < 4 ? large : "");
   const atLimit = await defineRole({ ledgerDir, fromDir });
   assert.deepEqual(
-    snapshot(join(object(ledgerDir, atLimit.cid), "skills")),
+    snapshot(join(await resolveObject(ledgerDir, atLimit.cid), "skills")),
     snapshot(skills),
   );
 
@@ -189,14 +194,16 @@ test("allows exact delivery budgets and freezes malformed (but lightweight) entr
   });
   const published = await defineRole({ ledgerDir, fromDir: loose });
   assert.deepEqual(
-    snapshot(join(object(ledgerDir, published.cid), "skills")),
+    snapshot(join(await resolveObject(ledgerDir, published.cid), "skills")),
     snapshot(join(loose, "skills")),
   );
   const empty = role(join(root, "empty"), "empty");
   fs.mkdirSync(join(empty, "skills"));
   const emptyRole = await defineRole({ ledgerDir, fromDir: empty });
   assert.deepEqual(
-    fs.readdirSync(join(object(ledgerDir, emptyRole.cid), "skills")),
+    fs.readdirSync(
+      join(await resolveObject(ledgerDir, emptyRole.cid), "skills"),
+    ),
     [],
   );
 });
@@ -371,7 +378,9 @@ test("discovers an over-budget historical role, but will not export it", async (
       join(fromDir, "skills", `s${String(i).padStart(2, "0")}`, "SKILL.md"),
       skill(`Skill ${i}`),
     );
+  writeBundleManifest(fromDir, { title: "Historical", entry: "index.md" });
   const historical = await storeObject(ledgerDir, fromDir);
+  const historicalDir = await resolveObject(ledgerDir, historical.cid);
   await transact(ledgerDir, () => ({
     events: [
       {
@@ -388,7 +397,7 @@ test("discovers an over-budget historical role, but will not export it", async (
     Array.from({ length: 16 }, (_, i) => `Skill ${i}`),
   );
   assert.deepEqual(result.issues, [
-    { path: join(historical.objectDir, "skills"), code: "LIMIT" },
+    { path: join(historicalDir, "skills"), code: "LIMIT" },
   ]);
   const before = stateFiles(ledgerDir);
   await assert.rejects(
@@ -397,10 +406,7 @@ test("discovers an over-budget historical role, but will not export it", async (
   );
   assert.deepEqual(stateFiles(ledgerDir), before);
   assert.equal(
-    fs.readFileSync(
-      join(historical.objectDir, "skills", "s16", "SKILL.md"),
-      "utf8",
-    ),
+    fs.readFileSync(join(historicalDir, "skills", "s16", "SKILL.md"), "utf8"),
     skill("Skill 16"),
   );
 });

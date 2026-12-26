@@ -42,6 +42,7 @@ import {
   listAvailablePresets,
   loadLedgerState as loadLedgerState3,
   matchesTaskFocus,
+  migrateObjects,
   parseArgs as parseArgs3,
   parseTaskFocus,
   parseTaskResolution,
@@ -56,10 +57,11 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
+  repairObjectViews,
   resolveAdapter as resolveAdapter2,
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir2,
-  resolveObject,
+  resolveBoundObject,
   requireLedger as requireLedger2,
   resolvePreferences,
   resolveSoul,
@@ -67,7 +69,7 @@ import {
   restoreProject,
   resumeRunner,
   retireRole,
-  runDoctor as runDoctor2,
+  runDoctorWithIpab as runDoctorWithIpab2,
   selectListedTasks as selectListedTasks2,
   setRoleModel,
   setSoul,
@@ -85,20 +87,18 @@ import {
 } from "../lib/core.mjs";
 
 // src/cli/runner.mjs
-import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
-  ROLE_SKILL_DIAGNOSTIC_PREFIX,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   guardProjectAccess,
   clearWorktreeInUse,
   computeNextAction,
+  executeComparisons,
   formatDoctorHuman,
-  formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
   getLedgerLockPath,
@@ -109,14 +109,14 @@ import {
   loadLedgerState,
   markWorktreeInUse,
   parseArgs,
-  parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
   requireLedger,
   resolveStorage,
   resolveWorkspaceRuntime,
-  runDoctor,
+  runDoctorWithIpab,
+  startDispatch,
   waitForLedgerEvent,
   withExclusiveLock
 } from "../lib/core.mjs";
@@ -145,107 +145,6 @@ Options:
   --json                   Output structured JSON summary
   -h, --help               Show this help message
 `);
-}
-function buildChildEnv(pkt, storage) {
-  const preconditions = {
-    dispatchId: pkt.dispatchId,
-    taskId: pkt.taskId,
-    stageId: pkt.stageId,
-    action: pkt.action,
-    role: pkt.role,
-    roleCid: pkt.roleCid,
-    dispatchEpoch: pkt.dispatchEpoch,
-    towerRevision: pkt.towerRevision,
-    contractRevision: pkt.contractRevision,
-    approvalPolicyRevision: pkt.approvalPolicyRevision,
-    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
-    expectedProposalId: pkt.expectedProposalId,
-    workspaceRevision: pkt.workspaceRevision,
-    directiveWatermarkSeq: pkt.directiveWatermarkSeq
-  };
-  return {
-    ...process.env,
-    SILVERMOON_HOME: storage.paths.configHome.path,
-    SILVERMOON_LEDGER: pkt.ledgerDir,
-    SILVERMOON_ROLE: pkt.role,
-    SILVERMOON_TASK_ID: String(pkt.taskId),
-    SILVERMOON_STAGE_ID: pkt.stageId,
-    SILVERMOON_ACTION: pkt.action,
-    SILVERMOON_DISPATCH_ID: pkt.dispatchId,
-    SILVERMOON_ROLE_CID: pkt.roleCid || "",
-    SILVERMOON_DISPATCH_EPOCH: String(pkt.dispatchEpoch),
-    SILVERMOON_TOWER_REVISION: String(pkt.towerRevision),
-    SILVERMOON_CONTRACT_REVISION: String(pkt.contractRevision),
-    SILVERMOON_APPROVAL_POLICY_REVISION: String(pkt.approvalPolicyRevision),
-    SILVERMOON_WORKSPACE_REVISION: String(pkt.workspaceRevision),
-    SILVERMOON_EXPECTED_UPSTREAM_CONSENSUS_ID: pkt.expectedUpstreamConsensusId === null ? "null" : String(pkt.expectedUpstreamConsensusId),
-    SILVERMOON_EXPECTED_PROPOSAL_ID: pkt.expectedProposalId === null ? "null" : String(pkt.expectedProposalId),
-    SILVERMOON_DIRECTIVE_WATERMARK_SEQ: String(pkt.directiveWatermarkSeq),
-    SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions)
-  };
-}
-function spawnAdapter(adapterInfo, pkt, childEnv) {
-  return new Promise((resolveRun) => {
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const finish = (res) => {
-      if (settled) return;
-      settled = true;
-      resolveRun(res);
-    };
-    let child;
-    try {
-      child = spawn(adapterInfo.executable, adapterInfo.args, {
-        cwd: pkt.workspace?.cwd || pkt.ledgerDir,
-        env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-    } catch (err) {
-      finish({
-        status: null,
-        signal: null,
-        error: err,
-        stdout,
-        stderr,
-        exited: true
-      });
-      return;
-    }
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => {
-      stderr += chunk;
-    });
-    let error = null;
-    child.on("error", (err) => {
-      error = err;
-    });
-    child.stdin.on("error", (err) => {
-      error ??= err;
-    });
-    child.on("close", (code, signal) => {
-      stderr = stderr.split(/\r?\n/).filter((line) => {
-        if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return true;
-        const issue = parseRoleSkillIssue(line);
-        if (issue) console.warn(formatRoleSkillIssue(issue));
-        return false;
-      }).join("\n");
-      finish({
-        status: code,
-        signal,
-        error,
-        stdout,
-        stderr,
-        exited: !child.pid || signal === null && code !== null
-      });
-    });
-    try {
-      child.stdin.end(JSON.stringify(pkt));
-    } catch {
-    }
-  });
 }
 function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
   const expectedTypes = pkt.action === "propose" ? /* @__PURE__ */ new Set(["stage.proposed"]) : /* @__PURE__ */ new Set(["stage.approved", "stage.rejected"]);
@@ -333,7 +232,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
         { code: "INVALID_ARGUMENT" }
       );
     }
-    const preflight = dryRun ? null : runDoctor({ adapter: adapterId, storage, runner: true });
+    const preflight = dryRun ? null : await runDoctorWithIpab({ adapter: adapterId, storage, runner: true });
     if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
         (c) => c.blocking && c.status === "fail"
@@ -462,6 +361,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
             if (resKey) usedResourceKeys.add(resKey);
             batch.push(pkt);
           }
+          await executeComparisons(ledgerDir, batch);
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
             async () => {
@@ -469,7 +369,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
               const latest = loadLedgerState(ledgerDir);
               for (const pkt of batch) {
                 const task = latest.tasks.get(pkt.taskId);
-                if (!task || task.status !== "active" || task.workspaceRevision !== pkt.workspaceRevision)
+                if (!task || task.status !== "active" || task.workspaceRevision !== pkt.workspaceRevision || pkt.objectPathsExpireAt && Date.parse(pkt.objectPathsExpireAt) <= Date.now())
                   return null;
                 const workspace = await resolveWorkspaceRuntime(
                   ledgerDir,
@@ -499,7 +399,7 @@ async function runRunnerCli(argv = process.argv.slice(2)) {
                 throw err;
               }
               return batch.map(
-                (pkt) => spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage))
+                (pkt) => startDispatch(adapterInfo, pkt, storage)
               );
             }
           );
@@ -1077,6 +977,8 @@ Master Commands:
     init-project        --slug <slug> [--goal <file|->] [--ledger <path>]
     archive-project     --project <slug> [--out <path>] [--keep-source] [--json]
     restore-project     --from <archive-path> [--slug <new-slug>] [--json]
+    migrate-objects     --project <slug> [--dry-run] [--json]
+    repair-object-views --project <slug> [--json]
     import-preset       --preset <id-or-path> [--on-conflict fail|reuse|overwrite] [--rename old=new]
     list-presets
     export-preset       --out <dir> [--id <id>] [--title <text>] [--description <file|->]
@@ -1546,6 +1448,24 @@ async function main() {
     const clearSoul = (command === "show-soul" || command === "set-soul") && validateSoulOptions(command, args, flags, textPlan);
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
+      case "migrate-objects": {
+        if (args.length || flags["dry-run"] !== void 0 && flags["dry-run"] !== true)
+          throw new Error(
+            "Usage: migrate-objects --project <slug> [--dry-run] [--json]"
+          );
+        const result = await migrateObjects({
+          ledgerDir: getLedger(flags),
+          dryRun: flags["dry-run"] === true
+        });
+        printOutput3(flags, result);
+        if (!result.ok) process.exitCode = 1;
+        break;
+      }
+      case "repair-object-views": {
+        await repairObjectViews(getLedger(flags));
+        printOutput3(flags, { ok: true });
+        break;
+      }
       case "init-project": {
         const name = getStrictOptionalString(flags, "slug") ?? getStrictOptionalString(flags, "project");
         if (name === void 0)
@@ -1682,7 +1602,12 @@ async function main() {
         const state = loadLedgerState3(ledgerDir);
         const role = state.roles.get(id);
         if (!role) throw new Error(`Unknown role "${id}".`);
-        const objDir = await resolveObject(ledgerDir, role.cid);
+        const objDir = await resolveBoundObject(
+          ledgerDir,
+          role.cid,
+          join2(ledgerDir, "roles", role.id),
+          { stable: true }
+        );
         const content = readFileSync(join2(objDir, "index.md"), "utf8");
         printOutput3(flags, { ok: true, role, objectDir: objDir, content });
         break;
@@ -1764,7 +1689,12 @@ async function main() {
         const state = loadLedgerState3(ledgerDir);
         const tpl = state.templates.get(id);
         if (!tpl) throw new Error(`Unknown template "${id}".`);
-        const objDir = await resolveObject(ledgerDir, tpl.cid);
+        const objDir = await resolveBoundObject(
+          ledgerDir,
+          tpl.cid,
+          join2(ledgerDir, "templates", tpl.id),
+          { stable: true }
+        );
         printOutput3(flags, { ok: true, template: tpl, objectDir: objDir });
         break;
       }
@@ -2077,7 +2007,10 @@ async function main() {
           );
         }
         const adapter = getFlagString3(flags, "adapter");
-        const report = runDoctor2({ adapter, storage: getStorage(flags) });
+        const report = await runDoctorWithIpab2({
+          adapter,
+          storage: getStorage(flags)
+        });
         printOutput3(flags, report, formatDoctorHuman2);
         if (!report.ok) {
           process.exit(report.exitCode);

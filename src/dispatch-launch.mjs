@@ -1,0 +1,126 @@
+import { spawn } from "node:child_process";
+import { recordDispatchLaunch } from "./dispatch-comparisons.mjs";
+import { leaseDispatchObjects } from "./objects.mjs";
+import {
+  formatRoleSkillIssue,
+  parseRoleSkillIssue,
+  ROLE_SKILL_DIAGNOSTIC_PREFIX,
+} from "./role-skills.mjs";
+
+function buildChildEnv(pkt, storage) {
+  const preconditions = {
+    dispatchId: pkt.dispatchId,
+    taskId: pkt.taskId,
+    stageId: pkt.stageId,
+    action: pkt.action,
+    role: pkt.role,
+    roleCid: pkt.roleCid,
+    dispatchEpoch: pkt.dispatchEpoch,
+    towerRevision: pkt.towerRevision,
+    contractRevision: pkt.contractRevision,
+    approvalPolicyRevision: pkt.approvalPolicyRevision,
+    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
+    expectedProposalId: pkt.expectedProposalId,
+    workspaceRevision: pkt.workspaceRevision,
+    directiveWatermarkSeq: pkt.directiveWatermarkSeq,
+  };
+  return {
+    ...process.env,
+    SILVERMOON_HOME: storage.paths.configHome.path,
+    SILVERMOON_LEDGER: pkt.ledgerDir,
+    SILVERMOON_ROLE: pkt.role,
+    SILVERMOON_TASK_ID: String(pkt.taskId),
+    SILVERMOON_STAGE_ID: pkt.stageId,
+    SILVERMOON_ACTION: pkt.action,
+    SILVERMOON_DISPATCH_ID: pkt.dispatchId,
+    SILVERMOON_ROLE_CID: pkt.roleCid || "",
+    SILVERMOON_DISPATCH_EPOCH: String(pkt.dispatchEpoch),
+    SILVERMOON_TOWER_REVISION: String(pkt.towerRevision),
+    SILVERMOON_CONTRACT_REVISION: String(pkt.contractRevision),
+    SILVERMOON_APPROVAL_POLICY_REVISION: String(pkt.approvalPolicyRevision),
+    SILVERMOON_WORKSPACE_REVISION: String(pkt.workspaceRevision),
+    SILVERMOON_EXPECTED_UPSTREAM_CONSENSUS_ID:
+      pkt.expectedUpstreamConsensusId === null
+        ? "null"
+        : String(pkt.expectedUpstreamConsensusId),
+    SILVERMOON_EXPECTED_PROPOSAL_ID:
+      pkt.expectedProposalId === null ? "null" : String(pkt.expectedProposalId),
+    SILVERMOON_DIRECTIVE_WATERMARK_SEQ: String(pkt.directiveWatermarkSeq),
+    SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions),
+  };
+}
+
+export function startDispatch(adapterInfo, pkt, storage) {
+  return new Promise((resolveRun) => {
+    let stdout = "";
+    let stderr = "";
+    let releaseObjects;
+    let child;
+    try {
+      child = spawn(adapterInfo.executable, adapterInfo.args, {
+        cwd: pkt.workspace?.cwd || pkt.ledgerDir,
+        env: buildChildEnv(pkt, storage),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolveRun({
+        status: null,
+        signal: null,
+        error,
+        stdout,
+        stderr,
+        exited: true,
+      });
+      return;
+    }
+
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    let error = null;
+    child.on("error", (err) => {
+      error = err;
+    });
+    child.stdin.on("error", (err) => {
+      error ??= err;
+    });
+    child.on("close", (status, signal) => {
+      try {
+        releaseObjects?.();
+      } catch (err) {
+        error ??= err;
+      }
+      stderr = stderr
+        .split(/\r?\n/)
+        .filter((line) => {
+          if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return true;
+          const issue = parseRoleSkillIssue(line);
+          if (issue) console.warn(formatRoleSkillIssue(issue));
+          return false;
+        })
+        .join("\n");
+      resolveRun({
+        status,
+        signal,
+        error,
+        stdout,
+        stderr,
+        exited: !child.pid || (signal === null && status !== null),
+      });
+    });
+
+    try {
+      if (child.pid) {
+        releaseObjects = leaseDispatchObjects(pkt, child.pid);
+        recordDispatchLaunch(pkt);
+      }
+      child.stdin.end(JSON.stringify(pkt));
+    } catch (err) {
+      error = err;
+      child.kill();
+    }
+  });
+}

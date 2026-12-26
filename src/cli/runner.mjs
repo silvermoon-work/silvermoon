@@ -1,17 +1,15 @@
-import { spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   BUILTIN_ADAPTER_NAMES,
-  ROLE_SKILL_DIAGNOSTIC_PREFIX,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   guardProjectAccess,
   clearWorktreeInUse,
   computeNextAction,
+  executeComparisons,
   formatDoctorHuman,
-  formatRoleSkillIssue,
   getFlagInt,
   getFlagString,
   getLedgerLockPath,
@@ -22,14 +20,14 @@ import {
   loadLedgerState,
   markWorktreeInUse,
   parseArgs,
-  parseRoleSkillIssue,
   printOutput,
   readEventsAfter,
   resolveAdapter,
   requireLedger,
   resolveStorage,
   resolveWorkspaceRuntime,
-  runDoctor,
+  runDoctorWithIpab,
+  startDispatch,
   waitForLedgerEvent,
   withExclusiveLock,
 } from "../lib/core.mjs";
@@ -60,120 +58,6 @@ Options:
   --json                   Output structured JSON summary
   -h, --help               Show this help message
 `);
-}
-
-function buildChildEnv(pkt, storage) {
-  const preconditions = {
-    dispatchId: pkt.dispatchId,
-    taskId: pkt.taskId,
-    stageId: pkt.stageId,
-    action: pkt.action,
-    role: pkt.role,
-    roleCid: pkt.roleCid,
-    dispatchEpoch: pkt.dispatchEpoch,
-    towerRevision: pkt.towerRevision,
-    contractRevision: pkt.contractRevision,
-    approvalPolicyRevision: pkt.approvalPolicyRevision,
-    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
-    expectedProposalId: pkt.expectedProposalId,
-    workspaceRevision: pkt.workspaceRevision,
-    directiveWatermarkSeq: pkt.directiveWatermarkSeq,
-  };
-  return {
-    ...process.env,
-    SILVERMOON_HOME: storage.paths.configHome.path,
-    SILVERMOON_LEDGER: pkt.ledgerDir,
-    SILVERMOON_ROLE: pkt.role,
-    SILVERMOON_TASK_ID: String(pkt.taskId),
-    SILVERMOON_STAGE_ID: pkt.stageId,
-    SILVERMOON_ACTION: pkt.action,
-    SILVERMOON_DISPATCH_ID: pkt.dispatchId,
-    SILVERMOON_ROLE_CID: pkt.roleCid || "",
-    SILVERMOON_DISPATCH_EPOCH: String(pkt.dispatchEpoch),
-    SILVERMOON_TOWER_REVISION: String(pkt.towerRevision),
-    SILVERMOON_CONTRACT_REVISION: String(pkt.contractRevision),
-    SILVERMOON_APPROVAL_POLICY_REVISION: String(pkt.approvalPolicyRevision),
-    SILVERMOON_WORKSPACE_REVISION: String(pkt.workspaceRevision),
-    SILVERMOON_EXPECTED_UPSTREAM_CONSENSUS_ID:
-      pkt.expectedUpstreamConsensusId === null
-        ? "null"
-        : String(pkt.expectedUpstreamConsensusId),
-    SILVERMOON_EXPECTED_PROPOSAL_ID:
-      pkt.expectedProposalId === null ? "null" : String(pkt.expectedProposalId),
-    SILVERMOON_DIRECTIVE_WATERMARK_SEQ: String(pkt.directiveWatermarkSeq),
-    SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions),
-  };
-}
-
-function spawnAdapter(adapterInfo, pkt, childEnv) {
-  return new Promise((resolveRun) => {
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const finish = (res) => {
-      if (settled) return;
-      settled = true;
-      resolveRun(res);
-    };
-
-    let child;
-    try {
-      child = spawn(adapterInfo.executable, adapterInfo.args, {
-        cwd: pkt.workspace?.cwd || pkt.ledgerDir,
-        env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    } catch (err) {
-      finish({
-        status: null,
-        signal: null,
-        error: err,
-        stdout,
-        stderr,
-        exited: true,
-      });
-      return;
-    }
-
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => {
-      stderr += chunk;
-    });
-    let error = null;
-    child.on("error", (err) => {
-      error = err;
-    });
-    child.stdin.on("error", (err) => {
-      error ??= err;
-    });
-    child.on("close", (code, signal) => {
-      stderr = stderr
-        .split(/\r?\n/)
-        .filter((line) => {
-          if (!line.startsWith(ROLE_SKILL_DIAGNOSTIC_PREFIX)) return true;
-          const issue = parseRoleSkillIssue(line);
-          if (issue) console.warn(formatRoleSkillIssue(issue));
-          return false;
-        })
-        .join("\n");
-      finish({
-        status: code,
-        signal,
-        error,
-        stdout,
-        stderr,
-        exited: !child.pid || (signal === null && code !== null),
-      });
-    });
-
-    try {
-      child.stdin.end(JSON.stringify(pkt));
-    } catch {
-      // ignore EPIPE
-    }
-  });
 }
 
 function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
@@ -286,7 +170,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     // Fail-fast read-only preflight before acquiring lease or dispatching workers
     const preflight = dryRun
       ? null
-      : runDoctor({ adapter: adapterId, storage, runner: true });
+      : await runDoctorWithIpab({ adapter: adapterId, storage, runner: true });
     if (preflight && !preflight.ok) {
       const failedChecks = preflight.checks.filter(
         (c) => c.blocking && c.status === "fail",
@@ -431,6 +315,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
             batch.push(pkt);
           }
 
+          await executeComparisons(ledgerDir, batch);
           // Serialize the freshness check and process start, not the workers' execution.
           const launches = await withExclusiveLock(
             getLedgerLockPath(ledgerDir),
@@ -442,7 +327,9 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 if (
                   !task ||
                   task.status !== "active" ||
-                  task.workspaceRevision !== pkt.workspaceRevision
+                  task.workspaceRevision !== pkt.workspaceRevision ||
+                  (pkt.objectPathsExpireAt &&
+                    Date.parse(pkt.objectPathsExpireAt) <= Date.now())
                 )
                   return null;
                 const workspace = await resolveWorkspaceRuntime(
@@ -473,7 +360,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                 throw err;
               }
               return batch.map((pkt) =>
-                spawnAdapter(adapterInfo, pkt, buildChildEnv(pkt, storage)),
+                startDispatch(adapterInfo, pkt, storage),
               );
             },
           );

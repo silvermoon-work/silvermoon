@@ -48,9 +48,9 @@
     "format-check": "prettier --check . --cache --cache-strategy content",
     "lint": "eslint . --max-warnings=0",
     "lint-package": "publint --strict",
-    "test": "node --test test/*.test.mjs",
-    "test-ci": "node --test test/*.test.mjs",
-    "test-coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "test": "node scripts/test.mjs",
+    "test-ci": "node scripts/test-ci.mjs",
+    "test-coverage": "node scripts/test-coverage.mjs",
     "typecheck": "tsc --noEmit --project tsconfig.json && node --check bin/silvermoon.mjs && node --check skills/silvermoon/bin/silvermoon.mjs"
   },
   "devDependencies": {

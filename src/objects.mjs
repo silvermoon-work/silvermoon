@@ -1,17 +1,41 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
-  statSync,
+  writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { computeDirectoryCid } from "./cid.mjs";
+import { makeError } from "./errors.mjs";
+import {
+  assertObjectCid,
+  checkoutIpabObject,
+  inspectObjectTree,
+  ipabInvocation,
+  isObjectCid,
+  persistIpabObject,
+  verifyObjectTree,
+} from "./ipab-store.mjs";
+import { readObjectIndex } from "./object-index.mjs";
+import { withOsMutex } from "./events.mjs";
 
 export const OBJECTS_DIRNAME = "objects";
-
+export const OBJECT_PREVIEW_TTL_MS = 15 * 60_000;
+const maxCacheObjects = 128;
+const maxCacheBytes = 1024 ** 3;
+const snapshots = new AsyncLocalStorage();
 const SAFE_CID_RE = /^[a-zA-Z0-9_-]+$/;
 
 export function getObjectsDir(ledgerDir) {
@@ -20,7 +44,7 @@ export function getObjectsDir(ledgerDir) {
 
 export function assertSafeCid(cid) {
   const val = String(cid || "").trim();
-  if (!val || !SAFE_CID_RE.test(val) || val === "." || val === "..") {
+  if (!val || !SAFE_CID_RE.test(val)) {
     throw new Error(`Invalid object CID: "${cid}"`);
   }
   return val;
@@ -28,113 +52,421 @@ export function assertSafeCid(cid) {
 
 export function copyDirSync(srcDir, destDir) {
   mkdirSync(destDir, { recursive: true });
-  const entries = readdirSync(srcDir, { withFileTypes: true });
-  for (const entry of entries) {
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (entry.name === ".git" || entry.name === ".DS_Store") continue;
     const srcPath = join(srcDir, entry.name);
     const destPath = join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirSync(srcPath, destPath);
-    } else if (entry.isFile()) {
+    if (entry.isDirectory()) copyDirSync(srcPath, destPath);
+    else if (entry.isFile()) {
       copyFileSync(srcPath, destPath);
+      const mode = lstatSync(destPath).mode;
+      if (!(mode & 0o200)) chmodSync(destPath, mode | 0o200);
     }
   }
+}
+
+export function prepareWorkingView(srcDir, destDir) {
+  const parent = dirname(destDir);
+  mkdirSync(parent, { recursive: true });
+  const temp = mkdtempSync(join(parent, ".silvermoon-view-"));
+  const previous = join(temp, "previous");
+  const next = join(temp, "next");
+  try {
+    copyDirSync(srcDir, next);
+  } catch (error) {
+    rmSync(temp, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    scratch: basename(temp),
+    install() {
+      if (existsSync(destDir)) renameSync(destDir, previous);
+      try {
+        renameSync(next, destDir);
+      } catch (error) {
+        if (existsSync(previous)) renameSync(previous, destDir);
+        throw error;
+      }
+    },
+    dispose() {
+      rmSync(temp, { recursive: true, force: true });
+    },
+  };
 }
 
 export function syncWorkingView(srcDir, destDir) {
-  const parent = resolve(destDir, "..");
-  mkdirSync(parent, { recursive: true });
-  if (existsSync(destDir)) {
-    rmSync(destDir, { recursive: true, force: true });
-  }
-  copyDirSync(srcDir, destDir);
-}
-
-/**
- * Store a directory immutably under `<ledger>/objects/<cid>/`.
- * Copies the source directory into an isolated staging directory FIRST, computes the CID
- * over the isolated copy, verifies integrity if the target CID already exists, then publishes atomically.
- * Returns `{ cid, objectDir, existed }`.
- */
-export async function storeObject(ledgerDir, sourceDir) {
-  const absSource = resolve(sourceDir);
-  if (!existsSync(absSource) || !statSync(absSource).isDirectory()) {
-    throw new Error(`Cannot store non-directory object: ${absSource}`);
-  }
-  const objectsDir = getObjectsDir(ledgerDir);
-  mkdirSync(objectsDir, { recursive: true });
-
-  const tmpDir = join(
-    objectsDir,
-    `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-
+  const view = prepareWorkingView(srcDir, destDir);
   try {
-    // 1. Copy source into isolated staging directory before hashing
-    copyDirSync(absSource, tmpDir);
-    // 2. Compute CID strictly from the isolated immutable copy
-    const cid = await computeDirectoryCid(tmpDir);
-    const targetDir = join(objectsDir, cid);
-
-    if (existsSync(targetDir)) {
-      const existingCid = await computeDirectoryCid(targetDir);
-      if (existingCid !== cid) {
-        const err = new Error(
-          `Corrupted immutable object at ${targetDir}: expected CID ${cid}, computed ${existingCid}.`,
-        );
-        err.code = "OBJECT_CORRUPTED";
-        throw err;
-      }
-      rmSync(tmpDir, { recursive: true, force: true });
-      return { cid, objectDir: targetDir, existed: true };
-    }
-
-    try {
-      renameSync(tmpDir, targetDir);
-      return { cid, objectDir: targetDir, existed: false };
-    } catch (err) {
-      // Another process may have concurrently published the exact same CID.
-      if (existsSync(targetDir)) {
-        const existingCid = await computeDirectoryCid(targetDir);
-        if (existingCid !== cid) {
-          const corruptErr = new Error(
-            `Corrupted immutable object at ${targetDir}: expected CID ${cid}, computed ${existingCid}.`,
-          );
-          corruptErr.code = "OBJECT_CORRUPTED";
-          throw corruptErr;
-        }
-        rmSync(tmpDir, { recursive: true, force: true });
-        return { cid, objectDir: targetDir, existed: true };
-      }
-      throw err;
-    }
-  } catch (err) {
-    rmSync(tmpDir, { recursive: true, force: true });
-    throw err;
+    view.install();
+  } finally {
+    view.dispose();
   }
 }
 
-/**
- * Resolve an immutable object CID to its directory path under `<ledger>/objects/<cid>/`
- * and verify its content integrity by recomputing its UnixFS CID.
- */
-export async function resolveObject(ledgerDir, cid) {
-  const safeCid = assertSafeCid(cid);
-  const objectDir = join(getObjectsDir(ledgerDir), safeCid);
-  if (!existsSync(objectDir) || !statSync(objectDir).isDirectory()) {
-    const err = new Error(
-      `Immutable object not found in ledger store: ${safeCid} (${objectDir})`,
-    );
-    err.code = "OBJECT_NOT_FOUND";
-    throw err;
+export async function withObjectSnapshots(use) {
+  if (snapshots.getStore()) return use();
+  const dirs = [];
+  try {
+    return await snapshots.run(dirs, use);
+  } finally {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   }
-  const actualCid = await computeDirectoryCid(objectDir);
-  if (actualCid !== safeCid) {
-    const err = new Error(
-      `Immutable object integrity check failed for ${safeCid}: computed ${actualCid} (${objectDir}).`,
-    );
-    err.code = "OBJECT_CORRUPTED";
-    throw err;
+}
+
+export async function stageObject(sourceDir) {
+  const dirs = snapshots.getStore();
+  if (!dirs) throw new Error("Object staging requires a snapshot scope.");
+  const temp = mkdtempSync(join(tmpdir(), "silvermoon-stage-"));
+  dirs.push(temp);
+  const objectDir = join(temp, "tree");
+  if (sourceDir === null) mkdirSync(objectDir);
+  else {
+    const absSource = resolve(sourceDir);
+    inspectObjectTree(absSource, { strict: true, source: true });
+    copyDirSync(absSource, objectDir);
   }
   return objectDir;
+}
+
+export async function storeObject(
+  ledgerDir,
+  sourceDir,
+  { bundle = true } = {},
+) {
+  if (!readObjectIndex(ledgerDir))
+    throw makeError(
+      "OBJECT_MIGRATION_REQUIRED",
+      "Run migrate-objects offline before publishing to this legacy ledger.",
+    );
+  const cid = await persistIpabObject(sourceDir, { bundle });
+  return { cid, objectDir: sourceDir };
+}
+
+export async function resolveLocalObject(ledgerDir, cid) {
+  const safeCid = assertSafeCid(cid);
+  const root = getObjectsDir(ledgerDir);
+  const objectDir = join(root, safeCid);
+  if (
+    !lstatSync(root, { throwIfNoEntry: false })?.isDirectory() ||
+    !lstatSync(objectDir, { throwIfNoEntry: false })?.isDirectory()
+  )
+    throw makeError(
+      "OBJECT_NOT_FOUND",
+      `Immutable object not found in ledger store: ${safeCid}.`,
+    );
+  await verifyObjectTree(objectDir, safeCid);
+  return objectDir;
+}
+
+let sid;
+function protectWindows(path, enable) {
+  const windows = process.env.SystemRoot ?? "C:\\Windows";
+  const systemTool = (exe) => join(windows, "System32", exe);
+  sid ??= /\bS-1-(?:\d+-)+\d+\b/.exec(
+    execFileSync(systemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
+      windowsHide: true,
+      timeout: 5000,
+      encoding: "utf8",
+    }),
+  )?.[0];
+  if (!sid)
+    throw makeError(
+      "OBJECT_ACL_FAILED",
+      "Cannot determine the current Windows SID.",
+    );
+  execFileSync(
+    systemTool("icacls.exe"),
+    [
+      path,
+      ...(enable
+        ? ["/deny", `*${sid}:(OI)(CI)(WD,AD,WEA,WA,DC,DE)`]
+        : ["/remove:d", `*${sid}`]),
+    ],
+    { windowsHide: true, timeout: 5000, stdio: "ignore" },
+  );
+}
+
+function protectTree(path, enable) {
+  if (process.platform === "win32") {
+    protectWindows(path, enable);
+    return;
+  }
+  function visit(dir) {
+    if (!enable) chmodSync(dir, 0o700);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (entry.isFile()) chmodSync(file, enable ? 0o400 : 0o600);
+    }
+    if (enable) chmodSync(dir, 0o500);
+  }
+  visit(path);
+}
+
+function ensureDirectory(dir) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })) {
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+  const stat = lstatSync(dir);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077))
+  )
+    throw makeError(
+      "OBJECT_CACHE_UNSAFE",
+      "Object cache root is not a real directory.",
+    );
+}
+
+export function getObjectCacheRoot(ledgerDir) {
+  const tmp = realpathSync(tmpdir());
+  const owner =
+    process.getuid?.() ??
+    createHash("sha256")
+      .update(process.env.USERPROFILE ?? tmp)
+      .digest("hex")
+      .slice(0, 12);
+  const base = join(tmp, `silvermoon-objects-${owner}`);
+  const key = createHash("sha256")
+    .update(
+      JSON.stringify([
+        realpathSync(ledgerDir),
+        process.env.IPAB_STATE_DIR ?? null,
+        process.env.IPAB_CLI_ENTRY ?? null,
+      ]),
+    )
+    .digest("hex");
+  ensureDirectory(base);
+  const root = join(base, key);
+  ensureDirectory(root);
+  return root;
+}
+
+function treeBytes(path) {
+  const stat = lstatSync(path);
+  if (stat.isDirectory())
+    return readdirSync(path).reduce(
+      (sum, name) => sum + treeBytes(join(path, name)),
+      0,
+    );
+  return stat.isFile() ? stat.size : 0;
+}
+
+function cacheUse(root, cid) {
+  const path = join(root, `.used-${cid}`);
+  const existing = lstatSync(path, { throwIfNoEntry: false });
+  if (existing && !existing.isFile())
+    throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache metadata.");
+  writeFileSync(path, "", { mode: 0o600 });
+}
+
+function leasedObjects(root) {
+  const cids = new Set();
+  for (const name of readdirSync(root).filter((entry) =>
+    /^\.lease-dsp_[a-f0-9-]+$/.test(entry),
+  )) {
+    const path = join(root, name);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 1024 * 1024)
+      throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache lease.");
+    const { pid, objects } = JSON.parse(readFileSync(path, "utf8"));
+    if (
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      !Array.isArray(objects) ||
+      !objects.every(isObjectCid)
+    )
+      throw makeError("OBJECT_CACHE_UNSAFE", "Invalid object cache lease.");
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      rmSync(path, { force: true });
+      continue;
+    }
+    for (const cid of objects) cids.add(cid);
+  }
+  return cids;
+}
+
+function makeCacheRoom(root, tree) {
+  const inUse = leasedObjects(root);
+  const entries = readdirSync(root)
+    .filter(isObjectCid)
+    .map((cid) => {
+      const path = join(root, cid);
+      const used = lstatSync(join(root, `.used-${cid}`), {
+        throwIfNoEntry: false,
+      });
+      return {
+        cid,
+        path,
+        bytes: treeBytes(path),
+        at: used?.mtimeMs ?? lstatSync(path).mtimeMs,
+      };
+    })
+    .sort((a, b) => a.at - b.at);
+  let count = entries.length + 1;
+  let bytes = entries.reduce(
+    (sum, entry) => sum + entry.bytes,
+    treeBytes(tree),
+  );
+  for (const entry of entries) {
+    if (count <= maxCacheObjects && bytes <= maxCacheBytes) break;
+    if (inUse.has(entry.cid) || Date.now() - entry.at < OBJECT_PREVIEW_TTL_MS)
+      continue;
+    inspectObjectTree(entry.path);
+    protectTree(entry.path, false);
+    rmSync(entry.path, { recursive: true });
+    rmSync(join(root, `.used-${entry.cid}`), { force: true });
+    count--;
+    bytes -= entry.bytes;
+  }
+  if (count > maxCacheObjects || bytes > maxCacheBytes)
+    throw makeError(
+      "OBJECT_CACHE_FULL",
+      "IPAB checkout cache is full; close consumers or wait for previews to expire.",
+    );
+}
+
+export function leaseDispatchObjects(pkt, pid) {
+  if (!readObjectIndex(pkt.ledgerDir)) return () => {};
+  const root = getObjectCacheRoot(pkt.ledgerDir);
+  if (!/^dsp_[a-f0-9-]+$/.test(pkt.dispatchId))
+    throw new Error("Invalid dispatch cache lease ID.");
+  const cids = new Set();
+  for (const path of [
+    pkt.roleObjectPath && dirname(pkt.roleObjectPath),
+    pkt.wikiPath,
+    pkt.currentDeliverablePath,
+    pkt.upstreamArtifact?.objectPath,
+    ...(pkt.attachmentPaths ?? []).map(({ sourceCid }) =>
+      join(root, sourceCid),
+    ),
+  ]) {
+    if (!path || dirname(path) !== root) continue;
+    cids.add(assertObjectCid(basename(path)));
+  }
+  const marker = join(root, `.lease-${pkt.dispatchId}`);
+  writeFileSync(marker, JSON.stringify({ pid, objects: [...cids] }), {
+    mode: 0o600,
+    flag: "wx",
+  });
+  return () => rmSync(marker, { force: true });
+}
+
+async function cachedObject(
+  ledgerDir,
+  cid,
+  materialize,
+  { fresh = false } = {},
+) {
+  assertObjectCid(cid);
+  const root = getObjectCacheRoot(ledgerDir);
+  const path = join(root, cid);
+  if (!fresh && lstatSync(path, { throwIfNoEntry: false })) {
+    try {
+      await verifyObjectTree(path, cid);
+      cacheUse(root, cid);
+      return path;
+    } catch (error) {
+      if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code))
+        throw error;
+      await withOsMutex(join(root, ".cache-lock"), async () => {
+        if (leasedObjects(root).has(cid)) throw error;
+        if (!lstatSync(path, { throwIfNoEntry: false })) return;
+        try {
+          await verifyObjectTree(path, cid);
+        } catch (cause) {
+          const bad = lstatSync(path);
+          if (!bad.isDirectory()) throw cause;
+          inspectObjectTree(path);
+          protectTree(path, false);
+          rmSync(path, { recursive: true });
+          console.warn(
+            `SILVERMOON_OBJECT_CACHE ${cid}: OBJECT_CORRUPTED; rechecking from its bound source.`,
+          );
+        }
+      });
+    }
+  }
+  const scratch = mkdtempSync(join(root, ".get-"));
+  const tree = join(scratch, "tree");
+  let protectedTree = false;
+  try {
+    await materialize(tree);
+    await verifyObjectTree(tree, cid);
+    await withOsMutex(join(root, ".cache-lock"), async () => {
+      if (lstatSync(path, { throwIfNoEntry: false })) {
+        await verifyObjectTree(path, cid);
+      } else {
+        makeCacheRoom(root, tree);
+        protectTree(tree, true);
+        protectedTree = true;
+        renameSync(tree, path);
+        protectedTree = false;
+      }
+      cacheUse(root, cid);
+    });
+    return path;
+  } finally {
+    if (protectedTree) protectTree(tree, false);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function resolveObject(ledgerDir, cid, { fresh = false } = {}) {
+  const index = readObjectIndex(ledgerDir);
+  if (!index) return resolveLocalObject(ledgerDir, cid);
+  if (index.retained.has(cid)) {
+    const local = await resolveLocalObject(ledgerDir, cid);
+    if (!inspectObjectTree(local))
+      throw makeError(
+        "OBJECT_INDEX_INVALID",
+        `Local exception ${cid} does not contain an IPAB-incompatible path.`,
+      );
+    return cachedObject(ledgerDir, cid, (tree) => copyDirSync(local, tree), {
+      fresh,
+    });
+  }
+  ipabInvocation();
+  return cachedObject(ledgerDir, cid, (tree) => checkoutIpabObject(cid, tree), {
+    fresh,
+  });
+}
+
+export async function resolveBoundObject(
+  ledgerDir,
+  cid,
+  currentPath,
+  { stable = false } = {},
+) {
+  if (!readObjectIndex(ledgerDir) || !currentPath)
+    return resolveObject(ledgerDir, cid);
+  try {
+    if (lstatSync(currentPath, { throwIfNoEntry: false })?.isDirectory()) {
+      inspectObjectTree(currentPath);
+      if ((await computeDirectoryCid(currentPath)) === cid) {
+        if (!stable) return currentPath;
+        return await cachedObject(ledgerDir, cid, (tree) =>
+          copyDirSync(currentPath, tree),
+        );
+      }
+    }
+  } catch (error) {
+    if (
+      !["ENOENT", "ENOTDIR", "OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(
+        error.code,
+      )
+    )
+      throw error;
+  }
+  console.warn(
+    `SILVERMOON_OBJECT_VIEW ${cid}: current view unavailable or changed; checking the bound CID.`,
+  );
+  return resolveObject(ledgerDir, cid);
 }

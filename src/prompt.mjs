@@ -131,6 +131,34 @@ export function composeDispatchPrompt(pkt) {
     lines.push("## 6. Previous Rejection Reason to Address");
     lines.push(pkt.rejectionReason);
   }
+  if (pkt.comparisons?.length) {
+    lines.push("", "## Version Comparisons");
+    const statuses = {
+      none: "No comparable previous version",
+      pending: "Awaiting resubmission; no new CID yet",
+      unavailable: "Unable to compare",
+      unchanged: "Content unchanged",
+      compared: "IPAB comparison verified",
+      preview: "Preview only; not executed",
+    };
+    const version = (endpoint) =>
+      endpoint
+        ? `${endpoint.consensusId ? `consensus ${endpoint.consensusId}` : `proposal ${endpoint.proposalId}`} (${endpoint.cid})`
+        : "none";
+    for (const item of pkt.comparisons) {
+      lines.push(
+        `- **${item.kind}: ${item.sourceStageId}** — ${statuses[item.status]}`,
+      );
+      if (item.old || item.new)
+        lines.push(`  - ${version(item.old)} → ${version(item.new)}`);
+      if (item.diagnostic) lines.push(`  - ${item.diagnostic}`);
+      if (item.reason && item.reason !== pkt.rejectionReason)
+        lines.push(`  - Rejection: ${item.reason}`);
+      if (item.command && item.status !== "unchanged") {
+        lines.push("", "  ```sh", `  ${item.command}`, "  ```");
+      }
+    }
+  }
 
   // --- Tier 3: On-Demand Paths Only ---
   lines.push("## 7. On-Demand Reference Paths (read as needed)");

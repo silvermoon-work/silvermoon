@@ -1,5 +1,10 @@
 export * from "./cid.mjs";
 export * from "./objects.mjs";
+export * from "./object-index.mjs";
+export * from "./object-views.mjs";
+export * from "./migrate-objects.mjs";
+export * from "./dispatch-comparisons.mjs";
+export * from "./dispatch-launch.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
 export * from "./soul.mjs";
@@ -24,6 +29,7 @@ export { pruneTaskWorktree } from "./prune-worktrees.mjs";
 export { archiveProject, restoreProject } from "./project-archive.mjs";
 export * from "./prompt.mjs";
 export {
+  discoverRoleSkills,
   formatRoleSkillIssue,
   parseRoleSkillIssue,
   ROLE_SKILL_DIAGNOSTIC_PREFIX,

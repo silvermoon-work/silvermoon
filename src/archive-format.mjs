@@ -283,19 +283,31 @@ async function* sourceBytes(path, expectedSize) {
   }
 }
 
-export async function scanLedger(root) {
+function archiveSource(root, parts, objects) {
+  return objects && parts[0] === "objects"
+    ? join(objects, ...parts.slice(1))
+    : join(root, ...parts);
+}
+
+export async function scanLedger(root, { objects } = {}) {
   const entries = [];
   const addSize = budget();
   const deviceId = sourceStat(root).dev;
   let estimatedManifestSize = 512;
   async function visit(parts) {
-    const dir = join(root, ...parts);
+    const dir = archiveSource(root, parts, objects);
     if (!sourceStat(dir).isDirectory())
       throw archiveError("STORAGE_UNSAFE", "Project directory was redirected.");
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    if (objects && parts.length === 0) {
+      if (!names.includes("objects")) names.push("objects");
+      const marker = names.indexOf("object-store.json");
+      if (marker !== -1) names.splice(marker, 1);
+    }
+    for (const name of names) {
       const child = [...parts, name];
       const path = child.join("/");
-      const full = join(dir, name);
+      const full = archiveSource(root, child, objects);
       const stat = sourceStat(full);
       if (
         child.length === 3 &&
@@ -308,7 +320,10 @@ export async function scanLedger(root) {
         );
       const excluded = reserved(child);
       if (
-        stat.dev !== deviceId ||
+        stat.dev !==
+          (objects && child[0] === "objects"
+            ? sourceStat(objects).dev
+            : deviceId) ||
         stat.isSymbolicLink() ||
         (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n)) ||
         name.toLowerCase() === ".git" ||
@@ -390,7 +405,7 @@ function padding(size) {
   return (block - (size % block)) % block;
 }
 
-export async function writeArchive(path, root, manifest) {
+export async function writeArchive(path, root, manifest, { objects } = {}) {
   validateManifest(manifest);
   const bytes = Buffer.from(JSON.stringify(manifest));
   if (bytes.length > maxManifest) limit("Archive manifest exceeds 16 MiB.");
@@ -404,7 +419,7 @@ export async function writeArchive(path, root, manifest) {
       yield header(member(++index), entry.size);
       const hash = createHash("sha256");
       for await (const chunk of sourceBytes(
-        join(root, ...entry.path.split("/")),
+        archiveSource(root, entry.path.split("/"), objects),
         entry.size,
       )) {
         hash.update(chunk);
