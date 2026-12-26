@@ -1202,51 +1202,37 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
     );
 
     // Explicit legacy flags are forbidden even when false.
-    await assert.rejects(
+    assert.throws(
       () =>
-        validateTowerSpec(
-          normalizeTowerSpec({
-            stages: [
-              {
-                id: "s1",
-                deliverable: "01-s1",
-                proposer: "pm",
-                approvers: [],
-                waitForChildren: false,
-              },
-              {
-                id: "s2",
-                deliverable: "02-s2",
-                proposer: "arch",
-                approvers: [],
-                waitForChildren: true,
-              },
-            ],
-          }),
-          { roles: state.roles, ledgerDir },
-        ),
+        normalizeTowerSpec({
+          stages: [
+            {
+              id: "s1",
+              deliverable: "01-s1",
+              proposer: "pm",
+              approvers: [],
+              waitForChildren: false,
+            },
+          ],
+        }),
       { code: "LEGACY_WAIT_SYNTAX" },
     );
 
-    // Skipped waitForChildren forbidden
-    await assert.rejects(
+    assert.throws(
       () =>
-        validateTowerSpec(
-          normalizeTowerSpec({
-            stages: [
-              { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
-              {
-                id: "s2",
-                deliverable: "02-s2",
-                proposer: "arch",
-                approvers: [],
-                skipped: true,
-                waitForChildren: true,
-              },
-            ],
-          }),
-          { roles: state.roles, ledgerDir },
-        ),
+        normalizeTowerSpec({
+          stages: [
+            { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
+            {
+              id: "s2",
+              deliverable: "02-s2",
+              proposer: "arch",
+              approvers: [],
+              skipped: true,
+              waitForChildren: true,
+            },
+          ],
+        }),
       { code: "LEGACY_WAIT_SYNTAX" },
     );
 
