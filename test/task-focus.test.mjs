@@ -177,12 +177,16 @@ test("TP-B01–B06, D01: built CLI writes, replays and filters priority without 
       ["show-task", "--task", old.id],
       ["show-status", "--adapter", "copilot"],
     ]) {
-      for (const flags of [[], ["--json"]]) {
-        const result = JSON.parse(f.run(...command, ...flags));
-        assert.equal(
-          (result.task ?? result.tasks.find(({ id }) => id === old.id))
-            .priority,
-          priority,
+      const result = f.cli(...command);
+      assert.equal(
+        (result.task ?? result.tasks.find(({ id }) => id === old.id)).priority,
+        priority,
+      );
+      if (command[0] !== "show-task") {
+        assert.ok(
+          f
+            .run(...command)
+            .includes(`#${old.id} Legacy task (backlog; ${priority})`),
         );
       }
     }

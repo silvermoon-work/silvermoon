@@ -196,10 +196,24 @@ export async function waitForSelection(
     const latestSeq = events.at(-1)?.seq ?? 0;
     const matches = new Map();
     const pendingGates = new Set();
-    const observation = sampleRunner(
-      ledgerDir,
-      raw?.runner ?? { paused: false },
-    );
+    const initial = !raw;
+    if (initial) {
+      const from = options.afterSeq ?? latestSeq;
+      if (from > latestSeq) {
+        throw Object.assign(
+          new Error("--after-seq exceeds the current ledger head."),
+          { code: "INVALID_ARGUMENT" },
+        );
+      }
+      raw = reduceEvents(events.slice(0, from))._raw;
+    } else if (latestSeq < raw.latestSeq) {
+      throw Object.assign(
+        new Error("Ledger head moved backwards while waiting."),
+        { code: "EVENT_SEQUENCE_ERROR" },
+      );
+    }
+    const previousRunner = raw.runner;
+    const observation = sampleRunner(ledgerDir, previousRunner);
     const gateScope = resolveGateScope(
       options.adapter,
       options.maxRejections,
@@ -218,28 +232,11 @@ export async function waitForSelection(
       }
       previous = next;
     };
-    if (!raw) {
-      const from = options.afterSeq ?? latestSeq;
-      if (from > latestSeq) {
-        throw Object.assign(
-          new Error("--after-seq exceeds the current ledger head."),
-          {
-            code: "INVALID_ARGUMENT",
-          },
-        );
-      }
-      raw = reduceEvents(events.slice(0, from))._raw;
+    if (initial) {
       if (observesTasks) previous = project(raw, projection, selected);
       if (options.afterSeq === undefined) {
         for (const key of previous?.gates.keys() ?? []) pendingGates.add(key);
       }
-    } else if (latestSeq < raw.latestSeq) {
-      throw Object.assign(
-        new Error("Ledger head moved backwards while waiting."),
-        {
-          code: "EVENT_SEQUENCE_ERROR",
-        },
-      );
     }
     if (observesTasks && priorScope !== undefined && priorScope !== scope) {
       updateProjection(raw.latestSeq);
@@ -253,12 +250,10 @@ export async function waitForSelection(
       updateProjection(event.seq);
     }
 
-    const runner = {
-      ...observation,
-      paused: raw.runner.paused,
-      reason: raw.runner.reason,
-      updatedAt: raw.runner.updatedAt,
-    };
+    const runner =
+      raw.runner === previousRunner
+        ? observation
+        : sampleRunner(ledgerDir, raw.runner);
     check();
     const stopped =
       selected.has("runner-stopped") &&
