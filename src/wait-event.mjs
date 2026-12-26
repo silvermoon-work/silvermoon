@@ -227,8 +227,15 @@ export async function waitForSelection(
       for (const key of previous.gates.keys()) {
         if (!next.gates.has(key)) pendingGates.delete(key);
       }
-      for (const key of next.gates.keys()) {
-        if (!previous.gates.has(key)) pendingGates.add(key);
+      for (const [key, after] of next.gates) {
+        const before = previous.gates.get(key);
+        if (
+          !before ||
+          (before.actionable === false && after.actionable !== false)
+        )
+          pendingGates.add(key);
+        else if (before.actionable !== false && after.actionable === false)
+          pendingGates.delete(key);
       }
       previous = next;
     };

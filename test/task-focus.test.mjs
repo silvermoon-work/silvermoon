@@ -30,6 +30,7 @@ import {
   proposeStage,
   readEvents,
   setRoleModel,
+  setTaskDeps,
   waitForSelection,
   withExclusiveLock,
 } from "../lib/core.mjs";
@@ -978,6 +979,79 @@ test("Task-change observes indirect unblocking from an out-of-scope prerequisite
   );
   assert.equal(wait.tasks[0].status, "active");
   assert.deepEqual(wait.tasks[0].changes, ["wait"]);
+});
+
+test("Need-user cursor reports the same approval once when a dependency unlocks it", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const propose = makeProposal(f);
+  const review = await f.add("User review", {
+    activate: true,
+    towerJson: tower({ approvers: ["user"] }),
+  });
+  const { proposalId } = await propose(review.id);
+  const wait = (taskId, afterSeq) =>
+    waitForSelection(f.ledger, {
+      taskId,
+      focus: {},
+      on: ["need-user"],
+      afterSeq,
+      timeoutMs: 30,
+    });
+  const edit = { ledgerDir: f.ledger, taskId: review.id };
+  for (const release of ["clear", "complete", "close"]) {
+    const prerequisite = await f.add(release, {
+      activate: true,
+      towerJson: tower(),
+    });
+    const cursor = loadLedgerState(f.ledger).latestSeq;
+    const blocked = await setTaskDeps({ ...edit, add: [prerequisite.id] });
+    assert.equal((await wait(review.id, cursor)).outcome, "timeout");
+    assert.deepEqual(
+      (await wait(review.id)).gates.map((gate) => [
+        gate.reason,
+        gate.proposalId,
+        gate.actionable,
+      ]),
+      [["user-approval", proposalId, false]],
+    );
+
+    if (release === "clear") {
+      await setTaskDeps({ ...edit, clear: true });
+    } else if (release === "complete") {
+      await propose(prerequisite.id);
+    } else {
+      await closeTask({
+        ledgerDir: f.ledger,
+        taskId: prerequisite.id,
+        resolution: "obsolete",
+        reason: "No longer needed.",
+      });
+    }
+    const unlocked = await wait(review.id, blocked.seq);
+    assert.equal(unlocked.outcome, "matched");
+    assert.deepEqual(unlocked.reasons, ["need-user"]);
+    assert.deepEqual(ids(unlocked), [review.id]);
+    assert.deepEqual(
+      unlocked.gates.map((gate) => [
+        gate.reason,
+        gate.proposalId,
+        gate.actionable,
+      ]),
+      [["user-approval", proposalId, undefined]],
+    );
+    const unchanged = await setTaskDeps({ ...edit, clear: true });
+    assert.equal(
+      (await wait(review.id, unlocked.latestSeq)).outcome,
+      "timeout",
+    );
+    if (release !== "clear") assert.ok(unchanged.seq > unlocked.latestSeq);
+  }
+  const pending = await f.add("Still pending");
+  const blocked = await setTaskDeps({ ...edit, add: [pending.id] });
+  await setTaskDeps({ ...edit, clear: true });
+  await setTaskDeps({ ...edit, add: [pending.id] });
+  assert.equal((await wait(review.id, blocked.seq)).outcome, "timeout");
 });
 
 test("Waits preserve legacy results and reject malformed semantic requests instead of returning timeout", async (t) => {

@@ -2146,7 +2146,13 @@ export async function updateStage({
 // 6. SubmitProposal
 // ============================================================================
 
-function assertStageDispatchAvailable(ledgerDir, task, pre) {
+function assertStageDispatchAvailable(ledgerDir, state, task, stageId, pre) {
+  if (state.waitModel === 2 && task.stageBlock?.stageId === stageId) {
+    throw makeError(
+      pre ? "STALE_DISPATCH" : "STAGE_BLOCKED",
+      `Task ${task.id} stage "${stageId}" is blocked. Use reopen-stage before submitting.`,
+    );
+  }
   if (!pre) return;
   if (
     task.stageBlock?.dispatchId === pre.dispatchId ||
@@ -2437,7 +2443,13 @@ async function proposeStageImpl({
       role,
       dispatchPreconditions,
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions,
+    );
 
     // Re-check all dependsOn tasks are completed inside the transaction
     assertStageDependencies(
@@ -2585,7 +2597,13 @@ export async function approveStage({
       approver,
       dispatchPreconditions,
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions,
+    );
 
     assertStageDependencies(
       st._raw,
@@ -2728,7 +2746,13 @@ export async function rejectStage({
       approver,
       dispatchPreconditions,
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions,
+    );
 
     assertStageDependencies(
       st._raw,

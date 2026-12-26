@@ -632,6 +632,10 @@ function clearDispatchBlock(task, matches = () => true) {
   }
 }
 
+function resetDispatchAttempts(task, v2) {
+  if (!v2 || !task.stageBlock) clearDispatchBlock(task);
+}
+
 function invalidateStagesFrom(task, startIndex) {
   if (!task?.tower?.stages) return;
   for (let i = startIndex; i < task.tower.stages.length; i += 1) {
@@ -1479,7 +1483,7 @@ export function applyEventToRawState(rawState, ev) {
       }
       task.workspace = cloneJson(p.workspace);
       task.workspaceRevision += 1;
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.updatedAt = ev.ts;
       break;
     }
@@ -1490,7 +1494,7 @@ export function applyEventToRawState(rawState, ev) {
         throw new Error(`Unknown task "${p.taskId}" in task.activated.`);
       }
       const wasCompleted = task.status === "completed";
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -1504,7 +1508,7 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       task.status = "backlog";
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.dispatchEpoch += 1;
       task.updatedAt = ev.ts;
       if (wasCompleted && task.parentId && task.blocksParent) {

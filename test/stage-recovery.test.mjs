@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
+  DISPATCH_FAILURE_THRESHOLD,
   activateTask,
   applyEventToRawState,
   approveStage,
@@ -22,6 +23,7 @@ import {
   createTask,
   deactivateTask,
   deserializeRawState,
+  evaluateTask,
   importPreset,
   initProject,
   loadLedgerState,
@@ -32,9 +34,11 @@ import {
   rejectStage,
   resolveObject,
   resolveStorage,
+  reopenStage,
   restoreProject,
   serializeRawState,
   setRoleModel,
+  setTaskDeps,
   setWorkspace,
   tagTask,
   transact,
@@ -839,6 +843,91 @@ test("workspace, lifecycle, proposal and rejection each end the previous failure
   assert.equal(f.getTask().dispatchFailure.action, "propose");
   assert.equal(f.errors(), "");
 });
+
+for (const source of ["worker-blocked", "dispatch-stalled"]) {
+  test(`TC-6.2 preserves ${source} across workspace and lifecycle changes until Master reopen`, async (t) => {
+    const f = await fixture(t, [stage("work")], "");
+    const task = { ledgerDir: f.ledger, taskId: f.id };
+    const prerequisite = await f.makeTask("Prerequisite", { activate: false });
+    const failed = source === "dispatch-stalled";
+    await transact(f.ledger, () => ({
+      events: Array.from(
+        { length: failed ? DISPATCH_FAILURE_THRESHOLD : 1 },
+        (_, i) => ({
+          type: failed ? "stage.dispatch.failed" : "stage.blocked",
+          actor: failed ? "silvermoon" : "dev",
+          payload: {
+            taskId: f.id,
+            stageId: "work",
+            action: "propose",
+            role: "dev",
+            dispatchEpoch: 1,
+            proposalId: null,
+            dispatchId: `dispatch-${i}`,
+            ...(failed
+              ? { outcome: "failed", exitCode: 7, signal: null }
+              : { reason, targetStageId: null }),
+          },
+        }),
+      ),
+    }));
+    const original = f.getTask().stageBlock;
+    assert.equal(original.source, source);
+    const expectBlocked = (...kinds) => {
+      const { _raw, tasks } = loadLedgerState(f.ledger);
+      const current = tasks.get(f.id);
+      const result = evaluateTask(_raw, current, { adapter: "mock" });
+      assert.deepEqual(current.stageBlock, original);
+      assert.equal(result.status, "active");
+      assert.deepEqual(result.blockers.map(({ kind }) => kind).sort(), kinds);
+      assert.deepEqual(result.actions, []);
+    };
+    const workspace = await setWorkspace({
+      ...task,
+      workspace: { mode: "none" },
+    });
+    expectBlocked(source);
+    const deactivated = await deactivateTask(task);
+    await activateTask(task);
+    expectBlocked(source);
+
+    const legacy = f.events();
+    delete legacy[0].payload.waitModel;
+    for (const seq of [workspace.seq, deactivated.seq]) {
+      const replayed = reduceEvents([
+        ...legacy.slice(0, original.seq),
+        {
+          ...legacy[seq - 1],
+          seq: original.seq + 1,
+        },
+      ]);
+      assert.equal(replayed.waitModel, 1);
+      assert.equal(replayed.tasks.get(f.id).stageBlock, undefined);
+    }
+
+    await setTaskDeps({ ...task, add: [prerequisite.id] });
+    expectBlocked("dependency", source);
+    await setTaskDeps({ ...task, clear: true });
+    expectBlocked(source);
+    const blockedEvents = f.events();
+    await assert.rejects(f.submit("work"), { code: "STAGE_BLOCKED" });
+    assert.deepEqual(f.events(), blockedEvents);
+    assert.deepEqual(
+      reduceEvents(blockedEvents).tasks.get(f.id).stageBlock,
+      original,
+    );
+    const { blockSeq } = await reopenStage({
+      ...task,
+      stageId: "work",
+      reason,
+    });
+    assert.equal(blockSeq, original.seq);
+    assert.equal(f.getTask().stageBlock, undefined);
+    assert.equal(f.getTask().dispatchFailure, undefined);
+    assert.equal(f.status().parallelizable[0].taskId, f.id);
+    assert.ok((await f.submit("work")).proposalId);
+  });
+}
 
 test("reopen rejects inactive and ineligible targets without appending and can reopen rejected work", async (t) => {
   const f = await fixture(
