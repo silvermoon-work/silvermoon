@@ -2,7 +2,8 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  renameSync,
+  readdirSync,
+  linkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -35,8 +36,9 @@ function dispatchFile(ledger, taskId, stageId) {
   return join(ledger, ".dispatch-inputs", `${taskId}.${stageId}.json`);
 }
 
-function readLaunch(ledger, taskId, stageId) {
-  const file = dispatchFile(ledger, taskId, stageId);
+const dispatchIdPattern = /^dsp_[a-f0-9-]+$/;
+
+function readLaunch(file) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return null;
   if (!stat.isFile() || stat.size > 1024 * 1024)
@@ -51,18 +53,51 @@ function readLaunch(ledger, taskId, stageId) {
   return record;
 }
 
+function readLaunches(ledger, taskId, stageId) {
+  const legacyFile = dispatchFile(ledger, taskId, stageId);
+  const dir = `${legacyFile}.launches`;
+  const legacy = readLaunch(legacyFile);
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory())
+    throw new Error("Invalid dispatch input receipt directory.");
+  const names = stat ? readdirSync(dir) : [];
+  const launches = names.flatMap((name) => {
+    const id = name.slice(0, -5);
+    if (!name.endsWith(".json") || !dispatchIdPattern.test(id)) return [];
+    const record = readLaunch(join(dir, name));
+    if (
+      record?.dispatchId !== id ||
+      record.taskId !== taskId ||
+      record.stageId !== stageId ||
+      !["propose", "review"].includes(record.action) ||
+      record.status !== "started" ||
+      !Number.isSafeInteger(record.order) ||
+      record.order < 1
+    )
+      throw new Error("Malformed dispatch input receipt.");
+    return [record];
+  });
+  launches.sort((a, b) => a.order - b.order);
+  return legacy ? [{ ...legacy, action: "propose" }, ...launches] : launches;
+}
+
 export function recordDispatchLaunch(pkt) {
-  if (pkt.action !== "propose") return;
-  const file = dispatchFile(pkt.ledgerDir, pkt.taskId, pkt.stageId);
-  const old = readLaunch(pkt.ledgerDir, pkt.taskId, pkt.stageId);
-  const same = old && JSON.stringify(old.inputs) === JSON.stringify(pkt.inputs);
+  if (!dispatchIdPattern.test(pkt.dispatchId))
+    throw new Error("Invalid dispatch ID for input receipt.");
+  const dir = `${dispatchFile(pkt.ledgerDir, pkt.taskId, pkt.stageId)}.launches`;
+  const launches = readLaunches(pkt.ledgerDir, pkt.taskId, pkt.stageId);
   const record = {
     dispatchId: pkt.dispatchId,
+    taskId: pkt.taskId,
+    stageId: pkt.stageId,
+    action: pkt.action,
+    status: "started",
+    order: (launches.at(-1)?.order ?? 0) + 1,
     watermark: pkt.eventWatermark,
     inputs: pkt.inputs,
-    prior: same ? old.prior : (old?.inputs ?? null),
   };
-  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${pkt.dispatchId}.json`);
   const temp = `${file}.${pkt.dispatchId}.tmp`;
   try {
     writeFileSync(temp, JSON.stringify(record), {
@@ -70,7 +105,7 @@ export function recordDispatchLaunch(pkt) {
       mode: 0o600,
       flush: true,
     });
-    renameSync(temp, file);
+    linkSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
   }
@@ -114,18 +149,29 @@ export function planComparisons(ledger, task, stage, action, inputs, history) {
   const latest = stage.proposals.at(-1);
   const comparisons = [];
   if (action === "propose") {
-    const launch = readLaunch(ledger, task.id, stage.stageId);
-    const baseline =
-      launch && launch.watermark >= (latest?.seq ?? 0)
-        ? JSON.stringify(launch.inputs) === JSON.stringify(inputs)
-          ? (launch.prior ??
-            (latest
-              ? historicInputs(history, task.id, latest.upstreamConsensusId)
-              : null))
-          : launch.inputs
-        : latest
-          ? historicInputs(history, task.id, latest.upstreamConsensusId)
-          : null;
+    const launches = readLaunches(ledger, task.id, stage.stageId).filter(
+      (record) => record.action === "propose",
+    );
+    const submitted = latest?.dispatchId
+      ? launches.find((record) => record.dispatchId === latest.dispatchId)
+      : null;
+    let baseline =
+      submitted?.inputs ??
+      (latest
+        ? historicInputs(history, task.id, latest.upstreamConsensusId)
+        : null);
+    const currentInputs = JSON.stringify(inputs);
+    for (const launch of launches.reverse()) {
+      if (launch.watermark < (latest?.seq ?? 0)) break;
+      if (JSON.stringify(launch.inputs) !== currentInputs) {
+        baseline = launch.inputs;
+        break;
+      }
+      if (launch.prior) {
+        baseline = launch.prior;
+        break;
+      }
+    }
     if (baseline) {
       const old = new Map(baseline.map((item) => [item.stageId, item]));
       const next = new Map(inputs.map((item) => [item.stageId, item]));
@@ -219,7 +265,7 @@ export async function executeComparisons(ledger, packets) {
           if (right !== left)
             await resolveObject(ledger, right, { fresh: true });
           side = "diff";
-          if (left !== right) await compareIpabObjects(left, right);
+          await compareIpabObjects(left, right);
           result = {
             status: left === right ? "unchanged" : "compared",
             diagnostic: undefined,

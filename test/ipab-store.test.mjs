@@ -1,16 +1,29 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import fs, { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   archiveProject,
+  approveStage,
+  configureTower,
+  composeDispatchPrompt,
   computeDirectoryCid,
   computeNextAction,
   createTask,
@@ -19,27 +32,80 @@ import {
   executeComparisons,
   exportPreset,
   importPreset,
+  insertStage,
   initProject,
   getObjectCacheRoot,
   loadLedgerState,
   migrateObjects,
   OBJECT_INDEX,
+  prepareWikiDraft,
   proposeStage,
   readEvents,
   readObjectIndex,
   repairObjectViews,
   rejectStage,
-  resolveDispatchBindings,
   resolveObject,
   resolveStorage,
   startDispatch,
   setRoleModel,
+  setStageApprovers,
   updateStage,
   updateWiki,
   writeBundleManifest,
   writeSnapshot,
 } from "../src/core.mjs";
 import { ipabInvocation } from "../src/ipab-store.mjs";
+import {
+  leaseDispatchObjects,
+  OBJECT_PREVIEW_TTL_MS,
+} from "../src/objects.mjs";
+
+async function observeIpab(t, root) {
+  const entry = process.env.IPAB_CLI_ENTRY;
+  const wrapper = join(root, "observe IPAB.mjs");
+  const log = join(root, "IPAB calls.jsonl");
+  const mode = join(root, "IPAB fault");
+  await writeFile(log, "");
+  await writeFile(mode, "");
+  await writeFile(
+    wrapper,
+    `
+    import { spawnSync } from "node:child_process";
+    import { appendFileSync, readFileSync } from "node:fs";
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(args.slice(2)) + "\\n");
+    const mode = readFileSync(${JSON.stringify(mode)}, "utf8");
+    if (args[2] === "fs" && args[3] === "get" && mode === "missing-get") {
+      console.log(JSON.stringify({ error: { code: "NOT_FOUND" } }));
+      process.exitCode = 1;
+    } else if (args[2] === "bundle" && args[3] === "diff" && mode) {
+      if (mode === "timeout") await new Promise(resolve => setTimeout(resolve, 60000));
+      if (mode === "output") process.stdout.write("x".repeat(4 * 1024 * 1024 + 1));
+      if (mode === "malformed") console.log("{");
+      if (mode === "unsupported") process.exitCode = 2;
+      if (mode === "error") {
+        console.log(JSON.stringify({ error: { code: "BUNDLE_DIFF_NOT_FOUND", message: "private-token" } }));
+        process.exitCode = 1;
+      }
+    } else {
+      const result = spawnSync(process.execPath, [${JSON.stringify(entry)}, ...args], { stdio: "inherit", windowsHide: true });
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+    }
+  `,
+  );
+  process.env.IPAB_CLI_ENTRY = wrapper;
+  t.after(() => (process.env.IPAB_CLI_ENTRY = entry));
+  return {
+    calls: async () =>
+      (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    fault: (value) => writeFile(mode, value),
+  };
+}
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "silvermoon IPAB tests "));
@@ -59,7 +125,8 @@ async function fixture(t) {
 }
 
 test("migration retains IPAB-incompatible legacy filenames by original CID, not general fallback", async (t) => {
-  const { ledgerDir, tree } = await fixture(t);
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { fault, calls } = await observeIpab(t, root);
   const before = await readFile(join(ledgerDir, "events", "current.jsonl"));
   const wikiCid = loadLedgerState(ledgerDir).wiki.cid;
   const special = await tree("special", {
@@ -81,12 +148,36 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   await cp(special, join(old, specialCid), { recursive: true });
   await cp(plain, join(old, plainCid), { recursive: true });
   await rm(join(ledgerDir, OBJECT_INDEX));
+  const residual = join(old, "migration-note.txt");
+  await writeFile(residual, "Unrecognized entry");
+  await writeFile(join(old, plainCid, "pack.json"), "corrupt");
+  const invalid = await migrateObjects({ ledgerDir, dryRun: true });
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.problems.some(({ cid }) => cid === plainCid));
+  await assert.rejects(migrateObjects({ ledgerDir }), {
+    code: "OBJECT_MIGRATION_FAILED",
+  });
+  await writeFile(join(old, plainCid, "pack.json"), "{}\n");
+  const callCount = (await calls()).length;
   const dry = await migrateObjects({ ledgerDir, dryRun: true });
   assert.equal(dry.ok, true);
+  assert.deepEqual(dry.unknown, [basename(residual)]);
+  assert.equal((await calls()).length, callCount);
   assert.equal(dry.retained[0].cid, specialCid);
   assert.deepEqual(readObjectIndex(ledgerDir), null);
   assert.equal(existsSync(join(old, plainCid)), true);
   await assert.rejects(defineRole({ ledgerDir, fromDir: plain, id: "dev" }));
+  await fault("missing-get");
+  try {
+    await assert.rejects(migrateObjects({ ledgerDir }), {
+      code: "OBJECT_NOT_FOUND",
+    });
+    assert.equal(readObjectIndex(ledgerDir), null);
+    for (const cid of [wikiCid, plainCid, specialCid])
+      assert.equal(await computeDirectoryCid(join(old, cid)), cid);
+  } finally {
+    await fault("");
+  }
   const remove = fs.rmSync;
   let interrupted;
   fs.rmSync = (path, options) => {
@@ -108,6 +199,14 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
     { cid: plainCid, code: "EPERM" },
   ]);
   assert.equal(existsSync(join(old, plainCid)), true);
+  await fault("missing-get");
+  try {
+    await assert.rejects(resolveObject(ledgerDir, plainCid, { fresh: true }), {
+      code: "OBJECT_NOT_FOUND",
+    });
+  } finally {
+    await fault("");
+  }
   const migrated = await migrateObjects({ ledgerDir });
   assert.equal(migrated.ok, true);
   assert.deepEqual(
@@ -116,6 +215,7 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   );
   assert.equal(await computeDirectoryCid(join(old, specialCid)), specialCid);
   assert.equal(existsSync(join(old, plainCid)), false);
+  assert.equal(await readFile(residual, "utf8"), "Unrecognized entry");
   assert.equal(
     await computeDirectoryCid(
       await resolveObject(ledgerDir, plainCid, { fresh: true }),
@@ -288,8 +388,9 @@ test("five immutable object kinds retain multiple versions while the current vie
     );
 });
 
-test("rework uses the consumed upstream consensus; re-review compares the exact rejection", async (t) => {
-  const { ledgerDir, tree } = await fixture(t);
+test("rework uses the consumed upstream consensus; re-review compares the exact rejection (AC3-01/02/04, AC4, AC5-01/02)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { calls } = await observeIpab(t, root);
   const role = async (id) => {
     await defineRole({
       ledgerDir,
@@ -357,6 +458,23 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
       reopen: true,
     });
     await propose("up", text);
+    if (text.endsWith("B")) {
+      const preview = await next();
+      assert.equal(preview.comparisons[0].status, "preview");
+      const failed = await startDispatch(
+        { executable: join(root, "missing-worker"), args: [] },
+        preview,
+        resolveStorage({ ledgerOption: ledgerDir }),
+      );
+      assert.equal(failed.error.code, "ENOENT");
+      assert.equal(existsSync(join(ledgerDir, ".dispatch-inputs")), false);
+      assert.equal(
+        (await calls()).some(
+          ([family, op]) => family === "bundle" && op === "diff",
+        ),
+        false,
+      );
+    }
   }
   const snapshot = writeSnapshot(ledgerDir, loadLedgerState(ledgerDir)._raw);
   const checkpoint = JSON.parse(await readFile(snapshot, "utf8"));
@@ -373,6 +491,55 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
   assert.equal(comparison.status, "preview");
   await executeComparisons(ledgerDir, [packet]);
   assert.equal(comparison.status, "compared", comparison.diagnostic);
+  assert.ok(composeDispatchPrompt(packet).includes(comparison.command));
+  if (process.env.SM_TEST_CIDS) {
+    const win = process.platform === "win32";
+    const shell = win
+      ? join(
+          process.env.SystemRoot,
+          "System32",
+          "WindowsPowerShell",
+          "v1.0",
+          "powershell.exe",
+        )
+      : "/bin/sh";
+    const args = win
+      ? [
+          "-NoProfile",
+          "-NonInteractive",
+          "-EncodedCommand",
+          Buffer.from(comparison.command, "utf16le").toString("base64"),
+        ]
+      : ["-c", comparison.command];
+    const { stdout } = await promisify(execFile)(shell, args, {
+      timeout: 30000,
+    });
+    const replay = JSON.parse(stdout);
+    assert.equal(replay.version, 1);
+    assert.equal(replay.baseCid, comparison.old.cid);
+    assert.equal(replay.targetCid, comparison.new.cid);
+  }
+  const storage = resolveStorage({ ledgerOption: ledgerDir });
+  const command = {
+    executable: process.execPath,
+    args: ["-e", "process.stdin.resume()"],
+  };
+  const receiptDir = join(
+    ledgerDir,
+    ".dispatch-inputs",
+    `${taskId}.down.json.launches`,
+  );
+  const retry = await next();
+  for (const launch of [packet, retry]) {
+    assert.equal((await startDispatch(command, launch, storage)).status, 0);
+    const receipt = JSON.parse(
+      await readFile(join(receiptDir, `${launch.dispatchId}.json`), "utf8"),
+    );
+    assert.deepEqual(receipt.inputs, launch.inputs);
+    assert.equal(receipt.status, "started");
+  }
+  assert.equal((await readdir(receiptDir)).length, 2);
+  assert.equal((await next()).comparisons[0].old.cid, a.artifactCid);
   const newProposal = await propose("down", "second proposal");
   const review = await next();
   const pair = review.comparisons.find(({ kind }) => kind === "resubmission");
@@ -407,8 +574,414 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
   );
 });
 
-test("resolves historical Role and Wiki bindings after both current views have changed", async (t) => {
+test("rebuilds multiple upstream sources and compares each ordered CID pair once (AC3-03)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
+  const { calls } = await observeIpab(t, root);
+  await defineRole({
+    ledgerDir,
+    id: "dev",
+    fromDir: await tree("dev", { "index.md": "Dev" }),
+  });
+  await setRoleModel({
+    ledgerDir,
+    role: "dev",
+    harness: "copilot",
+    model: "test",
+  });
+  const spec = (id, approvers = []) => ({
+    id,
+    proposer: "dev",
+    approvers,
+    deliverable: id,
+  });
+  const { id: taskId } = await createTask({
+    ledgerDir,
+    title: "Multi-source",
+    activate: true,
+    towerJson: {
+      stages: [spec("first"), spec("second", ["user"]), spec("work")],
+    },
+  });
+  const version = async (label) => {
+    const dir = await tree(label, { "index.md": label });
+    writeBundleManifest(dir, {
+      title: label,
+      description: label,
+      entry: "index.md",
+    });
+    return dir;
+  };
+  const first = await version("first version");
+  const second = await version("second version");
+  const propose = (stageId, fromDir) =>
+    proposeStage({ ledgerDir, role: "dev", taskId, stageId, fromDir });
+  const a = await propose("first", first);
+  const b = await propose("second", first);
+  await approveStage({
+    ledgerDir,
+    actor: "silvermoon",
+    taskId,
+    stageId: "second",
+    approver: "user",
+    proposalId: b.proposalId,
+    confirmation: "Confirmed.",
+  });
+  const next = async () =>
+    (
+      await computeNextAction(loadLedgerState(ledgerDir), {
+        ledgerDir,
+        adapter: "copilot",
+      })
+    ).parallelizable[0];
+  const consumed = await next();
+  assert.deepEqual(
+    consumed.inputs.map(({ stageId }) => stageId),
+    ["first", "second"],
+  );
+  const run = await startDispatch(
+    { executable: process.execPath, args: ["-e", "process.stdin.resume()"] },
+    consumed,
+    resolveStorage({ ledgerOption: ledgerDir }),
+  );
+  assert.equal(run.status, 0, run.stderr);
+  await updateStage({
+    ledgerDir,
+    taskId,
+    stageId: "first",
+    patch: { label: "Updated" },
+    reopen: true,
+  });
+  const c = await propose("first", second);
+  const d = await propose("second", second);
+  const policy = await setStageApprovers({
+    ledgerDir,
+    taskId,
+    stageId: "second",
+    approvers: [],
+  });
+  const nextPacket = await next();
+  assert.deepEqual(
+    nextPacket.comparisons.map(({ sourceStageId }) => sourceStageId),
+    ["first", "second"],
+  );
+  assert.deepEqual(
+    nextPacket.comparisons.map(({ old, new: nextInput }) => [
+      old.cid,
+      nextInput.cid,
+    ]),
+    [
+      [a.artifactCid, c.artifactCid],
+      [a.artifactCid, c.artifactCid],
+    ],
+  );
+  const cursor = (await calls()).length;
+  await executeComparisons(ledgerDir, [nextPacket]);
+  assert.deepEqual(
+    nextPacket.comparisons.map(({ status }) => status),
+    ["compared", "compared"],
+  );
+  assert.equal(
+    (await calls())
+      .slice(cursor)
+      .filter(([family, op]) => family === "bundle" && op === "diff").length,
+    1,
+  );
+  const raw = loadLedgerState(ledgerDir)._raw;
+  for (const [seq, proposalId, parentConsensusId] of [
+    [a.proposalId, a.proposalId, null],
+    [consumed.inputs[1].consensusId, b.proposalId, a.proposalId],
+    [policy.currentConsensusId, d.proposalId, c.proposalId],
+  ]) {
+    const item = raw.consensusHistory.get(seq);
+    assert.equal(item.proposalId, proposalId);
+    assert.equal(item.parentConsensusId, parentConsensusId);
+    assert.equal(
+      item.cid,
+      seq === policy.currentConsensusId ? c.artifactCid : a.artifactCid,
+    );
+  }
+  const snapshot = writeSnapshot(ledgerDir, raw);
+  const checkpoint = JSON.parse(await readFile(snapshot, "utf8"));
+  delete checkpoint.consensusHistory;
+  await writeFile(snapshot, JSON.stringify(checkpoint));
+  assert.deepEqual(
+    loadLedgerState(ledgerDir)._raw.consensusHistory,
+    raw.consensusHistory,
+  );
+  await configureTower({ ledgerDir, taskId, skip: ["second"] });
+  await insertStage({
+    ledgerDir,
+    taskId,
+    beforeStageId: "work",
+    stageSpec: spec("inserted"),
+  });
+  await propose("inserted", second);
+  const structural = (await next()).comparisons;
+  assert.deepEqual(
+    structural.map(({ sourceStageId, old, new: right }) => [
+      sourceStageId,
+      Boolean(old),
+      Boolean(right),
+    ]),
+    [
+      ["first", true, true],
+      ["second", true, false],
+      ["inserted", false, true],
+    ],
+  );
+});
+
+test("diff subprocess faults and incomparable CIDs safely degrade (AC5-03)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { fault } = await observeIpab(t, root);
+  const publish = async (id) =>
+    (
+      await defineRole({
+        ledgerDir,
+        id,
+        fromDir: await tree(id, { "index.md": id }),
+      })
+    ).cid;
+  const left = await publish("left");
+  const right = await publish("right");
+  const missing = await computeDirectoryCid(
+    await tree("missing", { "index.md": "Never published" }),
+  );
+  const plain = await tree("plain", { "pack.json": "{}" });
+  const plainCid = await computeDirectoryCid(plain);
+  const compare = async (oldCid, newCid) => {
+    const comparison = {
+      status: "preview",
+      old: { cid: oldCid },
+      new: { cid: newCid },
+      command: "replay",
+    };
+    await executeComparisons(ledgerDir, [{ comparisons: [comparison] }]);
+    assert.equal(comparison.status, "unavailable");
+    assert.equal(comparison.old.cid, oldCid);
+    assert.equal(comparison.new.cid, newCid);
+    assert.equal(comparison.command, "replay");
+    assert.ok(comparison.diagnostic.length < 4096);
+    assert.doesNotMatch(comparison.diagnostic, /private-token/);
+    return comparison.diagnostic;
+  };
+  assert.match(await compare(missing, missing), /^old:/);
+  assert.match(await compare(left, missing), /^new:/);
+  if (process.env.SM_TEST_CIDS) {
+    const { command, prefix } = ipabInvocation();
+    await promisify(execFile)(command, [
+      ...prefix,
+      "fs",
+      "set",
+      `/silvermoon/objects/${plainCid}`,
+      plain,
+      "--json",
+    ]);
+    assert.match(await compare(plainCid, plainCid), /^diff: BUNDLE_DIFF_/);
+  }
+  for (const [mode, code] of [
+    ["unsupported", "EXIT_2"],
+    ["malformed", "INVALID_RESPONSE"],
+    ["output", "OUTPUT_LIMIT"],
+    ["error", "BUNDLE_DIFF_NOT_FOUND"],
+    ...(process.env.SM_TEST_CIDS ? [["timeout", "TIMEOUT"]] : []),
+  ]) {
+    await fault(mode);
+    assert.equal(await compare(left, right), `diff: ${code}`);
+  }
+});
+
+test("a running worker can first read its current Role and Wiki after both views advance (AC6-02)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const publish = async (version) =>
+    defineRole({
+      ledgerDir,
+      id: "dev",
+      fromDir: await tree(`role-${version}`, {
+        "index.md": `Role ${version}`,
+        [`skills/skill-${version}/SKILL.md`]: `---\nname: skill-${version}\ndescription: Check ${version}.\n---\nPRIVATE_${version}`,
+        [`skills/skill-${version}/refs/note.md`]: `Reference ${version}`,
+      }),
+    });
+  await publish("one");
+  await setRoleModel({
+    ledgerDir,
+    role: "dev",
+    harness: "copilot",
+    model: "test",
+  });
+  const wiki = await updateWiki({
+    ledgerDir,
+    expectedCid: loadLedgerState(ledgerDir).wiki.cid,
+    fromDir: await tree("wiki-one", { "index.md": "Wiki one" }),
+  });
+  await createTask({
+    ledgerDir,
+    title: "Late read",
+    activate: true,
+    towerJson: {
+      stages: [
+        { id: "work", deliverable: "work", proposer: "dev", approvers: [] },
+      ],
+    },
+  });
+  const homeDir = join(root, "home");
+  const storage = resolveStorage({ ledgerOption: ledgerDir, homeDir });
+  const next = async () =>
+    (
+      await computeNextAction(loadLedgerState(ledgerDir), {
+        ledgerDir,
+        adapter: "copilot",
+        storage,
+      })
+    ).parallelizable[0];
+  const packet = await next();
+  const ready = join(root, "worker ready");
+  const go = join(root, "read now");
+  const script = join(root, "read after publication.mjs");
+  const core = pathToFileURL(
+    join(import.meta.dirname, "..", "lib", "core.mjs"),
+  ).href;
+  await writeFile(
+    script,
+    `
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { dirname, join } from "node:path";
+    import { setTimeout } from "node:timers/promises";
+    import { composeDispatchPrompt, discoverRoleSkills } from ${JSON.stringify(core)};
+    const pkt = JSON.parse(readFileSync(0, "utf8"));
+    const version = process.argv[2];
+    if (version === "one") {
+      writeFileSync(${JSON.stringify(ready)}, "");
+      for (let i = 0; i < 300 && !existsSync(${JSON.stringify(go)}); i++) await setTimeout(100);
+      assert.ok(existsSync(${JSON.stringify(go)}));
+    }
+    const [skill] = discoverRoleSkills(pkt).entries;
+    const prompt = composeDispatchPrompt(pkt);
+    assert.equal(skill.name, "skill-" + version);
+    assert.ok(prompt.includes(skill.path));
+    assert.ok(!prompt.includes("PRIVATE_"));
+    assert.match(readFileSync(skill.path, "utf8"), new RegExp("PRIVATE_" + version));
+    assert.equal(readFileSync(join(dirname(skill.path), "refs", "note.md"), "utf8"), "Reference " + version);
+    assert.equal(readFileSync(pkt.roleObjectPath, "utf8"), "Role " + version);
+    assert.equal(readFileSync(join(pkt.wikiPath, "index.md"), "utf8"), "Wiki " + version);
+  `,
+  );
+  const run = (pkt, version) =>
+    startDispatch(
+      { executable: process.execPath, args: [script, version] },
+      pkt,
+      storage,
+    );
+  const first = run(packet, "one");
+  try {
+    for (let attempt = 0; attempt < 150 && !existsSync(ready); attempt++) {
+      await setTimeout(50);
+    }
+    assert.ok(existsSync(ready));
+    await publish("two");
+    await updateWiki({
+      ledgerDir,
+      expectedCid: wiki.cid,
+      fromDir: await tree("wiki-two", { "index.md": "Wiki two" }),
+    });
+    const second = await run(await next(), "two");
+    assert.equal(second.status, 0, second.stderr);
+  } finally {
+    await writeFile(go, "");
+    const result = await first;
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test("preview expiry permits LRU eviction but live leases pin the cache (AC6-04)", async (t) => {
+  const { ledgerDir, tree } = await fixture(t);
+  const wiki = loadLedgerState(ledgerDir).wiki.cid;
+  const role = await defineRole({
+    ledgerDir,
+    id: "dev",
+    fromDir: await tree("dev", { "index.md": "Dev" }),
+  });
+  await setRoleModel({
+    ledgerDir,
+    role: "dev",
+    harness: "copilot",
+    model: "test",
+  });
+  await createTask({
+    ledgerDir,
+    title: "Cache leases",
+    activate: true,
+    towerJson: {
+      stages: [
+        { id: "work", deliverable: "work", proposer: "dev", approvers: [] },
+      ],
+    },
+  });
+  const {
+    parallelizable: [pkt],
+  } = await computeNextAction(loadLedgerState(ledgerDir), {
+    ledgerDir,
+    adapter: "copilot",
+  });
+  assert.ok(Date.parse(pkt.objectPathsExpireAt) > Date.now());
+  assert.equal(await computeDirectoryCid(pkt.wikiPath), wiki);
+  const draft = await prepareWikiDraft({ ledgerDir });
+  await writeFile(join(draft.draftDir, "index.md"), "Editable draft");
+  assert.equal(await computeDirectoryCid(pkt.wikiPath), wiki);
+  const cache = getObjectCacheRoot(ledgerDir);
+  const old = new Date(Date.now() - OBJECT_PREVIEW_TTL_MS - 60_000);
+  const cids = Array.from(
+    { length: 126 },
+    (_, i) =>
+      `bafybei${"a".repeat(48)}${i
+        .toString(32)
+        .padStart(3, "0")
+        .replace(
+          /[0-9a-v]/g,
+          (c) => "abcdefghijklmnopqrstuvwxyz234567"[parseInt(c, 32)],
+        )}a`,
+  );
+  for (const [i, cid] of cids.entries()) {
+    const dir = join(cache, cid);
+    await mkdir(dir);
+    const used = join(cache, `.used-${cid}`);
+    await writeFile(used, "");
+    const at = new Date(old.getTime() + i * 1000);
+    await utimes(used, at, at);
+  }
+  const other = await defineRole({
+    ledgerDir,
+    id: "other",
+    fromDir: await tree("other", { "index.md": "Other" }),
+  });
+  const release = leaseDispatchObjects(
+    {
+      ...pkt,
+      attachmentPaths: cids.map((sourceCid) => ({ sourceCid })),
+    },
+    process.pid,
+  );
+  try {
+    await assert.rejects(resolveObject(ledgerDir, other.cid), {
+      code: "OBJECT_CACHE_FULL",
+    });
+    assert.equal(await computeDirectoryCid(join(cache, role.cid)), role.cid);
+  } finally {
+    release();
+  }
+  assert.equal(
+    await computeDirectoryCid(await resolveObject(ledgerDir, other.cid)),
+    other.cid,
+  );
+  assert.equal(existsSync(join(cache, cids[0])), false);
+  assert.equal(existsSync(join(cache, cids[1])), true);
+});
+
+test("resolves historical Role and Wiki bindings after both current views have changed (AC6-01/05/06)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { calls } = await observeIpab(t, root);
   const wiki1 = loadLedgerState(ledgerDir).wiki.cid;
   const publish = async (version) =>
     defineRole({
@@ -448,6 +1021,7 @@ test("resolves historical Role and Wiki bindings after both current views have c
     ledgerOption: ledgerDir,
     homeDir: join(root, "home"),
   });
+  const before = (await calls()).length;
   const {
     parallelizable: [latest],
   } = await computeNextAction(state, {
@@ -457,17 +1031,42 @@ test("resolves historical Role and Wiki bindings after both current views have c
   });
   assert.equal(latest.roleCid, role2.cid);
   assert.equal(latest.wikiCid, wiki2.cid);
+  assert.equal(
+    (await calls())
+      .slice(before)
+      .some(([family, op]) => family === "fs" && op === "get"),
+    false,
+  );
   const cache = getObjectCacheRoot(ledgerDir);
   assert.equal(existsSync(join(cache, role1.cid)), false);
   assert.equal(existsSync(join(cache, wiki1)), false);
-  const old = await resolveDispatchBindings(
-    {
-      ...latest,
-      dispatchId: `dsp_${randomUUID()}`,
+  const {
+    parallelizable: [old],
+  } = await computeNextAction(state, {
+    ledgerDir,
+    storage,
+    adapter: "copilot",
+    bindingOverrides: {
       roleCid: role1.cid,
       wikiCid: wiki1,
     },
-    state,
+  });
+  const fetched = (await calls())
+    .slice(before)
+    .filter(([family, op]) => family === "fs" && op === "get");
+  for (const cid of [role1.cid, wiki1])
+    assert.ok(fetched.some(([, , ref]) => ref === `ipfs://${cid}`));
+  const absentRole = await computeDirectoryCid(
+    await tree("never published", { "index.md": "missing" }),
+  );
+  await assert.rejects(
+    computeNextAction(state, {
+      ledgerDir,
+      storage,
+      adapter: "copilot",
+      bindingOverrides: { roleCid: absentRole },
+    }),
+    /IPAB|Checkout/,
   );
   assert.equal(await readFile(latest.roleObjectPath, "utf8"), "Role two");
   assert.equal(await readFile(old.roleObjectPath, "utf8"), "Role one");
@@ -498,9 +1097,10 @@ test("resolves historical Role and Wiki bindings after both current views have c
     import { readFileSync, writeFileSync } from "node:fs";
     import { dirname, join } from "node:path";
     import { composeDispatchPrompt, discoverRoleSkills, getObjectCacheRoot } from ${JSON.stringify(corePath)};
-    const pkt = JSON.parse(readFileSync(0, "utf8"));
+    const pkt = JSON.parse(process.env.SM_BOUND_PKT);
     const [skill] = discoverRoleSkills(pkt).entries;
-    const prompt = composeDispatchPrompt(pkt);
+    const prompt = readFileSync(0, "utf8");
+    assert.ok(prompt.trim() === composeDispatchPrompt(pkt).trim());
     assert.ok(prompt.includes(skill.path));
     assert.ok(!prompt.includes("PRIVATE"));
     const version = skill.description.match(/Check (\\w+)\\./)[1];
@@ -517,11 +1117,30 @@ test("resolves historical Role and Wiki bindings after both current views have c
     console.log(JSON.stringify({ version, status: submit.status, diagnostic: submit.stderr }));
   `,
   );
-  const command = { executable: process.execPath, args: [adapter] };
+  const win = process.platform === "win32";
+  const shim = join(root, win ? "copilot.cmd" : "copilot");
+  await writeFile(
+    shim,
+    win
+      ? `@"${process.execPath}" "${adapter}" %*\r\n`
+      : `#!/bin/sh\nexec '${process.execPath}' '${adapter}' "$@"\n`,
+  );
+  if (!win) await chmod(shim, 0o700);
+  const command = {
+    executable: process.execPath,
+    args: [join(import.meta.dirname, "..", "adapters", "copilot.mjs")],
+  };
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+    delete process.env.SM_BOUND_PKT;
+  });
   for (const [packet, version] of [
     [old, "one"],
     [latest, "two"],
   ]) {
+    process.env.PATH = root;
+    process.env.SM_BOUND_PKT = JSON.stringify(packet);
     const result = await startDispatch(command, packet, storage);
     assert.equal(result.status, 0, result.stderr);
     const reply = JSON.parse(result.stdout);
@@ -536,6 +1155,10 @@ test("resolves historical Role and Wiki bindings after both current views have c
         loadLedgerState(ledgerDir).tasks.get(taskId).status,
         "completed",
       );
+      const event = readEvents(ledgerDir).find(
+        ({ type }) => type === "stage.proposed",
+      );
+      assert.equal(event.payload.dispatchId, packet.dispatchId);
     }
   }
 });

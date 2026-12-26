@@ -246,6 +246,7 @@ export async function computeNextAction(
     adapter = null,
     skillRoot = resolveSkillRoot(),
     maxRejections = 3,
+    bindingOverrides = null,
   } = {},
 ) {
   const ledgerDir = ledgerPath && resolve(ledgerPath);
@@ -473,7 +474,7 @@ export async function computeNextAction(
           stageLabel: stage.label,
           action,
           role,
-          roleCid: roleRec?.cid || null,
+          roleCid: bindingOverrides?.roleCid ?? roleRec?.cid ?? null,
           dispatchEpoch: task.dispatchEpoch,
           towerRevision: task.towerRevision,
           contractRevision: stage.contractRevision,
@@ -492,7 +493,7 @@ export async function computeNextAction(
           ),
           workspaceRevision: task.workspaceRevision,
           directiveWatermarkSeq,
-          wikiCid: state.wiki?.cid || null,
+          wikiCid: bindingOverrides?.wikiCid ?? state.wiki?.cid ?? null,
           ledgerDir,
           cliPath: join(skillRoot, "bin", "silvermoon.mjs"),
           workerProtocolPath: join(
