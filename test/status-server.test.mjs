@@ -878,6 +878,38 @@ test("HTTP rejects a valid prefix rollback against the SSE head, without moving 
   );
 });
 
+test("HTTP status exposes effective task priorities from the current ledger prefix", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("demo");
+  appendFileSync(
+    p.current,
+    eventRow(2, "task.created", boardTask(1)) +
+      eventRow(3, "task.created", { ...boardTask(2), priority: "high" }),
+  );
+  const { address } = await localServer(t, f);
+  const expectPriorities = async (seq, priorities) => {
+    const { status, body } = await query(address, statusPath("demo"));
+    assert.equal(status, 200);
+    assert.equal(body.latestSeq, seq);
+    assert.deepEqual(
+      body.tasks.map(({ id, priority }) => [id, priority]),
+      priorities,
+    );
+  };
+  await expectPriorities(3, [
+    ["1", "normal"],
+    ["2", "high"],
+  ]);
+  appendFileSync(
+    p.current,
+    eventRow(4, "task.priority.set", { taskId: "2", priority: "urgent" }),
+  );
+  await expectPriorities(4, [
+    ["1", "normal"],
+    ["2", "urgent"],
+  ]);
+});
+
 test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging share one event projection", async (t) => {
   const f = fixture(t);
   const p = await f.project("中文");

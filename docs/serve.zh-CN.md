@@ -62,6 +62,7 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
       "title": "导出报表",
       "kind": "task",
       "status": "active",
+      "priority": "high",
       "tags": ["api"],
       "parentId": null,
       "dependsOn": [],
@@ -126,8 +127,12 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `latestSeq`；已结束但损坏的记录使项目不可读，不静默跳过。`tasks` 包含全部
 `backlog`、`active`、`completed`、`closed`；非完成项先按任务 ID 排序，完成项按
 完成时间、完成序号降序，再按任务 ID 升序。关闭不是完成；非完成项的完成时间
-与序号为 `null`。ID 是字符串，空父节点为 `null`，无关联/无塔为 `[]`，当前
-没有 `priority`。项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
+与序号为 `null`。ID 是字符串，空父节点为 `null`，无关联/无塔为 `[]`。
+每项的 `priority` 是同一账本前缀的有效优先级，取 `urgent`、`high`、`normal`
+或 `low`。未指定初始值（包括历史任务）为 `normal`，改级后返回最新值。
+收到 `task.priority.set` 的 SSE `ledger` 通知后重读快照；事件摘要不含优先级值。
+早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
+项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
 状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
 无有效提案时，对应字段为 `null`。阶段进度只计有效 `approved`，分母排除跳过项，
 零分母不显示为已完成。

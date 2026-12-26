@@ -87,7 +87,7 @@ device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
 
 看板客户端请使用 [`silvermoon serve` v2 中文协议](docs/serve.zh-CN.md)：先核对
 `/api/health` 的服务标识和 `protocolVersion: 2`，再用权威快照、历史分页与 SSE
-监控任务、阶段塔和人工门禁，无需直读账本。
+监控任务（含有效优先级 `priority`）、阶段塔和人工门禁，无需直读账本。
 
 Master 和 Worker 的可重复选项每次只接收一个值，例如
 `--tags api --tags docs`；不接受逗号列表，即使加引号也不支持。

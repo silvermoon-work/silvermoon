@@ -193,6 +193,7 @@ export function projectStatusTasks(raw, completed) {
       title: display(title),
       kind: display(kind),
       status,
+      priority: task.priority,
       tags,
       parentId: parentId === null ? null : taskId(parentId),
       dependsOn: dependsOn.map(taskId),

@@ -105,6 +105,7 @@ test("status projects all tasks, ordered effective towers and completion transit
     title: "设计",
     kind: "task",
     status: "backlog",
+    priority: "normal",
     tags: [],
     parentId: "1",
     dependsOn: ["2"],
