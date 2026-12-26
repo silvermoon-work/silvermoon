@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { normalizeTaskTag } from "./task-tags.mjs";
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -31,6 +32,9 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "close-task": Object.freeze([
       Object.freeze({ key: "reason", required: true }),
     ]),
+    "reopen-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true }),
+    ]),
     "pause-runner": Object.freeze([
       Object.freeze({ key: "reason", required: false }),
     ]),
@@ -39,12 +43,17 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     ]),
     "set-soul": Object.freeze([
       Object.freeze({ key: "from", required: false }),
+      Object.freeze({ key: "patch", required: false }),
     ]),
     "set-preferences": Object.freeze([
       Object.freeze({ key: "from", required: false }),
+      Object.freeze({ key: "patch", required: false }),
     ]),
   }),
   worker: Object.freeze({
+    "block-stage": Object.freeze([
+      Object.freeze({ key: "reason", required: true }),
+    ]),
     "create-task": Object.freeze([
       Object.freeze({ key: "description", required: false }),
     ]),
@@ -65,6 +74,7 @@ const TEXT_INPUT_CANDIDATE_KEYS = new Set([
   "comment",
   "reason",
   "from",
+  "patch",
 ]);
 
 function isTextCandidateKey(key) {
@@ -379,18 +389,69 @@ function setFlag(flags, key, val) {
   }
 }
 
-export function getFlagArray(flags, key) {
-  const v = flags[key];
-  if (v === undefined || v === false || v === true) return [];
-  const list = Array.isArray(v) ? v : [v];
-  const out = [];
-  for (const item of list) {
-    for (const part of String(item).split(",")) {
-      const trimmed = part.trim();
-      if (trimmed) out.push(trimmed);
-    }
+const CREATE_TASK_LISTS = ["tags", "depends-on", "related"];
+const TAG_OPTIONS = new Set(["tags", "add", "remove"]);
+const REPEATABLE_OPTIONS = {
+  master: new Map([
+    ["wait-event", ["on"]],
+    ["create-task", CREATE_TASK_LISTS],
+    ["tag-task", ["add", "remove"]],
+    ["configure-tower", ["skip", "enable"]],
+    ["set-stage-approvers", ["approvers"]],
+    ["import-preset", ["rename"]],
+  ]),
+  worker: new Map([
+    ["create-task", CREATE_TASK_LISTS],
+    ["enable-stage", ["stage"]],
+    ["add-approver", ["approver"]],
+  ]),
+};
+
+function invalidArgument(message) {
+  return Object.assign(new Error(message), { code: "INVALID_ARGUMENT" });
+}
+
+export function readRepeatableOptions(cli, command, flags, args) {
+  const keys = REPEATABLE_OPTIONS[cli].get(command);
+  if (!keys) return {};
+  if (args.length) {
+    const supplied = keys.filter((key) => Object.hasOwn(flags, key));
+    const options = (supplied.length ? supplied : keys)
+      .map((key) => `--${key}`)
+      .join(" / ");
+    throw invalidArgument(
+      `${command}: unexpected argument ${JSON.stringify(args[0])}. Repeat the option (${options}) with one value per occurrence.`,
+    );
   }
-  return out;
+  return Object.fromEntries(
+    keys.map((key) => {
+      const raw = flags[key];
+      const values = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
+      return [
+        key,
+        values.map((value) => {
+          if (typeof value !== "string" || !value.trim()) {
+            throw invalidArgument(
+              `Each --${key} requires one non-empty value.`,
+            );
+          }
+          if (value.includes(",")) {
+            throw invalidArgument(
+              `--${key} does not accept commas. Repeat --${key} with one value per occurrence.`,
+            );
+          }
+          if (TAG_OPTIONS.has(key)) {
+            try {
+              return normalizeTaskTag(value);
+            } catch (error) {
+              throw invalidArgument(`--${key}: ${error.message}`);
+            }
+          }
+          return value.trim();
+        }),
+      ];
+    }),
+  );
 }
 
 export function getFlagString(flags, key, fallback = null) {
@@ -418,10 +479,6 @@ export function getStrictOptionalString(
   return raw;
 }
 
-export function getTaskTagList(flags, key) {
-  return getStrictOptionalString(flags, key)?.split(",") ?? [];
-}
-
 export function getFlagInt(flags, key, fallback = null) {
   const raw = getFlagString(flags, key, null);
   if (raw === null) return fallback;
@@ -430,6 +487,27 @@ export function getFlagInt(flags, key, fallback = null) {
     throw new Error(`Flag --${key} must be an integer, got "${raw}".`);
   }
   return parsed;
+}
+
+export function getRunnerConcurrencyFlag(flags, { optional = false } = {}) {
+  const raw = flags.concurrency;
+  if (optional && !Object.hasOwn(flags, "concurrency")) return undefined;
+  const value = Number(typeof raw === "string" ? raw : NaN);
+  if (
+    typeof raw !== "string" ||
+    !raw ||
+    /[^0-9]/.test(raw) ||
+    !Number.isSafeInteger(value) ||
+    value < 1
+  ) {
+    throw Object.assign(
+      new Error(
+        "--concurrency must be a decimal integer in 1..9007199254740991.",
+      ),
+      { code: "INVALID_ARGUMENT" },
+    );
+  }
+  return value;
 }
 
 export function getFlagBool(flags, key, fallback = false) {

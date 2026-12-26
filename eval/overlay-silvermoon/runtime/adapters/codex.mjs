@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { composeDispatchPrompt } from "../lib/core.mjs";
+import { launchHarness } from "./launch.mjs";
 
 let raw = "";
+process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) {
   raw += chunk;
 }
@@ -20,16 +21,19 @@ if (pkt.protocolVersion !== 1) {
 }
 
 const prompt = composeDispatchPrompt(pkt);
-const args = ["exec"];
-if (pkt.model) {
-  args.push("--model", pkt.model);
-}
-args.push(prompt);
-
-const res = spawnSync("codex", args, {
+const res = await launchHarness("codex", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
-  stdio: "inherit",
-  shell: process.platform === "win32",
+  model: pkt.model,
+  args: (modelArgs, outputArgs) => [
+    "exec",
+    ...outputArgs,
+    ...modelArgs,
+    prompt,
+  ],
+  stdinArgs: ["exec", "-"],
+  structured: ["--json"],
+  helpArgs: ["exec"],
+  prompt,
 });
 
 if (res.error) {

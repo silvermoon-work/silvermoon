@@ -1,6 +1,8 @@
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { collectUsage } from "../adapter-usage.mjs";
+import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
   RUNNER_LOCK_FILENAME,
@@ -14,6 +16,7 @@ import {
   getFlagString,
   getLedgerLockPath,
   getLatestSeq,
+  getRunnerConcurrencyFlag,
   handleCliError,
   inspectRunner,
   isConfirmedRunner,
@@ -22,6 +25,9 @@ import {
   parseArgs,
   printOutput,
   readEventsAfter,
+  registerActiveDispatch,
+  clearActiveDispatch,
+  settleWorkerDispatch,
   resolveAdapter,
   requireLedger,
   resolveStorage,
@@ -34,6 +40,17 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
+
+export const RUNNER_CONCURRENCY_HELP = `Runner 并发（1..9007199254740991 的十进制整数）：
+  silvermoon set-runner-concurrency --project demo --concurrency 2 --json
+  silvermoon run --project demo --adapter copilot
+  silvermoon runner-status --project demo --json
+
+仅 Master 可写入项目账本。已有 Runner 无需重启，调高即补槽，调低不打断在途 Worker；
+设置不会启动或恢复 Runner。run 未传 --concurrency 时读账本设定，未设置则为 3。
+显式值只覆盖本次启动的初始目标，不写账本；后续设置取代覆盖，无参重启仍读账本。
+runner-status 和 show-status 的 JSON 中，concurrency 是已采纳目标，activeWorkers 是已占槽数。
+首次写入新设置前，先协调停写、备份账本并升级全部共享读写端及 Runner。`;
 
 function printHelp() {
   console.log(`Silvermoon Deterministic Runner (Single-Lease Dual-Loop Scheduler)
@@ -49,7 +66,7 @@ Supported Adapters:
 Options:
   --ledger <path>          Project ledger directory (or --project <slug>)
   --adapter <id>           Adapter ID (or SILVERMOON_ADAPTER env var)
-  --concurrency <n>        Max concurrent workers (default: 3)
+  --concurrency <n>        本次启动的初始并发目标（1..9007199254740991）
   --watch                  Keep running on user gates, auto-resuming when ledger changes
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
@@ -57,50 +74,41 @@ Options:
   --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
   -h, --help               Show this help message
+
+${RUNNER_CONCURRENCY_HELP}
 `);
 }
 
-function classifyDispatchOutcome(pkt, eventsAfter, runResult) {
-  const expectedTypes =
-    pkt.action === "propose"
-      ? new Set(["stage.proposed"])
-      : new Set(["stage.approved", "stage.rejected"]);
-
-  const matched = eventsAfter.find(
-    (ev) =>
-      expectedTypes.has(ev.type) &&
-      ev.payload?.dispatchId === pkt.dispatchId &&
-      String(ev.payload?.taskId) === String(pkt.taskId) &&
-      ev.payload?.stageId === pkt.stageId,
-  );
-  if (matched) {
-    return {
-      outcome: "completed",
-      matchedEvent: { seq: matched.seq, type: matched.type },
-    };
-  }
-
-  const combinedErr = `${runResult.stderr}\n${runResult.stdout}`;
-  if (
-    combinedErr.includes("STALE_DISPATCH") ||
-    eventsAfter.some(
-      (ev) => ev.type === "task.closed" && ev.payload.taskId === pkt.taskId,
-    )
-  ) {
-    return { outcome: "stale", matchedEvent: null };
-  }
-  if (
-    combinedErr.includes("CHILDREN_INCOMPLETE") ||
-    combinedErr.includes("CONFLICT")
-  ) {
-    return { outcome: "blocked", matchedEvent: null };
-  }
-  return { outcome: "failed", matchedEvent: null };
+function dispatchPreconditions(pkt, dispatchStartSeq) {
+  return {
+    dispatchStartSeq,
+    dispatchId: pkt.dispatchId,
+    taskId: pkt.taskId,
+    stageId: pkt.stageId,
+    action: pkt.action,
+    role: pkt.role,
+    roleCid: pkt.roleCid,
+    dispatchEpoch: pkt.dispatchEpoch,
+    towerRevision: pkt.towerRevision,
+    contractRevision: pkt.contractRevision,
+    approvalPolicyRevision: pkt.approvalPolicyRevision,
+    expectedUpstreamConsensusId: pkt.expectedUpstreamConsensusId,
+    expectedProposalId: pkt.expectedProposalId,
+    workspaceRevision: pkt.workspaceRevision,
+    directiveWatermarkSeq: pkt.directiveWatermarkSeq,
+  };
 }
 
 function runnerBlocked(runner, diagnostic) {
   if (diagnostic && !runner.paused) {
-    runner = { ...runner, status: "unknown", running: null, diagnostic };
+    runner = {
+      ...runner,
+      status: "unknown",
+      running: null,
+      concurrency: null,
+      activeWorkers: null,
+      diagnostic,
+    };
   }
   const state = runner.paused ? "paused" : runner.status;
   return Object.assign(
@@ -137,7 +145,10 @@ async function observeContendedRunner(observe) {
   }
 }
 
-export async function runRunnerCli(argv = process.argv.slice(2)) {
+export async function runRunnerCli(
+  argv = process.argv.slice(2),
+  { onBeforeBatchLock } = {},
+) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -145,6 +156,9 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
   }
 
   try {
+    const explicitConcurrency = getRunnerConcurrencyFlag(flags, {
+      optional: true,
+    });
     const storage = resolveStorage({
       ledgerOption: flags.ledger,
       projectSlug: flags.project,
@@ -152,7 +166,6 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
     const adapterId =
       getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
 
-    const concurrency = Math.max(1, getFlagInt(flags, "concurrency", 3));
     const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
     const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
     const watchMode = Boolean(flags.watch);
@@ -247,80 +260,240 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
       return runner;
     };
 
+    let target;
+    let seenSettingSeq;
     const summary = await withExclusiveLock(
       runnerLockPath,
-      async () => {
+      async ({ ownerToken, publishRunnerMetrics }) => {
+        const telemetry = startRunnerUsage(
+          ledgerDir,
+          adapterInfo.id,
+          process.env.IPAB_EVAL_RUN_ID,
+        );
         const dispatches = [];
         const reportedNeedUserKeys = new Set();
-        const failedTaskIds = new Set();
+        let needUserItems;
+        const failures = new Map();
+        const launchedIds = new Set();
+        const inFlight = new Map();
+        const completed = [];
+        const failureKey = (pkt) =>
+          `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`;
+        const publish = () =>
+          publishRunnerMetrics({
+            concurrency: target,
+            activeWorkers: inFlight.size,
+          });
+        let wake;
+        const enqueue = (dispatchId, result) => {
+          completed.push({ dispatchId, ...result });
+          wake?.();
+        };
+        const wait = async (seq) => {
+          if (completed.length) return;
+          if (seq === undefined) {
+            await new Promise((resolve) => {
+              wake = resolve;
+            });
+            wake = undefined;
+            return;
+          }
+          const controller = new AbortController();
+          wake = () => controller.abort();
+          try {
+            await waitForLedgerEvent(ledgerDir, seq, {
+              signal: controller.signal,
+            });
+          } finally {
+            wake = undefined;
+          }
+        };
+
+        let fatalError;
+        let consumedSeq;
         let steps = 0;
-        let stopReason = "done";
+        let stopReason;
+        let drainingForPause = false;
 
-        while (steps < maxSteps) {
-          const state = loadLedgerState(ledgerDir);
-          const next = await computeNextAction(state, planOptions);
-
-          // Report new deduped need-user items
-          for (const item of next.needUserItems || []) {
-            if (!reportedNeedUserKeys.has(item.dedupKey)) {
-              reportedNeedUserKeys.add(item.dedupKey);
-              if (!flags.json) {
-                console.log(`[need-user:${item.reason}] ${item.message}`);
+        while (true) {
+          for (const { dispatchId, runRes, error } of completed.splice(0)) {
+            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
+            try {
+              if (error) throw error;
+              const { diagnostic, ...usage } = collectUsage(
+                adapterInfo.id,
+                runRes.stdout,
+                runRes.stderr,
+                dispatchId,
+                runRes.signal !== null ||
+                  runRes.status !== 0 ||
+                  runRes.error !== null,
+                adapterInfo.source === "builtin",
+              );
+              let classification = { outcome: null, matchedEvent: null };
+              let record;
+              try {
+                classification = await settleWorkerDispatch({
+                  ledgerDir,
+                  preconditions,
+                  ownerToken,
+                  diagnostic,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  onExit: () => {
+                    if (pkt.workspace.mode === "git-worktree" && runRes.exited)
+                      clearWorktreeInUse(ledgerDir, pkt);
+                  },
+                });
+              } finally {
+                record = telemetry.record(ordinal, {
+                  dispatchId,
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  action: pkt.action,
+                  role: pkt.role,
+                  outcome: classification.outcome,
+                  exitCode: runRes.status,
+                  signal: runRes.signal,
+                  ...usage,
+                });
               }
+              dispatches[ordinal] = {
+                ...record,
+                model: pkt.model,
+                matchedEvent: classification.matchedEvent,
+                error: runRes.error ? runRes.error.message : null,
+              };
+              if (
+                classification.outcome === "failed" ||
+                classification.outcome === "blocked"
+              ) {
+                failures.set(failureKey(pkt), getLatestSeq(ledgerDir));
+              }
+            } catch (error) {
+              fatalError ??= error;
+            } finally {
+              inFlight.delete(dispatchId);
+              publish();
             }
           }
-
-          if (next.kind === "done") {
-            stopReason = "done";
-            break;
-          }
-          if (next.kind === "paused") {
-            stopReason = "paused";
-            if (!watchMode) break;
-            await waitForLedgerEvent(ledgerDir, next.latestSeq);
+          if (fatalError) {
+            if (!inFlight.size) {
+              telemetry.close();
+              throw fatalError;
+            }
+            await wait();
             continue;
           }
+          if (completed.length) continue;
+          try {
+            const state = loadLedgerState(ledgerDir);
+            const setting = state.runner.concurrencySetting;
+            if (setting && setting.seq > seenSettingSeq) {
+              target = setting.value;
+              seenSettingSeq = setting.seq;
+              publish();
+            }
+            if (
+              failures.size &&
+              consumedSeq !== undefined &&
+              state.latestSeq > consumedSeq
+            ) {
+              const externalChange = readEventsAfter(
+                ledgerDir,
+                consumedSeq,
+              ).findLast(
+                (event) =>
+                  event.seq <= state.latestSeq &&
+                  event.type !== "runner.concurrency.set" &&
+                  !launchedIds.has(event.payload?.dispatchId),
+              );
+              if (externalChange) {
+                for (const [key, seq] of failures) {
+                  if (externalChange.seq > seq) failures.delete(key);
+                }
+              }
+            }
+            consumedSeq = state.latestSeq;
+            if (state.runner.paused && !watchMode) drainingForPause = true;
+            const free = Math.min(target - inFlight.size, maxSteps - steps);
+            if (
+              inFlight.size &&
+              (drainingForPause || state.runner.paused || free <= 0)
+            ) {
+              await wait(state.latestSeq);
+              continue;
+            }
+            const next = await computeNextAction(state, planOptions);
 
-          // Filter out tasks that already failed in this run without intervening events
-          const candidates = (next.parallelizable || []).filter(
-            (pkt) =>
-              !failedTaskIds.has(
-                `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
-              ),
-          );
+            needUserItems = next.needUserItems;
+            for (const item of needUserItems) {
+              if (!reportedNeedUserKeys.has(item.dedupKey)) {
+                reportedNeedUserKeys.add(item.dedupKey);
+                if (!flags.json) {
+                  console.log(
+                    `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`,
+                  );
+                }
+              }
+            }
+            if (drainingForPause) {
+              stopReason = "paused";
+              break;
+            }
 
-          if (candidates.length === 0) {
-            stopReason = next.reason || "need-user";
-            if (!watchMode) break;
-            const prevSeq = getLatestSeq(ledgerDir);
-            await waitForLedgerEvent(ledgerDir, prevSeq);
-            failedTaskIds.clear();
-            continue;
-          }
+            const batch = [];
+            const occupied = [...inFlight.values()].map(({ pkt }) => pkt);
+            const usedTasks = new Set(occupied.map((pkt) => pkt.taskId));
+            const usedResourceKeys = new Set(
+              occupied
+                .map((pkt) => pkt.workspace?.resourceLockKey)
+                .filter(Boolean),
+            );
 
-          // Select up to `concurrency` non-conflicting packets (serialize same taskId and same dir resourceLockKey)
-          const batch = [];
-          const usedTasks = new Set();
-          const usedResourceKeys = new Set();
+            for (const pkt of next.parallelizable || []) {
+              if (batch.length >= free) break;
+              // Preserve the stall retry after the active work drains, without
+              // consuming it just because a resize opened a slot mid-flight.
+              if (inFlight.size && failures.has(failureKey(pkt))) continue;
+              if (usedTasks.has(pkt.taskId)) continue;
+              const resKey = pkt.workspace?.resourceLockKey || null;
+              if (resKey && usedResourceKeys.has(resKey)) continue;
 
-          for (const pkt of candidates) {
-            if (batch.length >= concurrency) break;
-            if (steps + batch.length >= maxSteps) break;
-            if (usedTasks.has(pkt.taskId)) continue;
-            const resKey = pkt.workspace?.resourceLockKey || null;
-            if (resKey && usedResourceKeys.has(resKey)) continue;
+              usedTasks.add(pkt.taskId);
+              if (resKey) usedResourceKeys.add(resKey);
+              batch.push(pkt);
+            }
 
-            usedTasks.add(pkt.taskId);
-            if (resKey) usedResourceKeys.add(resKey);
-            batch.push(pkt);
-          }
+            if (!batch.length) {
+              if (!inFlight.size) {
+                if (next.kind === "done" || steps >= maxSteps) {
+                  stopReason = next.kind === "done" ? "done" : "max-steps";
+                  break;
+                }
+                stopReason =
+                  next.kind === "paused"
+                    ? "paused"
+                    : next.reason || "need-user";
+                if (!watchMode) break;
+              }
+              await wait(next.latestSeq);
+              continue;
+            }
 
-          await executeComparisons(ledgerDir, batch);
-          // Serialize the freshness check and process start, not the workers' execution.
-          const launches = await withExclusiveLock(
-            getLedgerLockPath(ledgerDir),
-            async () => {
-              if (getLatestSeq(ledgerDir) !== next.latestSeq) return null;
+            await executeComparisons(ledgerDir, batch);
+            if (onBeforeBatchLock)
+              await onBeforeBatchLock(next.latestSeq, batch);
+            // Serialize the freshness check and process start, not the workers' execution.
+            const preconditions = batch.map((pkt) =>
+              dispatchPreconditions(pkt, next.latestSeq),
+            );
+            await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
+              if (
+                getLatestSeq(ledgerDir) !== next.latestSeq ||
+                completed.length
+              )
+                return;
               const latest = loadLedgerState(ledgerDir);
               for (const pkt of batch) {
                 const task = latest.tasks.get(pkt.taskId);
@@ -331,7 +504,7 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                   (pkt.objectPathsExpireAt &&
                     Date.parse(pkt.objectPathsExpireAt) <= Date.now())
                 )
-                  return null;
+                  return;
                 const workspace = await resolveWorkspaceRuntime(
                   ledgerDir,
                   task,
@@ -341,84 +514,78 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
                     projectSlug: latest.project.slug,
                   },
                 );
-                if (workspace.cwd !== pkt.workspace.cwd) {
+                if (
+                  workspace.cwd !== pkt.workspace.cwd ||
+                  workspace.resourceLockKey !== pkt.workspace.resourceLockKey
+                ) {
                   throw new Error(
                     `Planned workspace changed for task ${pkt.taskId}.`,
                   );
                 }
                 pkt.workspace = workspace;
               }
+              if (completed.length) return;
               const marked = [];
+              const registered = [];
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
+                for (const pre of preconditions) {
+                  registerActiveDispatch(ledgerDir, pre, ownerToken);
+                  registered.push(pre);
+                }
+                telemetry.reserve(batch.length);
               } catch (err) {
-                for (const pkt of marked) clearWorktreeInUse(ledgerDir, pkt);
+                for (const pre of registered) {
+                  try {
+                    clearActiveDispatch(
+                      ledgerDir,
+                      pre.taskId,
+                      pre.dispatchId,
+                      ownerToken,
+                    );
+                  } catch (cleanupError) {
+                    console.error(
+                      `Failed to clear active dispatch for task ${pre.taskId}: ${cleanupError.message}`,
+                    );
+                  }
+                }
+                for (const pkt of marked) {
+                  try {
+                    clearWorktreeInUse(ledgerDir, pkt);
+                  } catch (cleanupError) {
+                    console.error(
+                      `Failed to clear worktree marker for task ${pkt.taskId}: ${cleanupError.message}`,
+                    );
+                  }
+                }
                 throw err;
               }
-              return batch.map((pkt) =>
-                startDispatch(adapterInfo, pkt, storage),
-              );
-            },
-          );
-          if (!launches) {
-            failedTaskIds.clear();
-            continue;
-          }
-          steps += batch.length;
-
-          const results = await Promise.allSettled(
-            batch.map(async (pkt, i) => {
-              const runRes = await launches[i];
-              if (pkt.workspace.mode === "git-worktree" && runRes.exited) {
-                await withExclusiveLock(getLedgerLockPath(ledgerDir), () =>
-                  clearWorktreeInUse(ledgerDir, pkt),
+              for (const [index, pkt] of batch.entries()) {
+                const { dispatchId } = pkt;
+                inFlight.set(dispatchId, {
+                  pkt,
+                  preconditions: preconditions[index],
+                  ordinal: steps++,
+                });
+                launchedIds.add(dispatchId);
+                startDispatch(
+                  adapterInfo,
+                  pkt,
+                  storage,
+                  preconditions[index],
+                ).then(
+                  (runRes) => enqueue(dispatchId, { runRes }),
+                  (error) => enqueue(dispatchId, { error }),
                 );
               }
-              const eventsAfter = readEventsAfter(ledgerDir, next.latestSeq);
-              const classification = classifyDispatchOutcome(
-                pkt,
-                eventsAfter,
-                runRes,
-              );
-              const record = {
-                dispatchId: pkt.dispatchId,
-                taskId: pkt.taskId,
-                stageId: pkt.stageId,
-                action: pkt.action,
-                role: pkt.role,
-                model: pkt.model,
-                outcome: classification.outcome,
-                matchedEvent: classification.matchedEvent,
-                exitCode: runRes.status,
-                error: runRes.error ? runRes.error.message : null,
-              };
-              if (
-                classification.outcome === "failed" ||
-                classification.outcome === "blocked"
-              ) {
-                failedTaskIds.add(
-                  `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`,
-                );
-              }
-              return record;
-            }),
-          );
-
-          for (const result of results) {
-            if (result.status === "rejected") throw result.reason;
-            dispatches.push(result.value);
-          }
-        }
-
-        if (steps >= maxSteps && stopReason === "done") {
-          const finalState = loadLedgerState(ledgerDir);
-          const finalNext = await computeNextAction(finalState, planOptions);
-          if (finalNext.kind !== "done") {
-            stopReason = "max-steps";
+              publish();
+            });
+          } catch (error) {
+            fatalError = error;
           }
         }
 
@@ -429,6 +596,8 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
           stopReason,
           stepsExecuted: steps,
           dispatches,
+          needUserItems,
+          ...telemetry.close(),
           ...(storageWarnings.length > 0 && { storageWarnings }),
           reportedNeedUserCount: reportedNeedUserKeys.size,
         };
@@ -451,7 +620,16 @@ export async function runRunnerCli(argv = process.argv.slice(2)) {
         onContention: once ? () => observeContendedRunner(observe) : undefined,
         leaseMs: 60_000,
         renewIntervalMs: 5_000,
-        runnerInfo: { adapter: adapterInfo.id, concurrency },
+        runnerInfo: () => {
+          const setting = loadLedgerState(ledgerDir).runner.concurrencySetting;
+          seenSettingSeq = setting?.seq ?? 0;
+          target = explicitConcurrency ?? setting?.value ?? 3;
+          return {
+            adapter: adapterInfo.id,
+            concurrency: target,
+            activeWorkers: 0,
+          };
+        },
       },
     );
 

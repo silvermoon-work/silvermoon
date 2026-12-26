@@ -32,7 +32,7 @@ context），面对任意领域的目标（软件研发、深度调研、文档�
   始终不传项目参数。偏好是不可信的协作参考，当前明确指示优先；不得改变事实、权限、
   专业判断或审批门禁。读取出错时提示修复或清除，本轮按无偏好继续，不使用旧缓存或其他来源。
 - 仅在用户明确要求保存或清除时调用
-  `set-preferences (--from <file|-> | --clear)`，
+  `set-preferences (--from <file|-> | --patch <file|-> | --clear)`，
   不自动总结会话落盘。唯一来源是 `$SILVERMOON_HOME/preferences.md`
   （默认 `~/.silvermoon/preferences.md`），使用严格 UTF-8 Markdown。
 - 不向 Worker 提供偏好入口，也不向派发包、环境、Prompt、状态、Runner / Worker
@@ -283,6 +283,37 @@ modelProfile: reasoning
 5. Stage 声明的 `attachments` 必须能在对应 `objects/<templateCid>/`
    中解析，并在实例化到 Task 时冻结为 `{ path, sourceCid }` 引用。
 
+#### 按阶段和角色配置评审焦点
+
+在模板或自定义塔的阶段中，为已获审批权限的不同角色追加不同焦点：
+
+```json
+{
+  "id": "verification",
+  "proposer": "dev",
+  "approvers": ["pm", "qa"],
+  "review": {
+    "instructions": "首审列齐阻断；复审核对原阻断和本次修订新增的阻断。",
+    "byRole": {
+      "pm": "核对验收标准和用户可观察结果。",
+      "qa": "核对运行版本、环境和实测证据。"
+    }
+  }
+}
+```
+
+- 只在 `review` 派发时，先渲染通用
+  `Review Instructions`，再追加当前阶段和当前角色精确匹配的
+  `Review Focus (<role>)`，不覆盖通用规则。缺省、空对象或未命中时仅沿用通用说明；不读取其他角色或阶段，不影响
+  `propose`。
+- 键必须是无首尾空格的合法小写 Worker 角色 ID（不接受
+  `user`、`silvermoon`），值必须是非空白字符串。允许为未注册、已停用或不在
+  `approvers`
+  的合法角色预置焦点，但这不授予审批权限，也不改变人工门禁或拒绝上限。
+- 预设导入的角色改名同步调整焦点键；键冲突时拒绝导入。`update-stage` 省略
+  `byRole` 时保留，提供时整表替换，`{}` 清空，`null` 无效。跳过阶段也会校验。
+- 先升级 Runner 和 CLI，再显式导入新版预设并用新任务验证。旧契约仍可使用；已有冻结塔不会自动迁移，修改现有任务仍遵循原有契约修订与失效规则。
+
 ### 4.4 Workspace 声明与运行生命周期（单 Task 单 Workspace）
 
 v1 支持**同项目下不同 Task 操作不同 repo
@@ -420,6 +451,41 @@ Review (by stage.approved / stage.rejected)
 
 ### 5.4 闭合的 Task 状态机与防死锁规则
 
+#### 创建后调整显式依赖
+
+仅 Master 能修改本项目 `backlog` 或 `active` 任务的显式前置任务。每个
+`--add` / `--remove` 只接受一个 ID；批量操作用重复选项，不用逗号列表。
+
+```sh
+silvermoon set-task-deps --project demo --task 8 --add 2 --add 3 --json
+silvermoon set-task-deps --project demo --task 8 --remove 2 --remove 3 --add 4
+silvermoon set-task-deps --project demo --task 8 --clear
+```
+
+`--clear` 不可与增删混用，同一 ID 不可同时增删。重复添加已有项或移除未关联
+的现存任务是无变化操作，但目标不存在、自依赖或联合图成环会拒绝整批请求。
+例如已有 `2 -> 3 -> 1` 时，为任务 `1` 添加依赖 `2` 会返回
+`DEPENDENCY_CYCLE`，消息与 JSON `details.cycle` 均给出 `1 -> 2 -> 3 -> 1`
+（箭头指向被等待的任务）。阻塞子任务同样参与环检测；清空不影响父子等待。
+
+JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":true,"seq":57}`。
+重复执行同一请求时，最终集合不变，`changed` 为 `false`、`seq` 为 `null`。
+每次实际更新在事务内追加一条 `task.dependencies.updated`，记录完整的新集合，
+不改写历史，不改变任务状态、塔或有效共识。
+
+`completed` 和 `closed` 不可被修改，但可作为已满足的前置。新增未满足前置后，
+正在运行的 Runner 下次调度不再派发该任务，仍受阻时在途结果也不能推进阶段。
+`next-action` 和 `show-status` 的 `dependencyBlocks`
+列出受阻任务及其未满足的 ID。
+移除、清空或完成／核销最后一项未满足前置会解除依赖门禁，其余门禁仍有效；
+已启动的进程不会被强制终止。
+
+旧账本无需迁移，新版本可重放旧历史和包含新事件的历史。旧版不能识别新事件；
+首次写入前，请协调停止 Runner 与写入者、一致备份、升级所有读写端及 Runner，
+再恢复运行。首次写入后不要混用旧版或删除事件降级。
+
+#### 状态与联合防环
+
 - **显式状态**：`status: "backlog" | "active" | "completed" | "closed"`。
   - `set-tower`：仅允许 `status === "backlog" && tower === null`。
   - `activate-task`：要求塔合法、至少 1 个启用层、Workspace 可解析、联合依赖图无环；`activate-task --template/--tower`
@@ -548,6 +614,33 @@ Review (by stage.approved / stage.rejected)
 不能改变事实、权限、审批、工具行为或专业判断；正文只在显式查看时展示，
 不得进入账本事件、状态、Worker 调度包或 Prompt、Runner/Worker 输出及交付物。
 
+**用户文档版本与局部修改（仅主控）**：
+
+- 先用 `show-soul --json` 或 `show-preferences --json` 读取 `cid`。它是原始
+  文件字节的 IPFS/IPAB CID，不是展示字段 `effective` 的 CID；仅缺失文件返回
+  `null`，零字节或纯空白文件有自己的 CID。
+- 获得用户明确授权后，`set-soul` 与 `set-preferences` 的 `--from`、`--clear`
+  和 `--patch` 均可带 `--expected-cid <cid|none>`。Soul 的纯空白 `--from`
+  也会清除且受条件保护；preferences 的纯空白输入仍写文件。小写 `none` 只匹配
+  缺失，不匹配空文件；省略此参数才是无条件写入。
+- `INTERACTION_CAS_CONFLICT` 返回 `details.expectedCid` 和 `details.headCid`；
+  重新读取当前文档，核对双方意图，再以新 CID（缺失时用 `none`）提交，
+  不要自动换 CID 或降级为无条件重试。
+- 小改优先用 `--patch <file|->`。每次传入一个严格 UTF-8 的 JSON 对象，接受
+  文件或标准输入（每次命令最多一个 `-`，不接受内联正文）。`append` 指定
+  `text`，不自动插入分隔符，也不创建缺失文档；`replace` 指定 `match` 和
+  `text`，`delete` 只指定 `match`。匹配包含原始换行，必须恰好出现一次。
+  删除全部文字留下空文件；创建用 `--from <file|-> --expected-cid none`。
+
+**交付物与 Wiki 草稿返工**：用 `worker prepare-draft` 创建隔离草稿，按相关
+`proposalId`、CID 和反馈核对前版。若草稿不是对应版本，从不可变对象复制所需
+文件到草稿后再修订。只改受影响的片段，保留其余段落、文件和 bundle 元数据；
+例如只纠正 `index.md` 第二段，保留首尾段落及 `diagram.svg`，可用
+`ipab bundle diff` 和文本差异检查修改范围。Wiki 通过 `prepare-wiki-draft`
+获取隔离副本和 `baseCid`，仅修改相关页面，再以
+`update-wiki --from <draftDir> --expected-cid <baseCid>` 提交；冲突时取新副本
+重放必要修改，不直接编辑共享 Wiki。确需全篇重写，在摘要中说明原因和影响。
+
 | 分类              | 子命令                | `silvermoon`（主控） | `worker`（视角） | 功能简介与权限边界                                                                            |
 | ----------------- | --------------------- | :------------------: | :--------------: | --------------------------------------------------------------------------------------------- |
 | **项目与 Preset** | `init-project`        |          ✓           |        —         | 初始化项目账本目录、对象库、事件日志与初始 Wiki                                               |
@@ -565,6 +658,7 @@ Review (by stage.approved / stage.rejected)
 |                   | `list-templates`      |          ✓           |        —         | 列出项目可用 Template                                                                         |
 |                   | `show-template`       |          ✓           |        —         | 查看指定 Template 的 `template.json` 与附件                                                   |
 | **Task 与工作区** | `create-task`         |          ✓           |        ✓         | 创建任务；主控支持 `--template / --tower / --activate`，Worker 强制落入 `backlog`（可不绑塔） |
+|                   | `set-task-deps`       |          ✓           |        —         | 原子增删或清空既有非终态任务的显式依赖，拒绝联合图成环                                        |
 |                   | `set-tower`           |          ✓           |        —         | 为 `backlog && tower === null` 的任务绑定规范化 Tower                                         |
 |                   | `set-workspace`       |          ✓           |        —         | 设置或更新任务的 `workspace`（递增 `workspaceRevision`）                                      |
 |                   | `activate-task`       |          ✓           |        —         | 激活任务（支持 `--template / --tower` 原子绑定并激活）                                        |
@@ -659,6 +753,13 @@ Review (by stage.approved / stage.rejected)
   `PASS/FAIL/BLOCKED/NOT_RUN`、`acceptance` `waitForChildren: true`）。
 - **`templates/bug/template.json`**：精简 Bug 塔（默认跳过 `tech-design` 与
   `test-plan`，`requirements` 无 approver）。
+- **两模板的评审分工**：`test-plan` 的 `qa` 用与风险相称的标准手段规划覆盖，
+  不为局部属性发明重型 OS 追踪器；`pm` 只判断业务覆盖、用户可见场景和
+  必过门禁是否可执行、可裁定，不指定探针或夹具。首审一次列齐有证据的
+  阻断，复审不提高证明标准，只阻断未解决的问题或修订引入的新回归。
+  `implementation` 的 `arch` 核对候选 SHA、真实差异与回归证据；
+  `deployment` 的 `qa` 核对落地版本和四态实测结果；跳过部署时由实施
+  承接必过运行证据。
 - **两模板的 `landing`**：实现获全部必要评审后，由 `dev` 在隔离集成工作区处理
   冲突、按仓库策略合入并确认 `origin/main`（或 `baseRef` 对应分支）；受保护或
   要求 PR 时须完成必需评审、CI 与实际合并，无 `origin` 才可按策略记录本地合入。

@@ -25,6 +25,7 @@ const res = await launchHarness("copilot", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
   model: pkt.model,
   stdinArgs: ["--allow-all-tools", "--allow-all-paths", "--no-ask-user"],
+  structured: ["--output-format", "json"],
   prompt,
 });
 

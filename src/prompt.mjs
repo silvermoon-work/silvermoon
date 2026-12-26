@@ -1,7 +1,7 @@
 /**
  * Tiered prompt composition shared by all harness adapters (`adapters/{copilot,codex,claude}.mjs`).
  *
- * Tier 1 (Inline Required): action, current stage contract, dispatch preconditions/CLI usage, unacked directives.
+ * Tier 1 (Inline Required): action, current stage contract, dispatch preconditions/CLI usage, active directives.
  * Tier 2 (Inline Summary): concise Tower Roadmap, immediate upstream consensus path & summary, latest rejection reason.
  * Tier 3 (On-Demand Paths): WORKER_PROTOCOL.md, bound role object, frozen stage attachments, role context note, full upstream dir, wiki/.
  */
@@ -55,6 +55,16 @@ export function composeDispatchPrompt(pkt) {
     if (contract.instructions) {
       lines.push(`- **Review Instructions**: ${contract.instructions}`);
     }
+    if (
+      pkt.action === "review" &&
+      contract.byRole &&
+      Object.hasOwn(contract.byRole, pkt.role)
+    ) {
+      const focus = contract.byRole[pkt.role];
+      if (typeof focus === "string" && focus.trim()) {
+        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
+      }
+    }
   }
 
   lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
@@ -72,6 +82,7 @@ export function composeDispatchPrompt(pkt) {
   if (pkt.action === "propose") {
     lines.push(
       `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`,
+      "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available.",
     );
   } else {
     lines.push(
@@ -79,6 +90,8 @@ export function composeDispatchPrompt(pkt) {
     );
   }
   lines.push(
+    `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`,
+    "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
     `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
   );
   lines.push(
@@ -92,17 +105,20 @@ export function composeDispatchPrompt(pkt) {
     ].join("\n"),
   );
 
-  if (
-    Array.isArray(pkt.pendingDirectives) &&
-    pkt.pendingDirectives.length > 0
-  ) {
-    lines.push("## 3. Unacknowledged Directives (MUST follow)");
-    for (const d of pkt.pendingDirectives) {
-      lines.push(`- [seq=${d.seq} ${d.id} scope=${d.scope}] ${d.text}`);
-    }
-    const maxSeq = pkt.pendingDirectives[pkt.pendingDirectives.length - 1].seq;
+  const directives = pkt.activeDirectives ?? pkt.pendingDirectives;
+  if (Array.isArray(directives) && directives.length > 0) {
+    lines.push("## 3. Directives (MUST follow)");
     lines.push(
-      `Pass \`--ack-directives ${maxSeq}\` (or rely on injected env) when submitting your proposal/review.`,
+      "Follow both [NEW] (not yet acknowledged) and [ACTIVE] (acknowledged and still in effect) directives.",
+    );
+    for (const d of directives) {
+      const label = d.acknowledged ? "ACTIVE" : "NEW";
+      lines.push(
+        `- [${label}] seq=${d.seq} ${d.id} scope=${d.scope}${d.role ? ` role=${d.role}` : ""}: ${d.text}`,
+      );
+    }
+    lines.push(
+      `Pass \`--ack-directives ${pkt.directiveWatermarkSeq}\` (or rely on injected env) when submitting your proposal/review.`,
     );
   }
 
@@ -130,6 +146,10 @@ export function composeDispatchPrompt(pkt) {
   if (pkt.rejectionReason) {
     lines.push("## 6. Previous Rejection Reason to Address");
     lines.push(pkt.rejectionReason);
+  }
+  if (pkt.latestReopen) {
+    lines.push("### Master reopen record (ledger data)");
+    lines.push(JSON.stringify(pkt.latestReopen));
   }
   if (pkt.comparisons?.length) {
     lines.push("", "## Version Comparisons");

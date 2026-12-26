@@ -1,14 +1,32 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import {
-  existsSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  aggregateUsage,
+  groups,
+  isRecord,
+  metrics,
+  usageView,
+} from "../src/usage.mjs";
+import { runDirectivePersistence } from "./scenarios/silvermoon-directive-persistence-v1/setup.mjs";
+import {
+  batchUsage,
+  findUsageLedger,
+  masterUsage,
+  readWorkerUsage,
+  reconcileWorkers,
+  usageCell,
+} from "./usage-report.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const evalRoot = __dirname;
@@ -18,6 +36,7 @@ const ipabEvalRoot = process.env.IPAB_EVAL_ROOT
 const ipabEvalCli = join(ipabEvalRoot, "dist", "cli.mjs");
 const imageDir = join(ipabEvalRoot, "images", "copilot-base");
 const overlayDir = join(evalRoot, "overlay-silvermoon");
+const persistenceId = "silvermoon-directive-persistence-v1";
 
 const ALL_SCENARIOS = [
   "silvermoon-custom-tower-v1",
@@ -25,15 +44,18 @@ const ALL_SCENARIOS = [
   "silvermoon-dynamic-steering-v1",
   "silvermoon-doctor-and-recovery-v1",
   "silvermoon-bootstrap-and-upgrade-v1",
+  persistenceId,
 ];
 
 function parseCliArgs(argv) {
   let adapter = "mock";
   let outDir = null;
   let only = null;
+  let model = null;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--adapter") adapter = argv[++i] || "mock";
+    else if (a === "--model") model = argv[++i] || null;
     else if (a === "--out") outDir = argv[++i] || null;
     else if (a === "--only") {
       only = (argv[++i] || "")
@@ -42,7 +64,7 @@ function parseCliArgs(argv) {
         .filter(Boolean);
     } else if (a === "--help" || a === "-h") {
       console.log(
-        "Usage: node eval/run-taskset.mjs --adapter mock|copilot --out <dir> [--only <id1,id2>]",
+        "Usage: node eval/run-taskset.mjs --adapter mock|copilot --out <dir> [--only <id1,id2>] [--model <id>]",
       );
       process.exit(0);
     }
@@ -57,22 +79,91 @@ function parseCliArgs(argv) {
     console.error("Missing required --out <dir>.");
     process.exit(2);
   }
-  return { adapter, outDir: resolve(outDir), only };
+  return { adapter, outDir: resolve(outDir), only, model };
 }
 
-function main() {
-  const { adapter, outDir, only } = parseCliArgs(process.argv.slice(2));
+function readArtifact(path, diagnostics, label) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    diagnostics.push(
+      `${label}-${error.code === "ENOENT" ? "missing" : "unreadable"}`,
+    );
+    return null;
+  }
+}
+
+function validScoreDetails(score) {
+  const hasId = (row) =>
+    isRecord(row) && typeof row.id === "string" && row.id.length > 0;
+  return (
+    Number.isSafeInteger(score.gatePassCount) &&
+    Number.isSafeInteger(score.gateTotalCount) &&
+    score.gatePassCount >= 0 &&
+    score.gatePassCount <= score.gateTotalCount &&
+    Array.isArray(score.hardGates) &&
+    score.hardGates.every(
+      (gate) =>
+        hasId(gate) &&
+        typeof gate.passed === "boolean" &&
+        typeof gate.reason === "string",
+    ) &&
+    Array.isArray(score.dimensions) &&
+    score.dimensions.every(
+      (dim) =>
+        hasId(dim) &&
+        ["rating", "number", "boolean"].includes(dim.type) &&
+        (dim.value === null ||
+          (dim.type === "rating"
+            ? Number.isInteger(dim.value) && dim.value >= 1 && dim.value <= 5
+            : dim.type === "number"
+              ? Number.isFinite(dim.value)
+              : typeof dim.value === "boolean")),
+    )
+  );
+}
+
+async function main() {
+  const { adapter, outDir, only, model } = parseCliArgs(process.argv.slice(2));
   const selected = only
     ? ALL_SCENARIOS.filter((id) => only.includes(id))
-    : [...ALL_SCENARIOS];
+    : ALL_SCENARIOS.filter((id) => id !== persistenceId);
   if (selected.length === 0) {
     console.error(
       `No matching scenarios. Available: ${ALL_SCENARIOS.join(", ")}`,
     );
     process.exit(2);
   }
+  if (
+    (selected.includes(persistenceId) &&
+      (adapter !== "copilot" || !model || model === "auto")) ||
+    (model && (selected.length !== 1 || selected[0] !== persistenceId))
+  ) {
+    console.error(
+      `Select --only ${persistenceId} with --adapter copilot and a fixed --model.`,
+    );
+    process.exit(2);
+  }
 
-  // 1. Always sync overlay first
+  mkdirSync(outDir, { recursive: true });
+  const lockPath = join(outDir, ".silvermoon-taskset.lock");
+  let lock;
+  try {
+    lock = openSync(lockPath, "wx");
+  } catch (error) {
+    if (error.code === "EEXIST")
+      throw new Error(`Taskset output is locked: ${outDir}`, { cause: error });
+    throw error;
+  }
+  try {
+    return await runTaskset(adapter, outDir, selected, model);
+  } finally {
+    closeSync(lock);
+    unlinkSync(lockPath);
+  }
+}
+
+async function runTaskset(adapter, outDir, selected, model) {
   const syncRes = spawnSync(
     process.execPath,
     [join(evalRoot, "sync-overlay.mjs")],
@@ -80,9 +171,9 @@ function main() {
       stdio: "inherit",
     },
   );
-  if (syncRes.status !== 0) process.exit(syncRes.status ?? 1);
+  if (syncRes.error) throw syncRes.error;
+  if (syncRes.status !== 0) return syncRes.status ?? 1;
 
-  mkdirSync(outDir, { recursive: true });
   const results = [];
 
   for (const id of selected) {
@@ -90,11 +181,31 @@ function main() {
     const graderDir = join(evalRoot, "graders", id);
     const runOut = join(outDir, `${id}-run`);
     const scoreOut = join(outDir, `${id}-score`);
-    rmSync(runOut, { recursive: true, force: true });
-    rmSync(scoreOut, { recursive: true, force: true });
-
     console.log(`\n=== [${adapter}] Running ${id} ===`);
     const t0 = Date.now();
+    if (id === persistenceId) {
+      const result = await runDirectivePersistence({
+        overlayDir,
+        runOut,
+        scoreOut,
+        model,
+      });
+      results.push({
+        ...result,
+        scenario: id,
+        adapter,
+        ratings: {},
+        elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+        runDir: runOut,
+        scoreDir: scoreOut,
+        usage: usageView(aggregateUsage([]), aggregateUsage([], null)),
+        usageDiagnostics: ["isolated-worker-usage-unavailable"],
+        usageSourceIds: { evalRunId: null, runnerRunIds: [] },
+      });
+      continue;
+    }
+    rmSync(runOut, { recursive: true, force: true });
+    rmSync(scoreOut, { recursive: true, force: true });
     const runRes = spawnSync(
       process.execPath,
       [
@@ -110,13 +221,63 @@ function main() {
         adapter,
         "--out",
         runOut,
+        "--json",
       ],
-      { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+      {
+        cwd: evalRoot,
+        stdio: ["ignore", "pipe", "inherit"],
+        encoding: "utf8",
+        env: process.env,
+      },
     );
 
+    const usageDiagnostics = [];
+    if (runRes.error)
+      usageDiagnostics.push(`run-command:${runRes.error.code ?? "failed"}`);
+    const run = readArtifact(join(runOut, "run.json"), usageDiagnostics, "run");
+    const attributed =
+      run?.schema === "ipab-eval/run@1" &&
+      run.scenario?.name === id &&
+      run.adapter === adapter &&
+      typeof run.runId === "string" &&
+      run.runId.length > 0 &&
+      run.runId.length <= 256;
+    if (run && !attributed) usageDiagnostics.push("run-attribution-mismatch");
+
     let scoreJson = null;
-    if (existsSync(join(runOut, "run.json"))) {
-      spawnSync(
+    let workers = aggregateUsage([], null);
+    let sourceIds = [];
+    if (attributed) {
+      const snapshot = join(runOut, "snapshot");
+      const ledger =
+        id === "silvermoon-custom-tower-v1"
+          ? findUsageLedger(snapshot)
+          : join(snapshot, "repo", "ledger");
+      const observed = readWorkerUsage(ledger, run, snapshot);
+      ({ workers, sourceIds } = observed);
+      usageDiagnostics.push(...observed.diagnostics);
+      let receipt;
+      try {
+        receipt = JSON.parse(runRes.stdout);
+      } catch {
+        // A failed invocation can leave a snapshot without a publication receipt.
+      }
+      const runCid =
+        receipt?.command === "run" &&
+        typeof receipt.dir === "string" &&
+        resolve(receipt.dir) === runOut &&
+        receipt.manifest?.runId === run.runId &&
+        receipt.manifest?.adapter === adapter &&
+        receipt.manifest?.scenario?.name === id &&
+        receipt.manifest?.scenario?.cid === run.scenario.cid &&
+        typeof receipt.cid === "string" &&
+        receipt.cid;
+      if (runCid) {
+        console.log(`Run snapshot: ${runOut} (${runCid}, ${run.status})`);
+      } else {
+        usageDiagnostics.push("run-cid-unavailable");
+      }
+      const scored = spawnSync(
         process.execPath,
         [
           ipabEvalCli,
@@ -127,14 +288,58 @@ function main() {
           "--out",
           scoreOut,
         ],
-        { cwd: ipabEvalRoot, stdio: "inherit", env: process.env },
+        { cwd: evalRoot, stdio: "inherit", env: process.env },
       );
-      if (existsSync(join(scoreOut, "score.json"))) {
-        scoreJson = JSON.parse(
-          readFileSync(join(scoreOut, "score.json"), "utf8"),
-        );
+      if (scored.error)
+        usageDiagnostics.push(`score-command:${scored.error.code ?? "failed"}`);
+      const score = readArtifact(
+        join(scoreOut, "score.json"),
+        usageDiagnostics,
+        "score",
+      );
+      if (score) {
+        if (
+          score.schema !== "ipab-eval/score@1" ||
+          score.scenario?.name !== id ||
+          score.scenario?.cid !== run.scenario.cid ||
+          score.run?.adapter !== adapter ||
+          score.run?.runId !== run.runId ||
+          !runCid ||
+          score.run?.cid !== runCid
+        )
+          usageDiagnostics.push("score-attribution-mismatch");
+        else if (
+          ![0, 1].includes(scored.status) ||
+          !["PASS", "FAIL"].includes(score.verdict) ||
+          !validScoreDetails(score)
+        )
+          usageDiagnostics.push("score-invalid");
+        else {
+          scoreJson = score;
+          if (
+            sourceIds.length ||
+            observed.diagnostics.includes("runner-telemetry-missing")
+          ) {
+            workers = reconcileWorkers(
+              workers,
+              score.telemetry,
+              sourceIds.length > 0,
+              usageDiagnostics,
+            );
+          }
+        }
       }
     }
+    const master = masterUsage(
+      scoreJson?.telemetry,
+      attributed ? run.runId : null,
+    );
+    if (scoreJson) {
+      for (const metric of metrics)
+        if (master.values[metric] === null)
+          usageDiagnostics.push(`master-usage-unavailable:${metric}`);
+    }
+    const usage = usageView(master, workers);
 
     const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(1));
     const ratings = {};
@@ -161,6 +366,12 @@ function main() {
       elapsedSec,
       runDir: runOut,
       scoreDir: scoreOut,
+      usage,
+      usageDiagnostics: [...new Set(usageDiagnostics)],
+      usageSourceIds: {
+        evalRunId: attributed ? run.runId : null,
+        runnerRunIds: sourceIds,
+      },
     });
   }
 
@@ -170,6 +381,7 @@ function main() {
     generatedAt: new Date().toISOString(),
     total: results.length,
     passed: results.filter((r) => r.verdict === "PASS").length,
+    usage: batchUsage(results),
     results,
   };
   writeFileSync(
@@ -180,22 +392,53 @@ function main() {
 
   console.log("\n=== Silvermoon Eval TaskSet Summary ===");
   console.log(
-    "| Scenario | Verdict | Hard Gates | Ratings | Elapsed | Output |",
+    "| Scenario | Verdict | Hard Gates | Ratings | Elapsed | Output | Master | Workers | Total |",
   );
-  console.log("| --- | --- | --- | --- | --- | --- |");
+  console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  const escape = (text) =>
+    String(text)
+      .replaceAll("\\", "\\\\")
+      .replaceAll("|", "\\|")
+      .replace(/[\r\n]/g, " ");
+  const cells = (usage) =>
+    groups.map((group) => usageCell(usage[group])).join(" | ");
   for (const r of results) {
     const ratingStr = Object.entries(r.ratings)
       .map(([k, v]) => `${k.split("_")[0]}=${v}`)
       .join(", ");
     console.log(
-      `| ${r.scenario} | ${r.verdict} | ${r.hardGates} | ${ratingStr || "-"} | ${r.elapsedSec}s | ${r.scoreDir} |`,
+      `| ${escape(r.scenario)} | ${escape(r.verdict)} | ${escape(r.hardGates)} | ${escape(ratingStr || "-")} | ${r.elapsedSec}s | ${escape(r.scoreDir)} | ${cells(r.usage)} |`,
     );
+  }
+  console.log(
+    `| **Batch** | **${summary.passed}/${summary.total} PASS** | — | — | — | — | ${cells(summary.usage)} |`,
+  );
+  console.log(
+    "\nUsage: I / O / Cache / BU (known/expected); — unavailable, \\* known subtotal, ≠ incomparable, ? unknown denominator.",
+  );
+  for (const row of [
+    ...results,
+    { scenario: "Batch", usage: summary.usage, usageDiagnostics: [] },
+  ]) {
+    const { total } = row.usage;
+    const diagnostics = [
+      ...new Set([...row.usageDiagnostics, ...total.diagnostics]),
+    ];
+    if (diagnostics.length)
+      console.log(`- ${row.scenario}: ${diagnostics.join(", ")}`);
+    if (total.billingParts.length)
+      console.log(
+        `- ${row.scenario} billing: ${total.billingParts.map(({ unit, value, sourceId }) => `${escape(sourceId)}=${value} (${escape(unit ?? "unverified")})`).join(", ")}`,
+      );
   }
   console.log(`\nSaved summary to ${join(outDir, "summary.json")}`);
 
-  if (summary.passed !== summary.total) {
-    process.exit(1);
-  }
+  return Number(summary.passed !== summary.total);
 }
 
-main();
+try {
+  process.exitCode = await main();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 2;
+}

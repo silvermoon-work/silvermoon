@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -11,7 +11,10 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import {
   approveStage,
   composeDispatchPrompt,
@@ -28,8 +31,10 @@ import {
   resolveAdapter,
   resolveBoundModel,
   resolveObject,
+  resolveStorage,
   setRoleModel,
   setStageApprovers,
+  setTaskPriority,
   setTower,
   writeSnapshot,
 } from "../lib/core.mjs";
@@ -69,7 +74,11 @@ function runCli(script, args, envExtra = {}, input = undefined) {
   };
 }
 
-function createMockAdapterScript(filePath, observerPath) {
+function createMockAdapterScript(
+  filePath,
+  observerPath,
+  { commitContext = true } = {},
+) {
   // Deterministic mock adapter: reads DispatchPacket on stdin, uses silvermoon worker to propose or approve
   const code = `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
@@ -97,7 +106,7 @@ if (pkt.action === "propose") {
   writeFileSync(join(draft.deliverableDir, "index.md"), \`# \${pkt.stageId} by \${pkt.role}\\n\\nModel: \${pkt.model}\\nCWD: \${process.cwd()}\\n\`, "utf8");
   ${observerPath ? 'writeFileSync(draft.context.draftFile, "Formal Worker context snapshot\\\\n", "utf8");' : ""}
   worker(["propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", draft.deliverableDir, "--summary", \`auto-\${pkt.stageId}\`]);
-  worker(["commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup"]);
+  ${commitContext ? 'worker(["commit-context", "--task", pkt.taskId, "--from", draft.draftDir, "--cleanup"]);' : ""}
 } else if (pkt.action === "review") {
   worker(["approve-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--proposal", String(pkt.expectedProposalId), "--comment", "-"], \`approved-by-\${pkt.role}\`);
 }
@@ -106,6 +115,540 @@ process.exit(0);
   writeFileSync(filePath, code, "utf8");
   return filePath;
 }
+
+describe("Runner task priority", () => {
+  const exec = promisify(execFile);
+  const dispatchIds = (run) => run.dispatches.map(({ taskId }) => taskId);
+  const stages = (approvers = []) => [
+    { id: "work", deliverable: "work", proposer: "pm", approvers },
+  ];
+
+  async function setup(name, observation = {}) {
+    const root = join(tmpRoot, name);
+    const ledgerDir = join(root, "ledger");
+    mkdirSync(root);
+    const observer = join(root, "observer.mjs");
+    writeFileSync(
+      observer,
+      `
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const root = ${JSON.stringify(root)};
+const { blocked = [], mustFollow = {} } = ${JSON.stringify(observation)};
+const mark = (name) => join(root, name);
+export async function inspect(pkt) {
+  const key = \`\${pkt.taskId}-\${pkt.role}\`;
+  const predecessor = mustFollow[key];
+  if (predecessor && !existsSync(mark("exited-" + predecessor))) {
+    throw new Error(\`Adapter \${key} started before \${predecessor} finished\`);
+  }
+  writeFileSync(mark("started-" + key), JSON.stringify({ taskId: pkt.taskId, dispatchId: pkt.dispatchId }));
+  if (!blocked.includes(key)) return;
+  const deadline = Date.now() + 20000;
+  while (!existsSync(mark("release")) && Date.now() < deadline) await delay(25);
+  if (!existsSync(mark("release"))) throw new Error("Adapter barrier timed out: " + key);
+}
+export function recordWorker(pkt, command, argv, res) {
+  if (res?.status === 0 && ["commit-context", "approve-stage"].includes(command)) {
+    writeFileSync(mark(\`exited-\${pkt.taskId}-\${pkt.role}\`), "");
+  }
+}
+`,
+    );
+    const adapterName = "mock-priority";
+    writeFileSync(
+      join(root, "config.json"),
+      JSON.stringify({
+        adapters: {
+          [adapterName]: {
+            executable: process.execPath,
+            args: [
+              createMockAdapterScript(join(root, "adapter.mjs"), observer),
+            ],
+          },
+        },
+      }),
+    );
+    await initProject({ ledgerDir, slug: name, goal: "Runner priority" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    for (const role of ["pm", "arch", "qa"])
+      await setRoleModel({
+        ledgerDir,
+        harness: adapterName,
+        role,
+        model: "test",
+      });
+    const add = (priority, options) =>
+      createTask({
+        ledgerDir,
+        title: "Runner task",
+        priority,
+        activate: true,
+        towerJson: { stages: stages() },
+        ...options,
+      });
+    const env = cliEnv({ SILVERMOON_HOME: root });
+    const args = ["--ledger", ledgerDir, "--adapter", adapterName, "--json"];
+    const run = async (
+      concurrency,
+      maxSteps,
+      prefix = [silvermoonBin, "run"],
+    ) => {
+      const { stdout } = await exec(
+        process.execPath,
+        [
+          ...prefix,
+          ...args,
+          "--concurrency",
+          String(concurrency),
+          "--max-steps",
+          String(maxSteps),
+        ],
+        { env, timeout: 60_000, windowsHide: true },
+      );
+      const result = JSON.parse(stdout);
+      assert.ok(
+        result.dispatches.every(({ outcome }) => outcome === "completed"),
+        stdout,
+      );
+      return result;
+    };
+    const started = () =>
+      readdirSync(root)
+        .filter((name) => name.startsWith("started-"))
+        .sort();
+    const atBarrier = async (expected, whileBlocked = () => {}) => {
+      const running = run(expected.length, 10);
+      let stopWaiting = false;
+      const barrier = async () => {
+        const deadline = Date.now() + 15_000;
+        while (
+          !expected.every((key) => existsSync(join(root, `started-${key}`)))
+        ) {
+          if (stopWaiting) return;
+          assert.ok(
+            Date.now() < deadline,
+            `Barrier timeout; started: ${started()}`,
+          );
+          await delay(25);
+        }
+        if (stopWaiting) return;
+        assert.deepEqual(
+          started(),
+          expected.map((key) => `started-${key}`).sort(),
+        );
+        await whileBlocked();
+      };
+      try {
+        await Promise.race([
+          barrier(),
+          running.then(() => {
+            throw new Error("Runner exited before release");
+          }),
+        ]);
+      } finally {
+        stopWaiting = true;
+        writeFileSync(join(root, "release"), "");
+        await Promise.allSettled([running]);
+      }
+      return running;
+    };
+    return {
+      root,
+      ledgerDir,
+      add,
+      run,
+      started,
+      atBarrier,
+      change: (taskId, priority) =>
+        setTaskPriority({ ledgerDir, taskId, priority }),
+      plan: () =>
+        computeNextAction(loadLedgerState(ledgerDir), {
+          ledgerDir,
+          skillRoot,
+          adapter: adapterName,
+          storage: resolveStorage({
+            ledgerOption: ledgerDir,
+            env,
+          }),
+        }),
+    };
+  }
+
+  it("TP-C04a: actual single-slot priority and numeric-ID order, with a step limit", async () => {
+    const f = await setup("priority-single", {
+      mustFollow: { "2-pm": "3-pm", "10-pm": "2-pm", "1-pm": "10-pm" },
+    });
+    await f.add("normal");
+    await f.add("high");
+    await f.add("urgent");
+    for (let i = 4; i < 10; i++) await f.add(undefined, { activate: false });
+    assert.equal((await f.add("high")).id, "10");
+    const first = await f.run(1, 2);
+    assert.equal(first.stopReason, "max-steps");
+    assert.deepEqual(dispatchIds(first), ["3", "2"]);
+    assert.deepEqual(f.started(), ["started-2-pm", "started-3-pm"]);
+    assert.deepEqual(dispatchIds(await f.run(1, 2)), ["10", "1"]);
+  });
+
+  it("TP-C04b: fills an independent slot while a higher-priority candidate shares the locked directory", async () => {
+    const f = await setup("priority-workspace", {
+      blocked: ["10-pm", "3-pm"],
+      mustFollow: { "2-pm": "10-pm" },
+    });
+    const x = join(f.root, "x");
+    const y = join(f.root, "y");
+    mkdirSync(x);
+    mkdirSync(y);
+    const inDir = (path) => ({ workspace: { mode: "dir", path } });
+    await f.add(undefined, { activate: false });
+    await f.add("high", inDir(x));
+    await f.add("normal", inDir(y));
+    for (let i = 4; i < 10; i++) await f.add(undefined, { activate: false });
+    assert.equal((await f.add("urgent", inDir(x))).id, "10");
+    assert.deepEqual(dispatchIds(await f.atBarrier(["10-pm", "3-pm"])), [
+      "10",
+      "3",
+      "2",
+    ]);
+  });
+
+  it("TP-C04c: one lease for a task with multiple reviews, without a directory lock", async () => {
+    const f = await setup("priority-single-lease", {
+      blocked: ["1-qa", "2-pm"],
+      mustFollow: { "1-arch": "1-qa" },
+    });
+    const a = await f.add("urgent", {
+      towerJson: { stages: stages(["qa", "arch"]) },
+    });
+    await f.add("normal");
+    for (let i = 3; i < 10; i++) await f.add(undefined, { activate: false });
+    assert.equal((await f.add("normal")).id, "10");
+    const fromDir = join(f.root, "proposal");
+    mkdirSync(fromDir);
+    writeFileSync(join(fromDir, "index.md"), "# Review me\n");
+    await proposeStage({
+      ledgerDir: f.ledgerDir,
+      taskId: a.id,
+      stageId: "work",
+      role: "pm",
+      fromDir,
+    });
+    const planned = (await f.plan()).parallelizable;
+    assert.deepEqual(
+      planned.map(({ taskId, role }) => [taskId, role]),
+      [
+        ["1", "qa"],
+        ["1", "arch"],
+        ["2", "pm"],
+        ["10", "pm"],
+      ],
+    );
+    assert.equal(planned[0].workspace.resourceLockKey ?? null, null);
+    const result = await f.atBarrier(["1-qa", "2-pm"]);
+    assert.deepEqual(
+      result.dispatches.map(({ taskId, role }) => [taskId, role]),
+      [
+        ["1", "qa"],
+        ["2", "pm"],
+        ["1", "arch"],
+        ["10", "pm"],
+      ],
+    );
+  });
+
+  it("TP-C05: dependency release restores high priority against a still-ready lower task", async () => {
+    const f = await setup("priority-dependency");
+    const prerequisite = await f.add("normal");
+    const urgent = await f.add("urgent", { dependsOn: [prerequisite.id] });
+    const low = await f.add("low", {
+      towerJson: {
+        stages: [
+          ...stages(),
+          { id: "next", deliverable: "next", proposer: "pm", approvers: [] },
+        ],
+      },
+    });
+    const planIds = async () =>
+      (await f.plan()).parallelizable.map(({ taskId }) => taskId);
+    assert.deepEqual(await planIds(), [prerequisite.id, low.id]);
+    assert.deepEqual(dispatchIds(await f.run(2, 2)), [prerequisite.id, low.id]);
+    assert.deepEqual(await planIds(), [urgent.id, low.id]);
+    assert.deepEqual(dispatchIds(await f.run(1, 1)), [urgent.id]);
+  });
+
+  it("TP-C06: changes affect the next batch without invalidating an in-flight submission", async () => {
+    const f = await setup("priority-nonpreempt", { blocked: ["1-pm"] });
+    const inFlight = await f.add("low");
+    const downgraded = await f.add("high", { dependsOn: [inFlight.id] });
+    const upgraded = await f.add("low", { dependsOn: [inFlight.id] });
+    const result = await f.atBarrier(["1-pm"], async () => {
+      await f.change(inFlight.id, "normal");
+      await f.change(upgraded.id, "urgent");
+      await f.change(downgraded.id, "low");
+      await f.add("urgent");
+      assert.deepEqual(f.started(), ["started-1-pm"]);
+    });
+    assert.deepEqual(dispatchIds(result), ["1", "3", "4", "2"]);
+  });
+
+  it("TP-C07: an intervening priority event invalidates the planned batch before start", async () => {
+    const f = await setup("priority-replan");
+    await f.add("normal");
+    await f.add("low");
+    const initial = loadLedgerState(f.ledgerDir).latestSeq;
+    const observations = join(f.root, "planned.json");
+    const script = join(f.root, "run-with-hook.mjs");
+    const runner = join(f.root, "bin", "runner.mjs");
+    const coreUrl = pathToFileURL(join(skillRoot, "lib", "core.mjs")).href;
+    mkdirSync(join(f.root, "bin"));
+    mkdirSync(join(f.root, "lib"));
+    // Preserve the internal hook and bundle Runner helpers as the CLI build does.
+    await build({
+      entryPoints: [join(skillRoot, "src", "cli", "runner.mjs")],
+      outfile: runner,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      external: ["../lib/core.mjs"],
+    });
+    writeFileSync(
+      join(f.root, "lib", "core.mjs"),
+      `export * from ${JSON.stringify(coreUrl)};\n`,
+    );
+    writeFileSync(
+      join(f.root, "bin", "silvermoon.mjs"),
+      `import ${JSON.stringify(pathToFileURL(silvermoonBin).href)};\n`,
+    );
+    writeFileSync(
+      script,
+      `
+import { writeFileSync } from "node:fs";
+import { runRunnerCli } from ${JSON.stringify(pathToFileURL(runner).href)};
+import { setTaskPriority } from ${JSON.stringify(coreUrl)};
+const traces = [];
+await runRunnerCli(process.argv.slice(2), { async onBeforeBatchLock(seq, batch) {
+  traces.push([seq, batch.map(({ taskId }) => taskId)]);
+  if (traces.length === 1) await setTaskPriority({
+    ledgerDir: ${JSON.stringify(f.ledgerDir)}, taskId: "2", priority: "urgent",
+  });
+  writeFileSync(${JSON.stringify(observations)}, JSON.stringify(traces));
+} });
+`,
+    );
+    const result = await f.run(1, 1, [script]);
+    assert.deepEqual(JSON.parse(readFileSync(observations, "utf8")), [
+      [initial, ["1"]],
+      [initial + 1, ["2"]],
+    ]);
+    assert.deepEqual(f.started(), ["started-2-pm"]);
+    assert.equal(
+      JSON.parse(readFileSync(join(f.root, "started-2-pm"), "utf8")).dispatchId,
+      result.dispatches[0].dispatchId,
+    );
+    assert.equal(result.stepsExecuted, 1);
+    assert.deepEqual(dispatchIds(result), ["2"]);
+  });
+});
+
+it("re-dispatches active directives without a note and audits Master retirement after restart", async () => {
+  const ledgerDir = join(tmpRoot, "directive-lifecycle");
+  const home = join(tmpRoot, "directive-home");
+  mkdirSync(home);
+  const adapter = createMockAdapterScript(
+    join(home, "directive-adapter.mjs"),
+    undefined,
+    {
+      commitContext: false,
+    },
+  );
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+    }),
+  );
+  await initProject({ ledgerDir, slug: "directive-lifecycle" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+  await setRoleModel({
+    ledgerDir,
+    harness: "mock",
+    role: "dev",
+    model: "test",
+  });
+  const task = await createTask({
+    ledgerDir,
+    title: "Directive lifecycle",
+    activate: true,
+    towerJson: {
+      stages: [
+        {
+          id: "draft",
+          deliverable: "01-draft",
+          proposer: "dev",
+          approvers: ["user"],
+        },
+      ],
+    },
+  });
+  const cli = (args, { input, code } = {}) => {
+    const res = runCli(
+      silvermoonBin,
+      [...args, "--ledger", ledgerDir, "--json"],
+      { SILVERMOON_HOME: home },
+      input,
+    );
+    if (code) {
+      assert.notEqual(res.status, 0);
+      assert.equal(JSON.parse(res.stderr).code, code, res.stderr);
+      return;
+    }
+    assert.equal(res.status, 0, res.stderr);
+    return res.json();
+  };
+  const add = (scope, text, flags = []) =>
+    cli(
+      [
+        "add-directive",
+        "--scope",
+        scope,
+        "--text",
+        "-",
+        ...(scope === "task" ? ["--task", task.id] : []),
+        ...flags,
+      ],
+      { input: text },
+    );
+  const taskFlags = ["--task", task.id, "--stage", "draft"];
+  const next = () =>
+    cli(["next-action", "--adapter", "mock"]).parallelizable[0];
+  const propose = () => {
+    const [dispatch] = cli(["run", "--adapter", "mock"]).dispatches;
+    assert.ok(dispatch.matchedEvent, JSON.stringify(dispatch));
+    return dispatch;
+  };
+  const rework = () => {
+    const {
+      task: {
+        stages: [stage],
+      },
+    } = cli(["show-task", "--task", task.id]);
+    cli(
+      [
+        "reject-stage",
+        ...taskFlags,
+        "--proposal",
+        String(stage.currentProposalId),
+        "--reason",
+        "-",
+      ],
+      { input: "Revise example" },
+    );
+  };
+  const projectOld = add("project", "Project confirmed");
+  const taskOld = add("task", "Task confirmed");
+  const keep = add("task", "Still active");
+  const first = propose();
+  rework();
+  const second = next();
+  assert.notEqual(second.dispatchId, first.dispatchId);
+  assert.equal(
+    existsSync(join(ledgerDir, "tasks", task.id, "context", "dev.md")),
+    false,
+  );
+  assert.deepEqual(second.pendingDirectives, []);
+  assert.deepEqual(
+    second.activeDirectives.map(({ id, acknowledged }) => [id, acknowledged]),
+    [projectOld, taskOld, keep].map(({ id }) => [id, true]),
+  );
+  assert.notEqual(propose().dispatchId, first.dispatchId);
+  rework();
+  const projectNew = add("project", "Project unconfirmed");
+  const taskNew = add("task", "Task unconfirmed");
+  const targeted = add("task", "Role targeted", ["--role", "qa"]);
+  const before = readEvents(ledgerDir);
+  for (const [args, code] of [
+    [[], "INVALID_DIRECTIVE_ID"],
+    [["--id", "invalid"], "INVALID_DIRECTIVE_ID"],
+    [["--id", "dir-99999"], "DIRECTIVE_NOT_FOUND"],
+    [["--id", targeted.id], "UNSUPPORTED_DIRECTIVE_TARGET"],
+    [["--id", taskOld.id, "--scope", "project"], "INVALID_DIRECTIVE_ID"],
+    [["--id", taskOld.id, "--id", keep.id], "INVALID_DIRECTIVE_ID"],
+  ])
+    cli(["retire-directive", ...args], { code });
+  const forbidden = runCli(silvermoonBin, [
+    "worker",
+    "--as",
+    "dev",
+    "--ledger",
+    ledgerDir,
+    "retire-directive",
+    "--id",
+    keep.id,
+  ]);
+  assert.notEqual(forbidden.status, 0);
+  assert.match(forbidden.stderr, /unknown|unsupported/i);
+  assert.deepEqual(readEvents(ledgerDir), before);
+
+  const retired = [projectOld, projectNew, taskOld, taskNew].map(
+    ({ id, seq }) => {
+      const result = cli(["retire-directive", "--id", id]);
+      assert.deepEqual(result, {
+        ok: true,
+        id,
+        addedSeq: seq,
+        retiredSeq: result.retiredSeq,
+      });
+      cli(["retire-directive", "--id", id], {
+        code: "DIRECTIVE_ALREADY_RETIRED",
+      });
+      return {
+        type: "directive.retired",
+        actor: "silvermoon",
+        payload: { id, addedSeq: seq },
+        seq: result.retiredSeq,
+      };
+    },
+  );
+  const after = readEvents(ledgerDir);
+  assert.deepEqual(after.slice(0, before.length), before);
+  assert.deepEqual(
+    after
+      .slice(before.length)
+      .map(({ type, actor, payload, seq }) => ({ type, actor, payload, seq })),
+    retired,
+  );
+  const third = next();
+  assert.deepEqual(
+    third.activeDirectives.map((d) => d.id),
+    [keep.id],
+  );
+  assert.equal(third.directiveWatermarkSeq, taskNew.seq);
+  assert.match(composeDispatchPrompt(third), /Still active/);
+  assert.doesNotMatch(
+    composeDispatchPrompt(third),
+    /Project confirmed|Task confirmed|Project unconfirmed|Task unconfirmed|Role targeted/,
+  );
+  const completion = propose();
+  cli(
+    [
+      "approve-stage",
+      ...taskFlags,
+      "--proposal",
+      String(completion.matchedEvent.seq),
+      "--confirmation",
+      "-",
+    ],
+    { input: "Verified" },
+  );
+  const terminal = add("task", "Terminal legacy rule");
+  cli(["retire-directive", "--id", terminal.id]);
+  assert.equal(
+    loadLedgerState(ledgerDir).tasks.get(task.id).status,
+    "completed",
+  );
+});
 
 it("TC-F3: imported software-dev role bundles and effective feature prompts carry the review ownership rules", async () => {
   const ledgerDir = join(tmpRoot, "review-policy");
@@ -758,12 +1301,18 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
     assert.equal(existsSync(wtPath), false);
   });
 
-  for (const templateId of ["feature", "bug"]) {
-    it(`${templateId}: reviewed implementation must land before acceptance without deployment`, async () => {
-      const ledgerDir = join(tmpRoot, `landing-${templateId}`);
+  for (const [templateId, skipDeployment] of [
+    ["feature", true],
+    ["bug", true],
+    ["feature", false],
+    ["bug", false],
+  ]) {
+    const scenario = `${templateId}-${skipDeployment ? "skip" : "deploy"}`;
+    it(`${scenario}: effective review focus and reviewed landing before acceptance`, async () => {
+      const ledgerDir = join(tmpRoot, `landing-${scenario}`);
       await initProject({
         ledgerDir,
-        slug: `landing-${templateId}`,
+        slug: `landing-${scenario}`,
         goal: "Verify landing gate",
       });
       await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -851,7 +1400,11 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         activate: true,
       });
       const scope = { ledgerDir, taskId };
-      await configureTower({ ...scope, skip: ["deployment"] });
+      if (skipDeployment) {
+        await configureTower({ ...scope, skip: ["deployment"] });
+      } else if (isBug) {
+        await configureTower({ ...scope, enable: ["test-plan"] });
+      }
       if (!isBug) {
         await setStageApprovers({
           ...scope,
@@ -860,7 +1413,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           addOnly: true,
         });
       }
-      const fromDir = join(tmpRoot, `fixture-${templateId}`);
+      const fromDir = join(tmpRoot, `fixture-${scenario}`);
       mkdirSync(fromDir);
       writeFileSync(
         join(fromDir, "index.md"),
@@ -893,6 +1446,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           ]),
           roles.map((role) => [stageId, action, role]),
         );
+        return next.parallelizable.map(composeDispatchPrompt);
       };
 
       await propose("requirements", "pm");
@@ -906,15 +1460,35 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
           ...review("tech-design", "user"),
           confirmation: "Confirmed",
         });
+      }
+      if (!stage("test-plan").skipped) {
+        const [plan] = await expectDispatch("test-plan", "propose", "qa");
+        assert.match(
+          plan,
+          /real environment reachability first.*proportionality.*Do not invent OS-level tracers or debuggers/,
+        );
+        assert.doesNotMatch(plan, /Review Focus/);
         await propose("test-plan", "qa");
+        const [pm] = await expectDispatch("test-plan", "review", "pm");
+        assert.match(
+          pm,
+          /Review Instructions.*List all blockers.*new blocking regressions[^\n]*\n\n- \*\*Review Focus \(pm\)\*\*: Review only AC business coverage.*Do not review, prescribe, or escalate probe or fixture mechanisms.*non-blocker/,
+        );
+        assert.doesNotMatch(pm, /Review Focus \((qa|arch)\)/);
         await approveStage(review("test-plan", "pm"));
       }
       await propose("implementation", "dev");
-      await expectDispatch(
+      const [arch, implementationQa] = await expectDispatch(
         "implementation",
         "review",
         ...(isBug ? ["arch"] : ["arch", "qa"]),
       );
+      assert.match(
+        arch,
+        /Review Focus \(arch\).*full candidate SHA, actual code diff.*regression evidence.*If deployment is skipped, collect all required runtime evidence in implementation/,
+      );
+      if (implementationQa)
+        assert.doesNotMatch(implementationQa, /Review Focus/);
       await approveStage(review("implementation", "arch"));
       if (!isBug) {
         await expectDispatch("implementation", "review", "qa");
@@ -935,6 +1509,17 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         stage("landing").currentConsensusId >
           stage("implementation").currentConsensusId,
       );
+      if (!skipDeployment) {
+        await expectDispatch("deployment", "propose", "dev");
+        await propose("deployment", "dev");
+        const [qa] = await expectDispatch("deployment", "review", "qa");
+        assert.match(
+          qa,
+          /Review Focus \(qa\).*landing consensus.*actual landed SHA.*PASS \/ FAIL \/ BLOCKED \/ NOT_RUN.*do not approve unless all required checks pass/,
+        );
+        assert.doesNotMatch(qa, /Review Focus \((pm|arch)\)/);
+        await approveStage(review("deployment", "qa"));
+      }
       await expectDispatch("acceptance", "propose", "pm");
     });
   }

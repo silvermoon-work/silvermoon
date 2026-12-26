@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
+  cpSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   activateTask,
   addDirective,
@@ -22,6 +23,7 @@ import {
   configureTower,
   createTask,
   deactivateTask,
+  defineTemplate,
   getTaskWorktreeMetaPath,
   importPreset,
   initProject,
@@ -37,8 +39,10 @@ import {
   getObjectCacheRoot,
   resolveWorkspaceRuntime,
   resolveStorage,
+  retireDirective,
   setRoleModel,
   setStageApprovers,
+  setTaskDeps,
   setTower,
   setWorkspace,
   storeObject,
@@ -69,6 +73,186 @@ function makeDraft(dir, text) {
   return dir;
 }
 
+it("all Worker submissions keep an addition stale even if it is retired before submission", async (t) => {
+  for (const action of ["propose", "approve", "reject"]) {
+    await t.test(action, async () => {
+      const ledgerDir = join(tmpRoot, `retirement-${action}`);
+      await initProject({ ledgerDir, slug: `retirement-${action}` });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      const role = action === "propose" ? "pm" : "arch";
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role,
+        model: "test",
+      });
+      const task = await createTask({
+        ledgerDir,
+        title: action,
+        activate: true,
+        towerJson: {
+          stages: [
+            {
+              id: "s1",
+              deliverable: "01-s1",
+              proposer: "pm",
+              approvers: ["arch"],
+            },
+          ],
+        },
+      });
+      const draftDir = makeDraft(
+        join(tmpRoot, `retirement-draft-${action}`),
+        "content",
+      );
+      const base = { ledgerDir, taskId: task.id, stageId: "s1" };
+      const proposal =
+        action !== "propose" &&
+        (await proposeStage({
+          ...base,
+          role: "pm",
+          fromDir: draftDir,
+        }));
+      const dispatch = async () =>
+        (
+          await computeNextAction(loadLedgerState(ledgerDir), {
+            ledgerDir,
+            adapter: "copilot",
+            skillRoot,
+          })
+        ).parallelizable[0];
+      const submit = (dispatchPreconditions, ackDirectiveSeq) => {
+        const args = { ...base, dispatchPreconditions, ackDirectiveSeq };
+        if (action === "propose")
+          return proposeStage({ ...args, role, fromDir: draftDir });
+        const review = {
+          ...args,
+          actor: role,
+          approver: role,
+          proposalId: proposal.proposalId,
+        };
+        return action === "approve"
+          ? approveStage(review)
+          : rejectStage({ ...review, reason: "Revise" });
+      };
+      const submitCli = (ackArgs, preconditions = null) =>
+        runCli(
+          silvermoonBin,
+          [
+            "worker",
+            "--as",
+            role,
+            "--ledger",
+            ledgerDir,
+            `${action}-stage`,
+            "--task",
+            task.id,
+            "--stage",
+            base.stageId,
+            ...(proposal
+              ? ["--proposal", String(proposal.proposalId)]
+              : ["--from", draftDir]),
+            ...(action === "reject" ? ["--reason", "-"] : []),
+            ...(preconditions ? [] : ["--manual"]),
+            ...ackArgs,
+            "--json",
+          ],
+          preconditions
+            ? {
+                SILVERMOON_DISPATCH_PRECONDITIONS:
+                  JSON.stringify(preconditions),
+              }
+            : {},
+          action === "reject" ? "Revise" : undefined,
+        );
+      const assertCliError = (result, code) => {
+        assert.notEqual(result.status, 0, result.stdout);
+        assert.equal(JSON.parse(result.stderr).code, code, result.stderr);
+      };
+      const existing = await addDirective({
+        ledgerDir,
+        scope: "project",
+        text: "Existing rule",
+      });
+      const old = await dispatch();
+      await retireDirective({ ledgerDir, id: existing.id });
+      await addDirective({
+        ledgerDir,
+        scope: "project",
+        role: "qa",
+        text: "Other role",
+      });
+      const unchanged = await dispatch();
+      assert.equal(unchanged.directiveWatermarkSeq, old.directiveWatermarkSeq);
+      assert.deepEqual(unchanged.activeDirectives, []);
+      await assert.rejects(() => submit(old, existing.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      const added = await addDirective({
+        ledgerDir,
+        scope: "project",
+        text: "Concurrent addition",
+      });
+      const before = readEvents(ledgerDir);
+      await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
+      assert.deepEqual(readEvents(ledgerDir), before);
+      await retireDirective({ ledgerDir, id: added.id });
+      const afterRetirement = readEvents(ledgerDir);
+      await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
+      const fresh = await dispatch();
+      assert.equal(fresh.directiveWatermarkSeq, added.seq);
+      assert.deepEqual(fresh.activeDirectives, []);
+      await assert.rejects(
+        () => submit({ ...fresh, directiveWatermarkSeq: added.seq + 1 }),
+        { code: "INVALID_DIRECTIVE_ACK" },
+      );
+      await assert.rejects(() => submit(fresh, added.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      await assert.rejects(() => submit(null, added.seq + 1), {
+        code: "INVALID_DIRECTIVE_ACK",
+      });
+      for (const invalid of [
+        ["--ack-directives", `${added.seq}.9`],
+        [`--ack-directives=${added.seq}junk`],
+        ["--ack-directives=1e0"],
+        ["--ack-directives=-1"],
+        ["--ack-directives=9007199254740992"],
+        ["--ack-directives="],
+        ["--ack-directives"],
+        ["--ack-directives=0", `--ack-directives=${added.seq}`],
+      ]) {
+        assertCliError(submitCli(invalid), "INVALID_DIRECTIVE_ACK");
+        assert.deepEqual(readEvents(ledgerDir), afterRetirement);
+      }
+      assertCliError(
+        submitCli([`--ack-directives=${added.seq}.9`], fresh),
+        "INVALID_DIRECTIVE_ACK",
+      );
+      assertCliError(
+        submitCli([`--ack-directives=${old.directiveWatermarkSeq}`], old),
+        "STALE_DISPATCH",
+      );
+      assert.deepEqual(readEvents(ledgerDir), afterRetirement);
+      assert.ok(existsSync(join(draftDir, "index.md")));
+      const valid = submitCli(
+        ["--ack-directives", String(added.seq)],
+        action === "propose" ? null : fresh,
+      );
+      assert.equal(valid.status, 0, valid.stderr);
+      const events = readEvents(ledgerDir);
+      assert.equal(events.length, afterRetirement.length + 1);
+      assert.equal(events.at(-1).payload.ackDirectiveSeq, added.seq);
+      assert.equal(
+        loadLedgerState(ledgerDir).directiveWatermarks.get(
+          `${task.id}:${role}`,
+        ),
+        added.seq,
+      );
+    });
+  }
+});
+
 function runCli(script, args, envExtra = {}, input = undefined) {
   const res = spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
@@ -93,6 +277,558 @@ function initGitRepo(repoDir) {
   spawnSync("git", ["add", "."], { cwd: repoDir });
   spawnSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 }
+
+describe("Runner dependency updates", () => {
+  const stage = (id, approvers = []) => ({
+    id,
+    deliverable: id,
+    proposer: "pm",
+    approvers,
+  });
+
+  it("blocks all three in-flight transitions without invalidating existing consensus or a restored dispatch", async () => {
+    const ledgerDir = join(tmpRoot, "deps-in-flight");
+    await initProject({ ledgerDir, slug: "deps-in-flight", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const next = () =>
+      computeNextAction(loadLedgerState(ledgerDir), { ledgerDir });
+    const fromDir = makeDraft(join(tmpRoot, "deps-evidence"), "Evidence");
+    const completed = await create("Already shipped", {
+      towerJson: { stages: [stage("prior")] },
+      activate: true,
+    });
+    await proposeStage({
+      ledgerDir,
+      taskId: completed.id,
+      stageId: "prior",
+      role: "pm",
+      fromDir,
+    });
+    const active = await create("Unfinished active task", {
+      towerJson: { stages: [stage("prior")] },
+      activate: true,
+    });
+    const backlog = await create("Unfinished backlog task");
+    for (const action of ["propose", "approve", "reject"]) {
+      const { id: taskId } = await create(action, {
+        towerJson: { stages: [stage("prior"), stage("work", ["arch"])] },
+        activate: true,
+      });
+      const accepted = await proposeStage({
+        ledgerDir,
+        taskId,
+        stageId: "prior",
+        role: "pm",
+        fromDir,
+      });
+      const options = { ledgerDir, taskId, stageId: "work" };
+      const propose = (dispatchPreconditions) =>
+        proposeStage({
+          ...options,
+          role: "pm",
+          fromDir,
+          dispatchPreconditions,
+        });
+      const proposal = action === "propose" ? null : await propose();
+      const dispatch = (await next()).parallelizable.find(
+        (pkt) => pkt.taskId === taskId,
+      );
+      assert.ok(dispatch);
+      const review = {
+        ...options,
+        actor: "arch",
+        approver: "arch",
+        proposalId: proposal?.proposalId,
+      };
+      const submit =
+        action === "propose"
+          ? propose
+          : action === "approve"
+            ? (dispatchPreconditions) =>
+                approveStage({ ...review, dispatchPreconditions })
+            : (dispatchPreconditions) =>
+                rejectStage({
+                  ...review,
+                  reason: "Needs revision",
+                  dispatchPreconditions,
+                });
+      const update = (changes) =>
+        setTaskDeps({ ledgerDir, taskId, ...changes });
+      await update({ add: [backlog.id, active.id] });
+      await update({ remove: [backlog.id] });
+      const plan = await next();
+      assert.ok(!plan.parallelizable.some((pkt) => pkt.taskId === taskId));
+      assert.ok(plan.parallelizable.some((pkt) => pkt.taskId === active.id));
+      assert.deepEqual(plan.dependencyBlocks, [
+        { taskId, incompleteDeps: [active.id] },
+      ]);
+      const before = loadLedgerState(ledgerDir);
+      const blocked = before.tasks.get(taskId);
+      assert.equal(blocked.dispatchEpoch, dispatch.dispatchEpoch);
+      assert.equal(
+        blocked.tower.stages[0].currentConsensusId,
+        accepted.currentConsensusId,
+      );
+      await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
+      await assert.rejects(submit(), { code: "DEPENDENCIES_INCOMPLETE" });
+      const after = loadLedgerState(ledgerDir);
+      assert.equal(after.latestSeq, before.latestSeq);
+      assert.deepEqual(after.tasks.get(taskId), blocked);
+
+      await update({ remove: [active.id] });
+      await update({ add: [completed.id] });
+      assert.ok(
+        (await next()).parallelizable.some((pkt) => pkt.taskId === taskId),
+      );
+      await submit(dispatch);
+    }
+  });
+
+  for (const unlock of ["remove", "clear", "complete", "close"]) {
+    it(`watch replans from its observed sequence when ${unlock} lands before waiting`, async () => {
+      const ledgerDir = join(tmpRoot, `deps-watch-${unlock}`);
+      const home = join(tmpRoot, `deps-home-${unlock}`);
+      mkdirSync(home);
+      await initProject({
+        ledgerDir,
+        slug: `deps-watch-${unlock}`,
+        goal: "test",
+      });
+      await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+      const fromDir = makeDraft(join(home, "evidence"), "Evidence");
+      const adapter = join(home, "adapter.mjs");
+      const launched = join(home, "launched");
+      writeFileSync(
+        adapter,
+        `
+import { appendFileSync } from "node:fs";
+if (process.env.SILVERMOON_DISPATCH_ID) {
+  appendFileSync(${JSON.stringify(launched)}, process.env.SILVERMOON_DISPATCH_ID + "\\n");
+  for await (const chunk of process.stdin) { if (!chunk.length) break; }
+}
+`,
+      );
+      writeFileSync(
+        join(home, "config.json"),
+        JSON.stringify({
+          adapters: { mock: { executable: process.execPath, args: [adapter] } },
+        }),
+      );
+      await setRoleModel({
+        ledgerDir,
+        harness: "mock",
+        role: "pm",
+        model: "test",
+      });
+      const towerJson = { stages: [stage("work")] };
+      const dep = await createTask({
+        ledgerDir,
+        title: "Prerequisite",
+        towerJson,
+      });
+      const source = await createTask({
+        ledgerDir,
+        title: "Source",
+        towerJson,
+        activate: true,
+      });
+      if (unlock !== "remove") {
+        await setTaskDeps({ ledgerDir, taskId: source.id, add: [dep.id] });
+      }
+
+      const core = pathToFileURL(join(skillRoot, "lib", "core.mjs")).href;
+      const boundary = join(home, "boundary.mjs");
+      const observation = join(home, "observation.json");
+      const taskAndDep = {
+        ledgerDir,
+        taskId: source.id,
+        depId: dep.id,
+        unlock,
+        fromDir,
+      };
+      // Commit inside the planner return boundary, before Runner can read or wait on the ledger.
+      writeFileSync(
+        boundary,
+        `
+import { writeFileSync } from "node:fs";
+import { activateTask, closeTask, computeNextAction as plan, proposeStage, setTaskDeps } from ${JSON.stringify(core)};
+export * from ${JSON.stringify(core)};
+const { ledgerDir, taskId, depId, unlock, fromDir } = ${JSON.stringify(taskAndDep)};
+let discardedDispatch = null;
+let changed = false;
+export async function computeNextAction(...args) {
+  const result = await plan(...args);
+  if (unlock === "remove" && !discardedDispatch && result.parallelizable.length) {
+    discardedDispatch = result.parallelizable[0].dispatchId;
+    await setTaskDeps({ ledgerDir, taskId, add: [depId] });
+    return result;
+  }
+  if (!changed && result.dependencyBlocks.some((block) => block.taskId === taskId)) {
+    changed = true;
+    writeFileSync(${JSON.stringify(observation)}, JSON.stringify({ discardedDispatch, latestSeq: result.latestSeq, blocks: result.dependencyBlocks }));
+    if (unlock === "remove") await setTaskDeps({ ledgerDir, taskId, remove: [depId] });
+    if (unlock === "clear") await setTaskDeps({ ledgerDir, taskId, clear: true });
+    if (unlock === "close") await closeTask({ ledgerDir, taskId: depId, resolution: "obsolete", reason: "Test" });
+    if (unlock === "complete") {
+      await activateTask({ ledgerDir, taskId: depId });
+      await proposeStage({ ledgerDir, taskId: depId, stageId: "work", role: "pm", fromDir });
+    }
+  }
+  return result;
+}
+`,
+      );
+      const preload = join(home, "preload.mjs");
+      writeFileSync(
+        preload,
+        `
+import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "../lib/core.mjs" && context.parentURL === ${JSON.stringify(pathToFileURL(silvermoonBin).href)}) {
+      return { url: ${JSON.stringify(pathToFileURL(boundary).href)}, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+});
+`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(preload).href,
+          silvermoonBin,
+          "run",
+          "--ledger",
+          ledgerDir,
+          "--adapter",
+          "mock",
+          "--watch",
+          "--max-steps",
+          "1",
+          "--json",
+        ],
+        {
+          env: cliEnv({ SILVERMOON_HOME: home }),
+          encoding: "utf8",
+          timeout: 10_000,
+        },
+      );
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      const saw = JSON.parse(readFileSync(observation, "utf8"));
+      assert.deepEqual(saw.blocks, [
+        { taskId: source.id, incompleteDeps: [dep.id] },
+      ]);
+      const { dispatches, stepsExecuted } = JSON.parse(result.stdout);
+      assert.equal(stepsExecuted, 1);
+      assert.equal(dispatches[0].taskId, source.id);
+      assert.equal(
+        readFileSync(launched, "utf8").trim(),
+        dispatches[0].dispatchId,
+      );
+      if (unlock === "remove") {
+        assert.ok(saw.discardedDispatch);
+        assert.notEqual(dispatches[0].dispatchId, saw.discardedDispatch);
+      }
+      const state = loadLedgerState(ledgerDir);
+      if (unlock === "complete")
+        assert.equal(state.tasks.get(dep.id).status, "completed");
+      if (unlock === "close")
+        assert.equal(state.tasks.get(dep.id).status, "closed");
+      assert.ok(state.latestSeq > saw.latestSeq);
+    });
+  }
+});
+
+describe("stage × role review focus", () => {
+  const stageA = {
+    id: "stage-a",
+    proposer: "dev",
+    approvers: ["pm", "qa"],
+    propose: { instructions: "PROPOSE_A" },
+    review: {
+      instructions: "GENERAL_A",
+      byRole: { pm: "  PM_A\nsecond line  ", qa: "QA_A", sec: "SEC_A" },
+    },
+  };
+  const stageB = {
+    id: "stage-b",
+    proposer: "dev",
+    approvers: ["user"],
+    review: { byRole: { pm: "PM_B" } },
+  };
+  const normalize = (review, skipped = false) =>
+    normalizeTowerSpec({ stages: [{ ...stageA, review, skipped }] }).stages[0]
+      .review;
+
+  it("validates exact role IDs and non-blank text, including skipped stages", () => {
+    assert.equal(Object.hasOwn(normalize({}), "byRole"), false);
+    assert.deepEqual(normalize({ byRole: {} }).byRole, {});
+    assert.deepEqual(normalize(stageA.review).byRole, {
+      pm: "PM_A\nsecond line",
+      qa: "QA_A",
+      sec: "SEC_A",
+    });
+    for (const byRole of [null, [], "pm", 1, true, new Map()]) {
+      assert.throws(
+        () => normalize({ byRole }),
+        /stage-a.*review\.byRole.*object/,
+      );
+    }
+    for (const key of [
+      "PM",
+      " pm ",
+      "",
+      "user",
+      "silvermoon",
+      "pm_1",
+      "__proto__",
+    ]) {
+      assert.throws(
+        () => normalize({ byRole: { [key]: "NOT_IN_DIAGNOSTICS" } }, true),
+        ({ message }) =>
+          /stage-a.*review\.byRole.*key/.test(message) &&
+          message.includes(JSON.stringify(key)) &&
+          !message.includes("NOT_IN_DIAGNOSTICS"),
+      );
+    }
+    for (const text of [1, {}, null, "", " \n\t"]) {
+      assert.throws(
+        () => normalize({ byRole: { pm: text } }),
+        /stage-a.*review\.byRole.*"pm".*non-blank string/,
+      );
+    }
+  });
+
+  it("keeps focus isolated by stage/action/role without changing approval gates", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-dispatch");
+    await initProject({ ledgerDir, slug: "matrix-dispatch", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    for (const role of ["dev", "pm", "qa"]) {
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role,
+        model: "test",
+      });
+    }
+    const fromDir = makeDraft(join(tmpRoot, "matrix-artifact"), "Matrix");
+    const { id: taskId } = await createTask({
+      ledgerDir,
+      title: "Check review focus",
+      towerJson: { stages: [stageA, stageB] },
+      activate: true,
+    });
+    const state = () => loadLedgerState(ledgerDir);
+    const next = (maxRejections = 3) =>
+      computeNextAction(state(), {
+        ledgerDir,
+        skillRoot,
+        adapter: "copilot",
+        maxRejections,
+      });
+    const proposal = (stageId) =>
+      proposeStage({ ledgerDir, taskId, stageId, role: "dev", fromDir });
+    const review = (stageId, approver) => ({
+      ledgerDir,
+      taskId,
+      stageId,
+      approver,
+      actor: approver,
+      proposalId: state()
+        .tasks.get(taskId)
+        .tower.stages.find((s) => s.stageId === stageId).currentProposalId,
+    });
+
+    const [propose] = (await next()).parallelizable;
+    assert.equal(propose.action, "propose");
+    assert.match(composeDispatchPrompt(propose), /Instructions\*\*: PROPOSE_A/);
+    assert.doesNotMatch(
+      composeDispatchPrompt({
+        ...propose,
+        stageContract: {
+          ...propose.stageContract,
+          byRole: { dev: "PROPOSE_FOCUS" },
+        },
+      }),
+      /Review Focus|PROPOSE_FOCUS|GENERAL_A|PM_A/,
+    );
+    await proposal("stage-a");
+    const packets = (await next()).parallelizable;
+    assert.deepEqual(
+      packets.map((packet) => packet.role),
+      ["pm", "qa"],
+    );
+    for (const [packet, own, other] of [
+      [packets[0], "PM_A", "QA_A"],
+      [packets[1], "QA_A", "PM_A"],
+    ]) {
+      const prompt = composeDispatchPrompt(packet);
+      assert.ok(
+        prompt.includes(
+          `Review Instructions**: GENERAL_A\n\n- **Review Focus (${packet.role})**: ${own}`,
+        ),
+      );
+      assert.equal(prompt.split(own).length, 2);
+      assert.doesNotMatch(prompt, new RegExp(`${other}|PM_B|SEC_A`));
+    }
+
+    const [pm] = packets;
+    const baseline = { instructions: "GENERAL_A" };
+    const render = (stageContract, role = "pm") =>
+      composeDispatchPrompt({ ...pm, role, stageContract });
+    assert.equal(render({ ...baseline, byRole: {} }), render(baseline));
+    assert.equal(
+      render({ ...baseline, byRole: { qa: "QA_A" } }),
+      render(baseline),
+    );
+    assert.equal(
+      render({ ...baseline, byRole: {} }, "constructor"),
+      render(baseline, "constructor"),
+    );
+    const focusOnly = render({ byRole: { pm: "PM_A" } });
+    assert.match(focusOnly, /Review Focus \(pm\)\*\*: PM_A/);
+    assert.doesNotMatch(focusOnly, /Review Instructions/);
+
+    await assert.rejects(approveStage(review("stage-a", "sec")));
+    await rejectStage({
+      ...review("stage-a", "pm"),
+      reason: "Missing regression",
+    });
+    const blocked = await next(1);
+    assert.equal(blocked.needUserItems[0].reason, "max-rejections");
+    assert.equal(blocked.needUserItems[0].rejectionCount, 1);
+    assert.equal((await next()).parallelizable[0].action, "propose");
+    await proposal("stage-a");
+    await approveStage(review("stage-a", "pm"));
+    assert.deepEqual(
+      (await next()).parallelizable.map((packet) => packet.role),
+      ["qa"],
+    );
+    await approveStage(review("stage-a", "qa"));
+    await proposal("stage-b");
+    const human = await next();
+    assert.equal(human.needUserItems[0].reason, "user-approval");
+    assert.equal(human.needUserItems[0].role, "user");
+    assert.equal(human.parallelizable?.length ?? 0, 0);
+  });
+
+  it("preserves, replaces and clears the matrix with atomic stage edits", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-edit");
+    await initProject({ ledgerDir, slug: "matrix-edit", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const fromDir = makeDraft(join(tmpRoot, "matrix-template"), "Matrix");
+    writeFileSync(
+      join(fromDir, "template.json"),
+      JSON.stringify({
+        id: "matrix",
+        stages: [stageA],
+      }),
+    );
+    await defineTemplate({ ledgerDir, fromDir });
+    const { id: taskId } = await createTask({
+      ledgerDir,
+      title: "Edit stage",
+      templateId: "matrix",
+    });
+    const scope = { ledgerDir, taskId };
+    const stage = () =>
+      loadLedgerState(ledgerDir).tasks.get(taskId).tower.stages[0];
+    const update = (review) =>
+      updateStage({ ...scope, stageId: "stage-a", patch: { review } });
+    const original = normalize(stageA.review).byRole;
+    assert.deepEqual(stage().review.byRole, original);
+    await update({ instructions: "New common text" });
+    assert.deepEqual(stage().review.byRole, original);
+    await update({ byRole: { pm: "Replacement" } });
+    assert.deepEqual(stage().review.byRole, { pm: "Replacement" });
+    await update({ byRole: {} });
+    assert.deepEqual(stage().review.byRole, {});
+    await insertStage({ ...scope, stageSpec: stageB });
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(taskId).tower.stages[1].review
+        .byRole,
+      stageB.review.byRole,
+    );
+
+    const before = readEvents(ledgerDir);
+    const previousStage = stage();
+    const invalid = {
+      ...stageB,
+      id: "invalid-stage",
+      review: { byRole: { user: "Invalid" } },
+    };
+    await assert.rejects(
+      update({ byRole: null }),
+      /stage-a.*review\.byRole.*object/,
+    );
+    await assert.rejects(
+      update(invalid.review),
+      /stage-a.*review\.byRole.*user/,
+    );
+    await assert.rejects(
+      insertStage({ ...scope, stageSpec: invalid }),
+      /invalid-stage.*review\.byRole.*user/,
+    );
+    await assert.rejects(
+      createTask({
+        ledgerDir,
+        title: "Unknown approver is not enabled by focus",
+        towerJson: { stages: [{ ...stageA, approvers: ["sec"] }] },
+      }),
+      /sec/,
+    );
+    assert.deepEqual(readEvents(ledgerDir), before);
+    assert.deepEqual(stage(), previousStage);
+  });
+
+  it("renames matrix keys without changing source bundles or silently merging collisions", async () => {
+    const ledgerDir = join(tmpRoot, "matrix-import");
+    const presetRef = join(tmpRoot, "matrix-preset");
+    cpSync(join(skillRoot, "presets", "software-dev"), presetRef, {
+      recursive: true,
+    });
+    const templateFile = join(
+      presetRef,
+      "templates",
+      "feature",
+      "template.json",
+    );
+    const template = JSON.parse(readFileSync(templateFile, "utf8"));
+    template.stages = [stageA, stageB];
+    const source = JSON.stringify(template);
+    writeFileSync(templateFile, source);
+    await initProject({ ledgerDir, slug: "matrix-import", goal: "test" });
+    const before = readEvents(ledgerDir);
+    await assert.rejects(
+      importPreset({ ledgerDir, presetRef, skillRoot, renames: ["pm=sec"] }),
+      /stage-a.*review\.byRole.*collision.*sec/,
+    );
+    assert.deepEqual(readEvents(ledgerDir), before);
+    await importPreset({
+      ledgerDir,
+      presetRef,
+      skillRoot,
+      renames: ["pm=lead", "dev=builder"],
+    });
+    const { towerSpec, cid } =
+      loadLedgerState(ledgerDir).templates.get("feature");
+    assert.equal(towerSpec.stages[0].proposer, "builder");
+    assert.deepEqual(towerSpec.stages[0].approvers, ["lead", "qa"]);
+    assert.deepEqual(towerSpec.stages[0].review.byRole, {
+      lead: "PM_A\nsecond line",
+      qa: "QA_A",
+      sec: "SEC_A",
+    });
+    const frozen = await resolveObject(ledgerDir, cid);
+    assert.equal(readFileSync(join(frozen, "template.json"), "utf8"), source);
+    assert.equal(readFileSync(templateFile, "utf8"), source);
+  });
+});
 
 describe("closure source, reference, and terminal-state guards", () => {
   it("TC-C1–C3: leaves an effective dispatch unchanged on failure and disallows every reopening path only for closed", async () => {
@@ -1157,7 +1893,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
       (err) => err.code === "INVALID_DIRECTIVE_ACK",
     );
 
-    // 2. Runner dispatch mode attempting to pass different --ack-directives MUST fail with FORBIDDEN
+    // 2. Runner dispatch mode must reject a different --ack-directives value.
     const pkt = (
       await computeNextAction(loadLedgerState(ledgerDir), {
         ledgerDir,
@@ -1176,7 +1912,7 @@ await withExclusiveLock(lockPath, async ({ ownerToken }) => {
           dispatchPreconditions: pkt,
           ackDirectiveSeq: d1.seq + 1,
         }),
-      (err) => err.code === "FORBIDDEN",
+      (err) => err.code === "INVALID_DIRECTIVE_ACK",
     );
   });
 

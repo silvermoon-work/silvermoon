@@ -7,8 +7,8 @@ import {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
 } from "./role-skills.mjs";
 
-function buildChildEnv(pkt, storage) {
-  const preconditions = {
+function buildChildEnv(pkt, storage, preconditions) {
+  preconditions ??= {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
@@ -50,7 +50,7 @@ function buildChildEnv(pkt, storage) {
   };
 }
 
-export function startDispatch(adapterInfo, pkt, storage) {
+export function startDispatch(adapterInfo, pkt, storage, preconditions) {
   return new Promise((resolveRun) => {
     let stdout = "";
     let stderr = "";
@@ -61,7 +61,7 @@ export function startDispatch(adapterInfo, pkt, storage) {
       child = spawn(adapterInfo.executable, adapterInfo.args, {
         cwd: pkt.workspace?.cwd || pkt.ledgerDir,
         env: {
-          ...buildChildEnv(pkt, storage),
+          ...buildChildEnv(pkt, storage, preconditions),
           SILVERMOON_LAUNCH_RECEIPT: builtin ? "1" : "",
         },
         stdio: ["pipe", "pipe", "pipe", ...(builtin ? ["pipe"] : [])],

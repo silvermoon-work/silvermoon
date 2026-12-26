@@ -118,6 +118,17 @@ ledger-local `.worktree` layout.
 
 ## Multi-Session Collaboration
 
+For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
+device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
+
+看板客户端请使用 [`silvermoon serve` v2 中文协议](docs/serve.zh-CN.md)：先核对
+`/api/health` 的服务标识和 `protocolVersion: 2`，再用权威快照、历史分页与 SSE
+监控任务（含有效优先级 `priority`）、阶段塔和人工门禁，无需直读账本。
+
+Master 和 Worker 的可重复选项每次只接收一个值，例如
+`--tags api --tags docs`；不接受逗号列表，即使加引号也不支持。
+下方的 `--on` 示例可直接粘贴到 Windows PowerShell。`--tag` 是单值过滤器。
+
 Share one project ledger and one Runner. It does not matter which session starts
 the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 `--task` intersect when combined. The workspace is the configured root (the
@@ -132,10 +143,10 @@ human confirmation in `confirmation.txt`.
 
 ```sh
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --timeout-ms 60000 --json
 silvermoon approve-stage --project demo --task 15 --stage requirements --proposal 47 --confirmation confirmation.txt
 silvermoon run --project demo --adapter copilot --if-not-running --json
-silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user,task-change,task-terminal,runner-stopped --after-seq 48 --timeout-ms 60000 --json
+silvermoon wait-event --project demo --adapter copilot --workspace . --tag api --task 15 --on need-user --on task-change --on task-terminal --on runner-stopped --after-seq 48 --timeout-ms 60000 --json
 ```
 
 Invoke `run` when work needs advancing. The winner runs in the foreground (you
@@ -154,9 +165,72 @@ events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
 
+For persistent dispatch stalls and explicit recovery, see
+[阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
+
+### 运行中调整 Runner 并发
+
+```sh
+silvermoon set-runner-concurrency --project demo --concurrency 2 --json
+silvermoon run --project demo --adapter copilot
+silvermoon runner-status --project demo --json
+```
+
+仅 Master 可设置项目并发目标，接受 `1..9007199254740991` 的十进制整数。
+命令成功表示设置已写入账本，不表示 Runner 已采纳；已有 Runner 时无需再次运行
+`run`，在另一终端设置、查询即可。调高后立即用符合条件的任务补槽；调低不打断
+在途 Worker，已占槽数低于新目标才继续派发。设置不会启动或恢复 Runner。
+
+启动未传 `--concurrency` 时，读取账本最近设定，未设置则用 `3`。显式值只覆盖本次
+启动的初始目标，不写账本；启动后的新设置（包括重设同值）取代覆盖，无参重启仍读账本。
+`--if-not-running` 返回 `already-running` 时不改变生效值。
+
+`runner-status --json` 和 `show-status --json` 的 `runner.concurrency`
+是已采纳的目标，
+`runner.activeWorkers` 是已派发且未释放的槽位数（空闲为 `0`，缩容中可超过目标，
+不可确认时为 `null`）。任务筛选不改变这两个项目级指标。
+
+首次写入新事件前，请协调停写、备份一致账本并升级全部共享读写端和 Runner。
+旧版本无法重放新事件，不要删除历史来降级。
+
+### Update task dependencies
+
+The Master can add, remove, or clear an existing non-terminal task's explicit
+dependencies with `silvermoon set-task-deps`. Repeat `--add` or `--remove` for
+each task ID. See
+[创建后调整显式依赖](docs/silvermoon-skill-design.md#创建后调整显式依赖) for
+examples, cycle errors, and ledger upgrade guidance.
+
+## 任务优先级
+
+优先级从高到低为
+`urgent`、`high`、`normal`、`low`。未指定时（包括旧账本中的任务）默认为
+`normal`。只有 Master 可以指定初始优先级或调整 `backlog`、`active`
+任务的优先级；关闭或完成的任务仍可查询，但不能改级。
+
+以下示例中的 `10` 请替换为创建命令返回的任务 ID：
+
+```sh
+silvermoon create-task --project demo --title "解锁构建" --priority high
+silvermoon set-task-priority --project demo --task 10 --priority urgent
+silvermoon list-tasks --project demo --priority urgent
+silvermoon show-status --project demo --adapter copilot --priority urgent
+```
+
+`list-tasks`、`show-task` 和 `show-status`
+的文本与 JSON 均显示有效优先级。列表和状态的 `--priority`
+精确匹配一个级别，可与其它范围条件取交集；任务列表仍按 ID 排序，筛选不影响调度。
+
+Runner 只在符合原有依赖、子任务与工作区锁条件的候选中按优先级派发；同级按数字 ID 升序（`2`
+先于
+`10`），不抢占在途工作、不预留槽位。持续有更高优先级任务可派发时，低优任务可能继续等待。
+
+首次写入优先级前，协调停止 Runner 和其它写入、备份一致账本并统一升级所有读写端（包括归档恢复工具）。新版可重放旧账本，但旧版可能忽略初始优先级或拒绝改级事件；改回
+`normal` 不会移除事件，不能据此回退旧版。
+
 ## Structure
 
-- Repository root (`silvermoon@1.0.0-rc.1`) — deliverable
+- Repository root (`silvermoon@1.0.0-rc.2`) — deliverable
   zero-runtime-dependency npm package (`bin/`, `lib/`, `adapters/`, `presets/`,
   `examples/`, `src/`, `test/`, `eval/`)
 - `skills/silvermoon/` — ultra-light version-checking Skill Wrapper (`SKILL.md`,

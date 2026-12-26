@@ -1,22 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
-  closeSync,
   existsSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { atomicWriteSync, renameWithRetrySync } from "./atomic-write.mjs";
 import { RESTORE_MARKER, withProjectWriter } from "./project-maintenance.mjs";
 import { parseRunnerLockBytes, readRunnerLockBytes } from "./runner-status.mjs";
 import {
@@ -34,6 +29,7 @@ export const SNAPSHOTS_DIRNAME = "snapshots";
 export const CURRENT_SEGMENT_FILENAME = "current.jsonl";
 export const LEDGER_LOCK_FILENAME = ".ledger.lock";
 export const DEFAULT_SEGMENT_SIZE = 500;
+export { atomicWriteSync };
 
 const SEALED_SEGMENT_RE = /^(\d+)-(\d+)\.jsonl$/;
 const SNAPSHOT_FILE_RE = /^(\d+)\.json$/;
@@ -94,7 +90,10 @@ export function resolveSegmentSize(explicitSize) {
 
 export function parseJsonlFile(filePath) {
   if (!existsSync(filePath)) return [];
-  const raw = readFileSync(filePath, "utf8");
+  return parseJsonl(readFileSync(filePath, "utf8"), filePath);
+}
+
+export function parseJsonl(raw, filePath) {
   const events = [];
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -133,23 +132,6 @@ export function listSealedSegments(ledgerDir) {
   return segments;
 }
 
-export function atomicWriteSync(targetPath, content) {
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const fd = openSync(tmpPath, "wx");
-  try {
-    try {
-      writeFileSync(fd, content, "utf8");
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    rmSync(tmpPath, { force: true });
-    throw err;
-  }
-}
-
 export function cleanupResidualTempFiles(ledgerDir) {
   const eventsDir = getEventsDir(ledgerDir);
   if (!existsSync(eventsDir)) return 0;
@@ -174,7 +156,11 @@ export function cleanupResidualTempFiles(ledgerDir) {
  * 3. Manifest consistency: enumerates sealed segments BEFORE and AFTER reading; if a concurrent rotation
  *    changed the segment manifest mid-read (or caused ENOENT), retries until a consistent snapshot is observed.
  */
-function readAllEventsVerified(ledgerDir, restoring = false) {
+function readAllEventsVerified(
+  ledgerDir,
+  restoring = false,
+  readSegment = parseJsonlFile,
+) {
   if (!restoring) assertLedgerInitialized(ledgerDir);
   const maxAttempts = 8;
   let lastError = null;
@@ -188,7 +174,7 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
       let expected = 1;
 
       for (const seg of sealedBefore) {
-        const segEvents = parseJsonlFile(seg.path);
+        const segEvents = readSegment(seg.path, false);
         if (segEvents.length === 0) {
           const err = new Error(`Sealed segment is empty: ${seg.file}`);
           err.code = "EVENT_SEQUENCE_ERROR";
@@ -218,8 +204,8 @@ function readAllEventsVerified(ledgerDir, restoring = false) {
       }
 
       const currentPath = getCurrentSegmentPath(ledgerDir);
-      if (existsSync(currentPath)) {
-        const currentEvents = parseJsonlFile(currentPath);
+      {
+        const currentEvents = readSegment(currentPath, true);
         for (const ev of currentEvents) {
           if (!Number.isInteger(ev.seq) || ev.seq !== expected) {
             const err = new Error(
@@ -273,8 +259,8 @@ export function readEventsAfter(ledgerDir, afterSeq = 0) {
   return all.filter((ev) => ev.seq > afterSeq);
 }
 
-export function readEvents(ledgerDir, { restoring = false } = {}) {
-  return readAllEventsVerified(ledgerDir, restoring);
+export function readEvents(ledgerDir, { restoring = false, readSegment } = {}) {
+  return readAllEventsVerified(ledgerDir, restoring, readSegment);
 }
 
 export function getLatestSeq(ledgerDir) {
@@ -340,10 +326,19 @@ export function applyProjectIdentity(ledgerDir, state) {
   const identity = JSON.parse(
     readFileSync(join(ledgerDir, PROJECT_IDENTITY_FILE), "utf8"),
   );
+  return validateProjectIdentity(
+    basename(realpathSync(ledgerDir)),
+    state,
+    identity,
+  );
+}
+
+export function validateProjectIdentity(directorySlug, state, identity) {
   if (
+    !state.project ||
     identity?.version !== 1 ||
     identity.historySlug !== state.project.slug ||
-    identity.slug !== basename(realpathSync(ledgerDir))
+    identity.slug !== directorySlug
   )
     throw new Error(
       "Local project identity does not match ledger history or directory.",
@@ -603,6 +598,7 @@ export async function withExclusiveLock(
   try {
     osLock.check?.();
     validate?.();
+    if (typeof runnerInfo === "function") runnerInfo = runnerInfo();
   } catch (error) {
     await osLock.release();
     throw error;
@@ -614,6 +610,7 @@ export async function withExclusiveLock(
         startedAt: createdAt,
         adapter: runnerInfo.adapter,
         concurrency: runnerInfo.concurrency,
+        activeWorkers: runnerInfo.activeWorkers,
       }
     : {};
   const readOwner = () =>
@@ -621,19 +618,17 @@ export async function withExclusiveLock(
       ? parseRunnerLockBytes(readRunnerLockBytes(lockPath))?.ownerToken
       : readLockMeta(lockPath)?.ownerToken;
 
-  let lastRenewalWarning = -Infinity;
+  const lastWarningByPhase = new Map();
   const warnRunnerLock = (phase, error) => {
     if (!runnerInfo) return;
-    if (phase === "renewal") {
-      const now = performance.now();
-      if (now - lastRenewalWarning < 60_000) return;
-      lastRenewalWarning = now;
-    }
+    const now = performance.now();
+    if (now - (lastWarningByPhase.get(phase) ?? -Infinity) < 60_000) return;
+    lastWarningByPhase.set(phase, now);
     console.error(
       `[RUNNER_LOCK_DIAGNOSTIC] ${phase} failed (${error?.code ?? "ERROR"}); OS mutex still held.`,
     );
   };
-  const writeMeta = (renewedAt) => {
+  const writeMeta = (renewedAt, omitMetrics = false) => {
     const payload = JSON.stringify({
       ownerToken,
       pid: process.pid,
@@ -641,12 +636,15 @@ export async function withExclusiveLock(
       renewedAt,
       leaseMs,
       ...runnerFields,
+      ...(omitMetrics && { concurrency: undefined, activeWorkers: undefined }),
     });
     atomicWriteSync(lockPath, `${payload}\n`);
   };
 
+  let metadataPublished = false;
   try {
     writeMeta(createdAt);
+    metadataPublished = true;
   } catch (error) {
     if (onContention) {
       await osLock.release();
@@ -659,6 +657,7 @@ export async function withExclusiveLock(
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
       try {
+        osLock.check?.();
         if (readOwner() === ownerToken) writeMeta(new Date().toISOString());
       } catch (error) {
         warnRunnerLock("renewal", error);
@@ -669,9 +668,45 @@ export async function withExclusiveLock(
     }
   }
 
+  let held = true;
+  const publishRunnerMetrics = ({ concurrency, activeWorkers }) => {
+    if (!runnerInfo || !held) throw new Error("Runner lease is not held.");
+    if (
+      runnerFields.concurrency === concurrency &&
+      runnerFields.activeWorkers === activeWorkers
+    )
+      return;
+    Object.assign(runnerFields, { concurrency, activeWorkers });
+    if (!metadataPublished) return;
+    try {
+      osLock.check?.();
+      if (readOwner() !== ownerToken)
+        throw new Error("Runner lock owner changed.");
+    } catch (error) {
+      warnRunnerLock("metrics write", error);
+      return;
+    }
+    try {
+      writeMeta(new Date().toISOString());
+    } catch (error) {
+      warnRunnerLock("metrics write", error);
+      try {
+        osLock.check?.();
+        if (readOwner() === ownerToken)
+          writeMeta(new Date().toISOString(), true);
+      } catch (withdrawalError) {
+        warnRunnerLock("metrics withdrawal", withdrawalError);
+      }
+    }
+  };
   try {
-    return await fn({ ownerToken });
+    return await fn({
+      ownerToken,
+      check: () => osLock.check?.(),
+      ...(runnerInfo && { publishRunnerMetrics }),
+    });
   } finally {
+    held = false;
     if (renewTimer) {
       clearInterval(renewTimer);
     }
@@ -711,7 +746,7 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
 
   // Atomically rename current.jsonl -> sealedPath so there is NEVER a crash window
   // where both sealedPath and current.jsonl contain the same events!
-  renameSync(currentPath, sealedPath);
+  renameWithRetrySync(currentPath, sealedPath);
   atomicWriteSync(currentPath, "");
   writeSnapshot(ledgerDir, rawState);
 }

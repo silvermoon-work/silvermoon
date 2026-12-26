@@ -24,8 +24,9 @@ const prompt = composeDispatchPrompt(pkt);
 const res = await launchHarness("claude", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
   model: pkt.model,
-  args: (modelArgs) => ["-p", prompt, ...modelArgs],
+  args: (modelArgs, outputArgs) => ["-p", prompt, ...outputArgs, ...modelArgs],
   stdinArgs: ["-p"],
+  structured: ["--output-format", "json"],
   prompt,
 });
 

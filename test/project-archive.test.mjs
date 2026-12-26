@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  addDirective,
   createTask,
   closeTask,
   importPreset,
@@ -29,6 +30,8 @@ import {
   proposeStage,
   readEvents,
   resolveObject,
+  retireDirective,
+  setTaskDeps,
   transact,
   withOsMutex,
 } from "../lib/core.mjs";
@@ -104,6 +107,35 @@ function manifest(path) {
   return JSON.parse(tar.toString("utf8", 512, 512 + size));
 }
 
+test("archive --keep-source and restore preserve dependency update events and their task references", async (t) => {
+  const f = await fixture(t);
+  const source = await createTask({ ledgerDir: f.ledger, title: "Source" });
+  const dependency = await createTask({
+    ledgerDir: f.ledger,
+    title: "Dependency",
+  });
+  await setTaskDeps({
+    ledgerDir: f.ledger,
+    taskId: source.id,
+    add: [dependency.id],
+  });
+  const before = readEvents(f.ledger);
+  const archived = f.archive(["--keep-source"]);
+  assert.equal(archived.exit, 0, JSON.stringify(archived));
+  assert.equal(archived.sourceRemoved, false);
+  assert.deepEqual(readEvents(f.ledger), before);
+  const restored = f.restore(archived.archivePath, [
+    "--slug",
+    "dependency-restored",
+  ]);
+  assert.equal(restored.exit, 0, JSON.stringify(restored));
+  assert.deepEqual(readEvents(restored.ledgerDir), before);
+  assert.deepEqual(
+    loadLedgerState(restored.ledgerDir).tasks.get(source.id).dependsOn,
+    [dependency.id],
+  );
+});
+
 test("verified archive preserves multisegment history, pending work, old objects and empty folders across renamed restores", async (t) => {
   const f = await fixture(t);
   await importPreset({
@@ -130,13 +162,24 @@ test("verified archive preserves multisegment history, pending work, old objects
   const deliverable = join(f.root, "deliverable");
   mkdirSync(deliverable);
   writeFileSync(join(deliverable, "index.md"), "Historical draft\n");
+  const directive = await addDirective({
+    ledgerDir: f.ledger,
+    taskId: task.id,
+    text: "Historical guidance",
+  });
   const first = await proposeStage({
     ledgerDir: f.ledger,
     taskId: task.id,
     stageId: "review",
     role: "dev",
     fromDir: deliverable,
+    ackDirectiveSeq: directive.seq,
   });
+  const retirement = await retireDirective({
+    ledgerDir: f.ledger,
+    id: directive.id,
+  });
+  const beforeRetired = loadLedgerState(f.ledger);
   await transact(
     f.ledger,
     () => ({ events: [{ type: "runner.paused", actor: "silvermoon" }] }),
@@ -181,6 +224,16 @@ test("verified archive preserves multisegment history, pending work, old objects
   assert.deepEqual(listFiles(join(renamed.ledgerDir, "events")), before);
   assert.deepEqual(readdirSync(join(renamed.ledgerDir, "snapshots")), []);
   assert.equal(loadLedgerState(renamed.ledgerDir).project.slug, "new-name");
+  const replayed = loadLedgerState(renamed.ledgerDir);
+  assert.deepEqual(replayed.directives, beforeRetired.directives);
+  assert.deepEqual(
+    replayed.directiveWatermarks,
+    beforeRetired.directiveWatermarks,
+  );
+  assert.equal(
+    replayed.directives.get(directive.id).retiredSeq,
+    retirement.retiredSeq,
+  );
   assert.equal(
     (await transact(renamed.ledgerDir, () => ({}))).state.project.slug,
     "new-name",

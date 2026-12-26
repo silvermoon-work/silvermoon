@@ -24,8 +24,15 @@ const prompt = composeDispatchPrompt(pkt);
 const res = await launchHarness("codex", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
   model: pkt.model,
-  args: (modelArgs) => ["exec", ...modelArgs, prompt],
+  args: (modelArgs, outputArgs) => [
+    "exec",
+    ...outputArgs,
+    ...modelArgs,
+    prompt,
+  ],
   stdinArgs: ["exec", "-"],
+  structured: ["--json"],
+  helpArgs: ["exec"],
   prompt,
 });
 

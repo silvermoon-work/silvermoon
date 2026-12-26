@@ -20,8 +20,17 @@ import {
 } from "./bundle.mjs";
 import { recommendModel, readUserConfig } from "./config.mjs";
 import { assertDispatchSource } from "./dispatch-source.mjs";
+import {
+  assertActiveDispatch,
+  clearActiveDispatch,
+} from "./active-dispatch.mjs";
 import { makeError } from "./errors.mjs";
-import { isLedgerInitialized, loadLedgerState, transact } from "./events.mjs";
+import {
+  isLedgerInitialized,
+  loadLedgerState,
+  readEventsAfter,
+  transact,
+} from "./events.mjs";
 import {
   copyDirSync,
   resolveBoundObject,
@@ -34,13 +43,30 @@ import { readObjectIndex, writeObjectIndex } from "./object-index.mjs";
 import { publishObjectViews } from "./object-views.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
+  assertMasterTaskPriority,
+  DEFAULT_TASK_PRIORITY,
+  validateTaskPriority,
+} from "./task-priority.mjs";
+import {
+  assertDependencyTargets,
   assertTaskNotClosed,
+  currentStageIndex,
+  currentWorkerAction,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
+  getIncompleteDependencies,
+  getMaxRelevantDirectiveSeq,
   getNearestActiveUpstreamConsensusId,
+  getRetirableDirective,
+  isCanonicalTaskId,
   isStageConsensusValid,
+  stageReopenInfo,
+  validateBlockTarget,
+  validateStageReason,
   isTerminalStatus,
   parseTaskResolution,
+  requireEditableDependencyTask,
+  validateTaskPriorityChange,
 } from "./tower.mjs";
 import {
   detectJointDependencyCycle,
@@ -52,20 +78,6 @@ import {
   validateRoleId,
   validateTowerSpec,
 } from "./validate.mjs";
-
-function getMaxRelevantDirectiveSeq(state, taskId, role) {
-  let maxSeq = 0;
-  for (const d of state.directives.values()) {
-    const scopeMatch =
-      d.scope === "project" ||
-      (d.scope === "task" && d.taskId === String(taskId));
-    const roleMatch = !d.role || d.role === role;
-    if (scopeMatch && roleMatch && d.seq > maxSeq) {
-      maxSeq = d.seq;
-    }
-  }
-  return maxSeq;
-}
 
 function assertWaitForChildrenGate(state, task, stageIdx) {
   const blockingChildren = getBlockingChildren(state._raw, task.id);
@@ -117,7 +129,7 @@ function resolveValidatedAckDirectiveSeq(
         requiredWatermark > maxRelevant
           ? "INVALID_DIRECTIVE_ACK"
           : "STALE_DISPATCH",
-        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match current latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+        `Dispatch directiveWatermarkSeq=${requiredWatermark} does not match latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
         { requiredWatermark, maxRelevant },
       );
     }
@@ -127,7 +139,7 @@ function resolveValidatedAckDirectiveSeq(
       Number(ackDirectiveSeq) !== requiredWatermark
     ) {
       throw makeError(
-        "FORBIDDEN",
+        "INVALID_DIRECTIVE_ACK",
         `Cannot override Runner directiveWatermarkSeq=${requiredWatermark} with --ack-directives ${ackDirectiveSeq}.`,
         {
           requiredWatermark,
@@ -152,7 +164,7 @@ function resolveValidatedAckDirectiveSeq(
   if (num > maxRelevant) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `--ack-directives ${num} exceeds latest visible directive seq=${maxRelevant} for (${taskId}, ${role}).`,
+      `--ack-directives ${num} exceeds latest applicable directive addition seq=${maxRelevant} for (${taskId}, ${role}).`,
       { provided: num, maxRelevant },
     );
   }
@@ -160,13 +172,9 @@ function resolveValidatedAckDirectiveSeq(
 }
 
 function assertDependenciesSettled(state, task, isDispatch = false) {
-  const incomplete = [];
-  for (const depId of task.dependsOn || []) {
-    const dep = state.tasks.get(String(depId));
-    if (!isTerminalStatus(dep?.status)) {
-      incomplete.push(`${depId}(${dep ? dep.status : "missing"})`);
-    }
-  }
+  const incomplete = getIncompleteDependencies(state, task).map(
+    (id) => `${id}(${state.tasks.get(id)?.status ?? "missing"})`,
+  );
   if (incomplete.length > 0) {
     throw makeError(
       isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
@@ -298,7 +306,7 @@ function assertDispatchPreconditions(
   if (dispatchedWatermark > actualMaxDir) {
     throw makeError(
       "INVALID_DIRECTIVE_ACK",
-      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds current latest visible directive seq=${actualMaxDir} for (${task.id}, ${role}).`,
+      `Dispatch directiveWatermarkSeq=${dispatchedWatermark} exceeds latest applicable directive addition seq=${actualMaxDir} for (${task.id}, ${role}).`,
       { dispatchedWatermark, actualMaxDir },
     );
   }
@@ -419,9 +427,34 @@ function parseRenameMap(renames = []) {
     }
     const oldId = entry.slice(0, idx).trim();
     const newId = entry.slice(idx + 1).trim();
+    if (!oldId || !newId) {
+      throw new Error(
+        `Invalid --rename "${entry}". Expected format: oldId=newId.`,
+      );
+    }
+    if (map.has(oldId) && map.get(oldId) !== newId) {
+      throw new Error(`Conflicting --rename targets for "${oldId}".`);
+    }
     map.set(oldId, newId);
   }
   return map;
+}
+
+function resolvePresetTargets(sourceIds, renameMap, entity) {
+  const sourcesByTarget = new Map();
+  return sourceIds.map((sourceId) => {
+    const renamed = renameMap.get(sourceId) || sourceId;
+    const targetId = entity === "role" ? validateRoleId(renamed) : renamed;
+    if (sourcesByTarget.has(targetId)) {
+      const previous = sourcesByTarget.get(targetId);
+      throw makeError(
+        "PRESET_CONFLICT",
+        `Conflicting --rename targets: preset ${entity} IDs "${previous}" and "${sourceId}" both target "${targetId}". Give each ${entity} a distinct target ID.`,
+      );
+    }
+    sourcesByTarget.set(targetId, sourceId);
+    return { sourceId, targetId };
+  });
 }
 
 function remapTowerRoles(rawSpec, roleRenameMap) {
@@ -557,24 +590,39 @@ async function importPresetImpl({
   }
 
   const renameMap = parseRenameMap(renames);
+  const presetIds = new Set([...(pack.roles || []), ...(pack.templates || [])]);
+  for (const id of renameMap.keys()) {
+    if (!presetIds.has(id)) {
+      throw new Error(
+        `Unknown --rename source "${id}". Use an ID from the preset.`,
+      );
+    }
+  }
+  const roleTargets = resolvePresetTargets(pack.roles || [], renameMap, "role");
+  const templateTargets = resolvePresetTargets(
+    pack.templates || [],
+    renameMap,
+    "template",
+  );
   const roleDirectories = validatePresetRoleTrees(presetDir);
-  for (const rId of pack.roles || []) {
-    if (!roleDirectories.has(rId)) {
-      throw new Error(`Missing preset role directory: ${JSON.stringify(rId)}.`);
+  for (const { sourceId } of roleTargets) {
+    if (!roleDirectories.has(sourceId)) {
+      throw new Error(
+        `Missing preset role directory: ${JSON.stringify(sourceId)}.`,
+      );
     }
   }
   const stagedRoles = [];
-  for (const rId of pack.roles || []) {
-    const rDir = join(presetDir, "roles", rId);
+  for (const { sourceId, targetId } of roleTargets) {
+    const rDir = join(presetDir, "roles", sourceId);
     ensureValidBundle(rDir, {
-      fallbackTitle: `Role: ${rId}`,
+      fallbackTitle: `Role: ${sourceId}`,
       fallbackEntry: "index.md",
     });
     const obj = await storeObject(absLedger, rDir);
-    const targetId = validateRoleId(renameMap.get(rId) || rId);
     const meta = readRoleFromDir(rDir, { id: targetId });
     stagedRoles.push({
-      sourceId: rId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -583,22 +631,24 @@ async function importPresetImpl({
   }
 
   const stagedTemplates = [];
-  for (const tId of pack.templates || []) {
-    if (typeof tId !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(tId))
+  for (const { sourceId, targetId } of templateTargets) {
+    if (
+      typeof sourceId !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]*$/i.test(sourceId)
+    )
       throw new Error(
-        `Invalid preset template directory: ${JSON.stringify(tId)}.`,
+        `Invalid preset template directory: ${JSON.stringify(sourceId)}.`,
       );
-    const tDir = join(presetDir, "templates", tId);
+    const tDir = join(presetDir, "templates", sourceId);
     ensureValidBundle(tDir, {
-      fallbackTitle: `Template: ${tId}`,
+      fallbackTitle: `Template: ${sourceId}`,
       fallbackEntry: "template.json",
       contentType: "application/json",
     });
     const obj = await storeObject(absLedger, tDir);
-    const targetId = renameMap.get(tId) || tId;
     const meta = readTemplateFromDir(tDir, { id: targetId });
     stagedTemplates.push({
-      sourceId: tId,
+      sourceId,
       targetId,
       cid: obj.cid,
       objectDir: obj.objectDir,
@@ -608,14 +658,6 @@ async function importPresetImpl({
   const presetObj = await storeObject(absLedger, presetDir, {
     bundle: existsSync(join(presetDir, ".bundle.yaml")),
   });
-  for (const staged of [stagedRoles, stagedTemplates]) {
-    if (new Set(staged.map(({ targetId }) => targetId)).size !== staged.length)
-      throw makeError(
-        "PRESET_CONFLICT",
-        "Preset rename maps more than one bundle to the same destination.",
-      );
-  }
-
   const { events, result } = await publishObjectViews(
     absLedger,
     async (state) => {
@@ -712,7 +754,10 @@ async function importPresetImpl({
           }
         }
         const remapped = remapTowerRoles(st.meta.rawSpec, renameMap);
-        const towerSpec = normalizeTowerSpec(remapped, { templateCid: st.cid });
+        const towerSpec = normalizeTowerSpec(remapped, {
+          templateCid: st.cid,
+          roleRenameMap: renameMap,
+        });
         await validateTowerSpec(towerSpec, {
           roles: mergedRoles,
           ledgerDir: absLedger,
@@ -1102,6 +1147,7 @@ async function createTaskImpl({
   kind = "task",
   description = "",
   tags = [],
+  priority,
   parentId = null,
   blocksParent = true,
   dependsOn = [],
@@ -1119,6 +1165,11 @@ async function createTaskImpl({
   }
   const effectiveActivate = isWorker ? false : Boolean(activate);
   const initialTags = normalizeTaskTags(tags);
+  const effectivePriority =
+    priority === undefined
+      ? DEFAULT_TASK_PRIORITY
+      : validateTaskPriority(priority);
+  if (priority !== undefined) assertMasterTaskPriority(actor, isWorker);
 
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
@@ -1151,12 +1202,12 @@ async function createTaskImpl({
 
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
-        throw new Error(`Unknown dependency task "${dep}".`);
+        throw new Error(`Unknown dependency task "${dep}" (--depends-on).`);
       }
     }
     for (const rel of relatedTo) {
       if (!state.tasks.has(String(rel))) {
-        throw new Error(`Unknown related task "${rel}".`);
+        throw new Error(`Unknown related task "${rel}" (--related).`);
       }
     }
 
@@ -1207,6 +1258,7 @@ async function createTaskImpl({
             kind,
             description,
             tags: initialTags,
+            ...(priority === undefined ? {} : { priority }),
             parentId: candidateTask.parentId,
             blocksParent: candidateTask.blocksParent,
             dependsOn: candidateTask.dependsOn,
@@ -1223,6 +1275,7 @@ async function createTaskImpl({
         id,
         title: String(title).trim(),
         tags: initialTags,
+        priority: effectivePriority,
         status: effectiveActivate ? "active" : "backlog",
         hasTower: Boolean(resolvedTower),
       },
@@ -1238,6 +1291,34 @@ async function createTaskImpl({
   });
 
   return { ...result, seq: events[0].seq };
+}
+
+export async function setTaskPriority({
+  ledgerDir,
+  taskId,
+  priority,
+  actor = "silvermoon",
+  isWorker = false,
+}) {
+  assertMasterTaskPriority(actor, isWorker);
+  validateTaskPriority(priority);
+  const payload = { taskId, priority };
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = validateTaskPriorityChange(current, "silvermoon", payload);
+    return {
+      events:
+        task.priority === priority
+          ? []
+          : [{ type: "task.priority.set", actor: "silvermoon", payload }],
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    priority: state.tasks.get(taskId).priority,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
 }
 
 export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
@@ -1280,6 +1361,72 @@ export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
     ok: true,
     taskId: id,
     tags: state.tasks.get(id).tags,
+    changed: events.length > 0,
+    seq: events[0]?.seq ?? null,
+  };
+}
+
+export async function setTaskDeps({
+  ledgerDir,
+  taskId,
+  add = [],
+  remove = [],
+  clear = false,
+}) {
+  for (const [option, ids] of [
+    ["--add", add],
+    ["--remove", remove],
+  ]) {
+    if (!Array.isArray(ids) || ![...ids].every(isCanonicalTaskId)) {
+      throw new Error(
+        `${option} requires one positive decimal task ID per occurrence.`,
+      );
+    }
+  }
+  if (typeof clear !== "boolean") throw new Error("--clear must be a boolean.");
+  if (clear && (add.length || remove.length)) {
+    throw new Error("--clear cannot be combined with --add or --remove.");
+  }
+  if (!clear && !add.length && !remove.length) {
+    throw new Error("set-task-deps requires --add, --remove, or --clear.");
+  }
+  const removals = new Set(remove);
+  const conflict = add.find((id) => removals.has(id));
+  if (conflict)
+    throw new Error(`Cannot add and remove dependency "${conflict}".`);
+
+  const { events, state } = await transact(ledgerDir, (current) => {
+    const task = requireEditableDependencyTask(current, taskId);
+    assertDependencyTargets(current, taskId, new Set([...add, ...remove]));
+    const existing = new Set(task.dependsOn);
+    const dependsOn = clear
+      ? []
+      : [
+          ...new Set([
+            ...task.dependsOn.filter((id) => !removals.has(id)),
+            ...add,
+          ]),
+        ];
+    if (
+      existing.size === dependsOn.length &&
+      dependsOn.every((id) => existing.has(id))
+    ) {
+      return { events: [] };
+    }
+    return {
+      events: [
+        {
+          type: "task.dependencies.updated",
+          actor: "silvermoon",
+          payload: { taskId, dependsOn },
+        },
+      ],
+    };
+  });
+  return {
+    ok: true,
+    taskId,
+    dependsOn: state.tasks.get(taskId).dependsOn,
     changed: events.length > 0,
     seq: events[0]?.seq ?? null,
   };
@@ -1621,6 +1768,24 @@ export async function addDirective({
   };
 }
 
+export async function retireDirective({ ledgerDir, id }) {
+  const {
+    events: [event],
+  } = await transact(resolve(ledgerDir), (state) => {
+    const directive = getRetirableDirective(state, id);
+    return {
+      events: [
+        {
+          type: "directive.retired",
+          actor: "silvermoon",
+          payload: { id: directive.id, addedSeq: directive.seq },
+        },
+      ],
+    };
+  });
+  return { ...event.payload, retiredSeq: event.seq };
+}
+
 export async function pauseRunner({ ledgerDir, reason = null }) {
   const absLedger = resolve(ledgerDir);
   const { events } = await transact(absLedger, () => ({
@@ -1637,6 +1802,27 @@ export async function resumeRunner({ ledgerDir }) {
     events: [{ type: "runner.resumed", actor: "silvermoon", payload: {} }],
   }));
   return { paused: false, seq: events[0].seq };
+}
+
+export async function setRunnerConcurrency({ ledgerDir, concurrency }) {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw Object.assign(
+      new Error("Runner concurrency must be in 1..9007199254740991."),
+      {
+        code: "INVALID_ARGUMENT",
+      },
+    );
+  }
+  const { events } = await transact(resolve(ledgerDir), () => ({
+    events: [
+      {
+        type: "runner.concurrency.set",
+        actor: "silvermoon",
+        payload: { concurrency },
+      },
+    ],
+  }));
+  return { concurrency, seq: events[0].seq };
 }
 
 // ============================================================================
@@ -1690,14 +1876,28 @@ export async function configureTower({
     }
 
     const stageIds = new Set(task.tower.stages.map((s) => s.stageId));
-    for (const sId of [...skip, ...enable]) {
-      if (!stageIds.has(sId)) {
-        throw new Error(`Unknown stage "${sId}" on task ${task.id}.`);
+    for (const [option, stages] of [
+      ["--skip", skip],
+      [monotonicOnly ? "--stage" : "--enable", enable],
+    ]) {
+      for (const sId of stages) {
+        if (!stageIds.has(sId)) {
+          throw new Error(
+            `${option}: Unknown stage "${sId}" on task ${task.id}.`,
+          );
+        }
       }
     }
 
     const skipSet = new Set(skip);
     const enableSet = new Set(enable);
+    const overlap = [...skipSet].filter((id) => enableSet.has(id));
+    if (overlap.length > 0) {
+      throw makeError(
+        "INVALID_ARGUMENT",
+        `--skip and --enable cannot both include the same stage: ${overlap.map((id) => JSON.stringify(id)).join(", ")}. Choose one option per stage.`,
+      );
+    }
     const simulated = taskStagesToSpec(task).map((s) => ({
       ...s,
       skipped: skipSet.has(s.id)
@@ -1766,10 +1966,16 @@ export async function setStageApprovers({
 
     const simulated = taskStagesToSpec(task);
     simulated[idx].approvers = nextApprovers;
-    await validateTowerSpec(
-      { stages: simulated },
-      { roles: st.roles, ledgerDir: absLedger },
-    );
+    try {
+      await validateTowerSpec(
+        { stages: simulated },
+        { roles: st.roles, ledgerDir: absLedger },
+      );
+    } catch (error) {
+      const option = addOnly ? "--approver" : "--approvers";
+      error.message = `${option}: ${error.message}`;
+      throw error;
+    }
 
     // If reducing approvers would auto-reach consensus on a waitForChildren stage, enforce gate!
     if (stage.currentProposalId !== null) {
@@ -1971,6 +2177,231 @@ export async function updateStage({
 // 6. SubmitProposal
 // ============================================================================
 
+function assertStageDispatchAvailable(ledgerDir, task, pre) {
+  if (!pre) return;
+  if (
+    task.stageBlock?.dispatchId === pre.dispatchId ||
+    (pre.dispatchStartSeq !== undefined &&
+      readEventsAfter(ledgerDir, pre.dispatchStartSeq).some(
+        (ev) =>
+          ev.type === "stage.blocked" &&
+          ev.payload.taskId === task.id &&
+          ev.payload.dispatchId === pre.dispatchId,
+      ))
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "This dispatch already reported a block.",
+    );
+  }
+}
+
+function assertCurrentWorkerDispatch(state, pre) {
+  assertDispatchSource(state, pre);
+  const task = state.tasks.get(pre.taskId);
+  const idx = currentStageIndex(task);
+  const stage = task.tower?.stages[idx];
+  if (
+    !stage ||
+    stage.stageId !== pre.stageId ||
+    task.stageBlock ||
+    currentWorkerAction(task, idx, pre.role) !== pre.action
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "The dispatched action is no longer available.",
+    );
+  }
+  assertDispatchPreconditions(
+    state,
+    task,
+    stage,
+    idx,
+    pre.action,
+    pre.role,
+    pre,
+  );
+  assertDependenciesSettled(state, task, true);
+  assertWaitForChildrenGate(state, task, idx);
+  return { task, idx, stage };
+}
+
+const STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
+
+function eventsSinceDispatch(ledgerDir, pre) {
+  return readEventsAfter(ledgerDir, pre.dispatchStartSeq).filter(
+    (ev) =>
+      ev.payload.taskId === pre.taskId && ev.payload.stageId === pre.stageId,
+  );
+}
+
+function dispatchEventPayload(pre, stage) {
+  const { taskId, stageId, action, role, dispatchId, dispatchEpoch } = pre;
+  return {
+    taskId,
+    stageId,
+    action,
+    role,
+    dispatchId,
+    dispatchEpoch,
+    proposalId: stage.currentProposalId,
+  };
+}
+
+export async function blockStage({
+  ledgerDir,
+  taskId,
+  stageId,
+  role,
+  dispatchPreconditions: pre,
+  reason,
+  targetStageId = null,
+}) {
+  validateStageReason(reason);
+  if (
+    !pre ||
+    pre.taskId !== taskId ||
+    pre.stageId !== stageId ||
+    pre.role !== role
+  ) {
+    throw makeError(
+      "STALE_DISPATCH",
+      "block-stage requires the Worker's own active Runner dispatch.",
+    );
+  }
+  const { events, result } = await transact(ledgerDir, (state) => {
+    assertActiveDispatch(ledgerDir, state, taskId, pre);
+    const { task, idx, stage } = assertCurrentWorkerDispatch(state, pre);
+    validateBlockTarget(task, idx, targetStageId);
+    if (
+      eventsSinceDispatch(ledgerDir, pre).some(
+        (ev) => STAGE_RESULTS.includes(ev.type) || ev.type === "stage.blocked",
+      )
+    ) {
+      throw makeError(
+        "STALE_DISPATCH",
+        "The stage has progressed since dispatch.",
+      );
+    }
+    return {
+      events: [
+        {
+          type: "stage.blocked",
+          actor: role,
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            reason,
+            targetStageId,
+          },
+        },
+      ],
+      result: { taskId, stageId, action: pre.action, targetStageId },
+    };
+  });
+  return { ...result, blockSeq: events[0].seq };
+}
+
+export async function settleWorkerDispatch({
+  ledgerDir,
+  preconditions: pre,
+  ownerToken,
+  diagnostic,
+  exitCode,
+  signal,
+  onExit,
+}) {
+  const { result } = await transact(ledgerDir, (state) => {
+    clearActiveDispatch(ledgerDir, pre.taskId, pre.dispatchId, ownerToken);
+    onExit?.();
+    const stageEvents = eventsSinceDispatch(ledgerDir, pre);
+    const matched = stageEvents.find(
+      (ev) =>
+        ev.payload.dispatchId === pre.dispatchId &&
+        (ev.type === "stage.blocked" ||
+          (pre.action === "propose"
+            ? ev.type === "stage.proposed"
+            : ["stage.approved", "stage.rejected"].includes(ev.type))),
+    );
+    if (matched) {
+      return {
+        result: {
+          outcome: matched.type === "stage.blocked" ? "blocked" : "completed",
+          matchedEvent: { seq: matched.seq, type: matched.type },
+        },
+      };
+    }
+    const stale = { result: { outcome: "stale", matchedEvent: null } };
+    if (
+      diagnostic.stale ||
+      stageEvents.some(
+        (ev) =>
+          STAGE_RESULTS.includes(ev.type) ||
+          ev.payload.dispatchId === pre.dispatchId,
+      )
+    )
+      return stale;
+    let stage;
+    try {
+      ({ stage } = assertCurrentWorkerDispatch(state, pre));
+    } catch (error) {
+      if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+        return stale;
+      throw error;
+    }
+    const outcome = diagnostic.blocked ? "blocked" : "failed";
+    return {
+      events: [
+        {
+          type: "stage.dispatch.failed",
+          actor: "silvermoon",
+          payload: {
+            ...dispatchEventPayload(pre, stage),
+            outcome,
+            exitCode,
+            signal,
+          },
+        },
+      ],
+      result: { outcome, matchedEvent: null },
+    };
+  });
+  return result;
+}
+
+export async function reopenStage({ ledgerDir, taskId, stageId, reason }) {
+  validateStageReason(reason);
+  if (!isCanonicalTaskId(taskId))
+    throw makeError("INVALID_ARGUMENT", "Invalid task ID.");
+  const { events, state, result } = await transact(ledgerDir, (st) => {
+    const task = st.tasks.get(taskId);
+    const { index, ...references } = stageReopenInfo(task, stageId);
+    return {
+      events: [
+        {
+          type: "task.stage.reopened",
+          actor: "silvermoon",
+          payload: { taskId, stageId, reason, ...references },
+        },
+      ],
+      result: {
+        blockSeq: references.blockSeq,
+        invalidatedStageIds: task.tower.stages
+          .slice(index)
+          .map((s) => s.stageId),
+      },
+    };
+  });
+  const { status, dispatchEpoch } = state.tasks.get(taskId);
+  return {
+    taskId,
+    stageId,
+    seq: events[0].seq,
+    status,
+    dispatchEpoch,
+    ...result,
+  };
+}
+
 async function proposeStageImpl({
   ledgerDir,
   role,
@@ -2034,6 +2465,7 @@ async function proposeStageImpl({
       role,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     // Re-check all dependsOn tasks are completed inside the transaction
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
@@ -2179,6 +2611,7 @@ export async function approveStage({
       approver,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
@@ -2319,6 +2752,7 @@ export async function rejectStage({
       approver,
       dispatchPreconditions,
     );
+    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
     assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 

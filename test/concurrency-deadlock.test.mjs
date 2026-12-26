@@ -17,6 +17,7 @@ import {
   closeTask,
   computeNextAction,
   createTask,
+  detectJointDependencyCycle,
   getContextFilePath,
   getLedgerLockPath,
   importPreset,
@@ -28,6 +29,7 @@ import {
   readEvents,
   retireRole,
   setRoleModel,
+  setTaskDeps,
   updateStage,
   updateWiki,
   withExclusiveLock,
@@ -128,6 +130,181 @@ function assertCliCode(result, code) {
   assert.notEqual(result.status, 0, result.out);
   assert.equal(JSON.parse(result.err).code, code, result.err);
 }
+
+describe("dependency edit graphs and transaction races", () => {
+  it("reports closed paths in wait order and only replaces explicit edges", async () => {
+    const { ledgerDir, create, cli, state } =
+      await closureFixture("dep-cycles");
+    const a = await create("Source");
+    const b = await create("Direct", { dependsOn: [a.id] });
+    const c = await create("Indirect", { dependsOn: [b.id] });
+    const child = await create("Blocking", { parentId: a.id });
+    const nonBlocking = await create("Nonblocking", {
+      parentId: a.id,
+      blocksParent: false,
+      relatedTo: [a.id],
+    });
+    const edit = (taskId, ...args) =>
+      cli(["set-task-deps", "--task", taskId, ...args]);
+    assert.equal((await edit(a.id, "--add", child.id)).status, 0);
+
+    const expectCycle = async (source, args, path) => {
+      const before = state();
+      const result = await edit(source, ...args);
+      assertCliCode(result, "DEPENDENCY_CYCLE");
+      const error = JSON.parse(result.err);
+      assert.deepEqual(error.details.cycle, path);
+      assert.ok(error.error.includes(path.join(" -> ")));
+      assert.equal(state().latestSeq, before.latestSeq);
+      assert.deepEqual(state().tasks, before.tasks);
+    };
+    await expectCycle(a.id, ["--add", b.id], [a.id, b.id, a.id]);
+    await expectCycle(
+      a.id,
+      ["--remove", child.id, "--add", c.id],
+      [a.id, c.id, b.id, a.id],
+    );
+    assert.equal((await edit(a.id, "--remove", child.id)).status, 0);
+    await expectCycle(child.id, ["--add", a.id], [child.id, a.id, child.id]);
+    assert.equal((await edit(nonBlocking.id, "--add", a.id)).status, 0);
+
+    const old = await create("Old dependency");
+    const leaf = await create("New leaf");
+    const replacement = await create("Replacement", { dependsOn: [leaf.id] });
+    await setTaskDeps({ ledgerDir, taskId: a.id, add: [old.id] });
+    const seq = state().latestSeq;
+    const mixed = await edit(a.id, "--remove", old.id, "--add", replacement.id);
+    assert.equal(mixed.status, 0, mixed.err);
+    assert.deepEqual(
+      readEvents(ledgerDir)
+        .slice(seq)
+        .map(({ type, payload }) => ({ type, payload })),
+      [
+        {
+          type: "task.dependencies.updated",
+          payload: { taskId: a.id, dependsOn: [replacement.id] },
+        },
+      ],
+    );
+  });
+
+  it("serializes concurrent writers without closing a cycle or losing compatible additions", async () => {
+    const { ledgerDir, create, cli, state, next } =
+      await closureFixture("dep-races");
+    const a = await create("A");
+    const b = await create("B");
+    const x = await create("X");
+    const y = await create("Y");
+    const add = (source, target) =>
+      cli(["set-task-deps", "--task", source.id, "--add", target.id]);
+    let seq = state().latestSeq;
+    const cycle = await Promise.all([add(a, b), add(b, a)]);
+    assert.equal(cycle.filter((r) => r.status === 0).length, 1);
+    assertCliCode(
+      cycle.find((r) => r.status !== 0),
+      "DEPENDENCY_CYCLE",
+    );
+    assert.equal(state().latestSeq, seq + 1);
+    assert.equal(
+      detectJointDependencyCycle(state().tasks.values()).hasCycle,
+      false,
+    );
+
+    seq = state().latestSeq;
+    const compatible = await Promise.all([add(a, x), add(a, y)]);
+    for (const result of compatible) assert.equal(result.status, 0, result.err);
+    assert.equal(state().latestSeq, seq + 2);
+    assert.deepEqual(
+      state()
+        .tasks.get(a.id)
+        .dependsOn.filter((id) => id !== b.id)
+        .sort(),
+      [x.id, y.id],
+    );
+
+    for (const terminal of ["closed", "completed"]) {
+      const source = await create(`Race to ${terminal}`, {
+        towerJson: closureTower(),
+        activate: true,
+      });
+      if (terminal === "completed") {
+        await proposeStage({
+          ledgerDir,
+          taskId: source.id,
+          stageId: "work",
+          role: "pm",
+          fromDir: makeDraft(join(tmpRoot, "dep-race-approval"), "Evidence"),
+        });
+      }
+      const dispatch = (await next()).parallelizable.find(
+        (pkt) => pkt.taskId === source.id,
+      );
+      const complete =
+        terminal === "closed"
+          ? cli(
+              [
+                "close-task",
+                "--task",
+                source.id,
+                "--resolution",
+                "obsolete",
+                "--reason",
+                "-",
+              ],
+              { input: "Race to close" },
+            )
+          : cli(
+              [
+                "worker",
+                "--as",
+                "arch",
+                "approve-stage",
+                "--task",
+                source.id,
+                "--stage",
+                "work",
+              ],
+              { dispatch },
+            );
+      const [ended, updated] = await Promise.all([complete, add(source, x)]);
+      if (updated.status !== 0) {
+        assertCliCode(updated, "INVALID_STATE");
+        assert.equal(ended.status, 0, ended.err);
+        assert.equal(state().tasks.get(source.id).status, terminal);
+        assert.deepEqual(state().tasks.get(source.id).dependsOn, []);
+      } else {
+        assert.deepEqual(state().tasks.get(source.id).dependsOn, [x.id]);
+        if (terminal === "completed") {
+          assertCliCode(ended, "STALE_DISPATCH");
+          assert.equal(state().tasks.get(source.id).status, "active");
+        } else {
+          assert.equal(ended.status, 0, ended.err);
+          const events = readEvents(ledgerDir);
+          const update = events.find(
+            (ev) => ev.seq === JSON.parse(updated.out).seq,
+          );
+          const closure = events.find(
+            (ev) =>
+              ev.type === "task.closed" && ev.payload.taskId === source.id,
+          );
+          assert.ok(update.seq < closure.seq);
+        }
+      }
+    }
+  });
+
+  it("detects cycles at the end of a 2,000-task chain", () => {
+    const tasks = Array.from({ length: 2000 }, (_, i) => ({
+      id: String(i + 1),
+      dependsOn: i === 1999 ? [] : [String(i + 2)],
+    }));
+    assert.equal(detectJointDependencyCycle(tasks).hasCycle, false);
+    tasks.at(-1).dependsOn = ["1"];
+    const { cycle } = detectJointDependencyCycle(tasks);
+    assert.equal(cycle.length, 2001);
+    assert.equal(cycle[0], cycle.at(-1));
+  });
+});
 
 describe("closure dispatch and transaction boundaries", () => {
   it("TC-D1–D3: stale proposes, reviews, auxiliary Worker writes and context publication leave no changes", async () => {

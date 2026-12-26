@@ -1,0 +1,40 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "silvermoon-directive-persistence-v1",
+  "version": "1.0.0",
+  "description": "Grades the actual new reply example, not just prompt visibility.",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["silvermoon-directive-persistence-v1"],
+  "dimensions": [
+    {
+      "id": "chain",
+      "label": "Ledger continuity and proposal chain",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "isolation",
+      "label": "Separate model containers and no context carry-over",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "first",
+      "label": "Initial output follows preference",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "prompt",
+      "label": "Original directive remains active",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "reply",
+      "label": "Published reply follows preference",
+      "type": "boolean",
+      "gate": true
+    }
+  ]
+}

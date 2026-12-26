@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   addDirective,
+  approveStage,
   applyEventToRawState,
   closeTask,
   computeNextAction,
@@ -22,15 +29,22 @@ import {
   listSnapshots,
   matchesTaskFocus,
   normalizeTowerSpec,
+  pauseRunner,
   proposeStage,
   readEvents,
   reduceEvents,
+  rejectStage,
   resolveObject,
+  resumeRunner,
   retireRole,
   serializeRawState,
   setRoleModel,
+  setRunnerConcurrency,
   setStageApprovers,
+  setTaskDeps,
+  setTaskPriority,
   tagTask,
+  transact,
   updateStage,
   validateRoleId,
   validateTowerSpec,
@@ -50,6 +64,560 @@ function makeDraft(dir, text) {
   writeFileSync(join(dir, "index.md"), `# Deliverable\n\n${text}\n`, "utf8");
   return dir;
 }
+
+it("replays project concurrency across old snapshots, settings and pause transitions", async () => {
+  const ledgerDir = join(tmpRoot, "runner-settings");
+  await initProject({
+    ledgerDir,
+    slug: "runner-settings",
+    goal: "Replay settings",
+  });
+  await createTask({ ledgerDir, title: "Historical task" });
+  const historical = loadLedgerState(ledgerDir);
+  const oldSnapshot = serializeRawState(historical._raw);
+  delete oldSnapshot.runner.concurrencySetting;
+  assert.deepEqual(reduceEvents([], oldSnapshot), historical);
+  assert.equal(historical.runner.concurrencySetting, null);
+  await setRunnerConcurrency({ ledgerDir, concurrency: 4 });
+  await pauseRunner({ ledgerDir, reason: "maintenance" });
+  const paused = loadLedgerState(ledgerDir);
+  const first = await setRunnerConcurrency({ ledgerDir, concurrency: 2 });
+  const second = await setRunnerConcurrency({ ledgerDir, concurrency: 2 });
+  const current = loadLedgerState(ledgerDir);
+  assert.equal(second.seq, first.seq + 1);
+  assert.deepEqual(current.runner, {
+    ...paused.runner,
+    concurrencySetting: { value: 2, seq: second.seq },
+  });
+  for (const key of ["tasks", "directives", "directiveWatermarks"]) {
+    assert.deepEqual(current[key], historical[key]);
+  }
+  await resumeRunner({ ledgerDir });
+  const events = readEvents(ledgerDir);
+  const full = reduceEvents(events);
+  assert.equal(full.runner.paused, false);
+  assert.deepEqual(
+    full.runner.concurrencySetting,
+    current.runner.concurrencySetting,
+  );
+  for (let i = 0; i <= events.length; i++) {
+    const snapshot = serializeRawState(reduceEvents(events.slice(0, i))._raw);
+    assert.deepEqual(reduceEvents(events.slice(i), snapshot), full);
+  }
+  assert.deepEqual(
+    reduceEvents(events.slice(oldSnapshot.seq), oldSnapshot),
+    full,
+  );
+  const example = events.find((event) => event.seq === first.seq);
+  assert.throws(
+    () => reduceEvents([{ ...example, actor: "dev" }]),
+    /Invalid runner.concurrency.set/,
+  );
+  for (const concurrency of [null, "2", 0, -1, 2.5, 2 ** 53]) {
+    assert.throws(
+      () => reduceEvents([{ ...example, payload: { concurrency } }]),
+      /Invalid runner.concurrency.set/,
+    );
+    await assert.rejects(setRunnerConcurrency({ ledgerDir, concurrency }), {
+      code: "INVALID_ARGUMENT",
+    });
+  }
+  const badSnapshot = serializeRawState(full._raw);
+  badSnapshot.runner.concurrencySetting.seq = badSnapshot.seq + 1;
+  assert.throws(
+    () => deserializeRawState(badSnapshot),
+    /Invalid runner concurrency setting in snapshot/,
+  );
+  assert.deepEqual(readEvents(ledgerDir), events);
+});
+
+describe("Task priority event sourcing and planning", () => {
+  const tower = (approvers = [], extras = []) => ({
+    stages: [
+      { id: "work", deliverable: "work", proposer: "pm", approvers },
+      ...extras,
+    ],
+  });
+
+  async function setup(name) {
+    const ledgerDir = join(tmpRoot, name);
+    await initProject({ ledgerDir, slug: name, goal: "Priority tests" });
+    return {
+      ledgerDir,
+      add: (title, options) => createTask({ ledgerDir, title, ...options }),
+      change: (taskId, priority, options) =>
+        setTaskPriority({ ledgerDir, taskId, priority, ...options }),
+      state: () => loadLedgerState(ledgerDir),
+      events: () => readEvents(ledgerDir),
+    };
+  }
+
+  it("TP-A01–A04, A06–A07: validates writes and replays history and old snapshots", async () => {
+    const f = await setup("priority-replay");
+    const levels = ["urgent", "high", "normal", "low", undefined];
+    const [urgent, , normal, , old] = await Promise.all(
+      levels.map((priority) => f.add(`Task ${priority}`, { priority })),
+    );
+    for (const [index, priority] of levels.entries()) {
+      const event = f
+        .events()
+        .find((ev) => ev.payload.title === `Task ${priority}`);
+      assert.equal(
+        Object.hasOwn(event.payload, "priority"),
+        priority !== undefined,
+      );
+      assert.equal(event.payload.priority, priority);
+      assert.equal(
+        f.state().tasks.get(event.payload.id).priority,
+        priority ?? "normal",
+        String(index),
+      );
+    }
+    const before = f.state();
+    const oldSnapshot = serializeRawState(before._raw);
+    const oldEntry = oldSnapshot.tasks.find(([id]) => id === old.id)[1];
+    delete oldEntry.priority;
+    assert.equal(
+      deserializeRawState(oldSnapshot).tasks.get(old.id).priority,
+      "normal",
+    );
+    assert.equal(
+      before.tasks.get(normal.id).priority,
+      before.tasks.get(old.id).priority,
+    );
+    const originalEvents = f.events();
+    const taskDir = join(f.ledgerDir, "tasks");
+    const originalTaskDirs = readdirSync(taskDir).sort();
+    assert.equal(
+      originalEvents.filter((ev) => ev.type === "task.priority.set").length,
+      0,
+    );
+    for (const priority of ["HIGH", " high ", "", 1, "p0", "medium", null]) {
+      const error = {
+        code: "INVALID_ARGUMENT",
+        message: /urgent, high, normal, low/,
+      };
+      await assert.rejects(f.add("Invalid", { priority }), error);
+      await assert.rejects(f.change(old.id, priority), error);
+    }
+    for (const options of [{ isWorker: true }, { actor: "dev" }]) {
+      await assert.rejects(
+        f.add("Forbidden", { priority: "high", ...options }),
+        { code: "FORBIDDEN" },
+      );
+      await assert.rejects(f.change(old.id, "high", options), {
+        code: "FORBIDDEN",
+      });
+    }
+    await assert.rejects(f.change("999", "high"), { code: "TASK_NOT_FOUND" });
+    assert.equal(f.state().latestSeq, before.latestSeq);
+    assert.equal(f.state().nextTaskSeq, before.nextTaskSeq);
+    assert.deepEqual(readdirSync(taskDir).sort(), originalTaskDirs);
+    for (const priority of ["urgent", "low", "high"]) {
+      const next = await f.change(old.id, priority);
+      const event = f.events().at(-1);
+      assert.deepEqual(next, {
+        ok: true,
+        taskId: old.id,
+        priority,
+        changed: true,
+        seq: event.seq,
+      });
+      assert.equal(event.type, "task.priority.set");
+      assert.equal(event.actor, "silvermoon");
+      assert.deepEqual(event.payload, { taskId: old.id, priority });
+      assert.equal(f.state().tasks.get(old.id).updatedAt, event.ts);
+    }
+    const changed = f.state();
+    assert.deepEqual(await f.change(old.id, "high"), {
+      ok: true,
+      taskId: old.id,
+      priority: "high",
+      changed: false,
+      seq: null,
+    });
+    assert.deepEqual(f.state().tasks.get(old.id), changed.tasks.get(old.id));
+    assert.equal(f.state().latestSeq, changed.latestSeq);
+    const events = f.events();
+    assert.deepEqual(events.slice(0, originalEvents.length), originalEvents);
+    const full = reduceEvents(events);
+    assert.equal(full.tasks.get(old.id).priority, "high");
+    assert.deepEqual(
+      reduceEvents(events.slice(before.latestSeq), oldSnapshot),
+      full,
+    );
+    assert.deepEqual(reduceEvents([], serializeRawState(full._raw)), full);
+
+    const createEvent = originalEvents.find((ev) => ev.type === "task.created");
+    const changeEvent = events.at(-1);
+    for (const priority of [null, "", "critical"]) {
+      assert.throws(
+        () =>
+          reduceEvents([
+            { ...createEvent, payload: { ...createEvent.payload, priority } },
+          ]),
+        { code: "INVALID_ARGUMENT" },
+      );
+      assert.throws(
+        () =>
+          applyEventToRawState(deserializeRawState(oldSnapshot), {
+            ...changeEvent,
+            payload: { taskId: old.id, priority },
+          }),
+        { code: "INVALID_ARGUMENT" },
+      );
+      const invalidSnapshot = structuredClone(oldSnapshot);
+      invalidSnapshot.tasks.find(([id]) => id === old.id)[1].priority =
+        priority;
+      assert.throws(() => deserializeRawState(invalidSnapshot), {
+        code: "INVALID_ARGUMENT",
+      });
+    }
+    assert.throws(
+      () =>
+        reduceEvents([
+          {
+            ...createEvent,
+            actor: "dev",
+            payload: { ...createEvent.payload, priority: "high" },
+          },
+        ]),
+      { code: "FORBIDDEN" },
+    );
+    assert.throws(
+      () =>
+        applyEventToRawState(deserializeRawState(oldSnapshot), {
+          ...changeEvent,
+          actor: "dev",
+        }),
+      { code: "FORBIDDEN" },
+    );
+    assert.throws(
+      () =>
+        applyEventToRawState(deserializeRawState(oldSnapshot), {
+          ...changeEvent,
+          payload: { taskId: old.id },
+        }),
+      { code: "INVALID_ARGUMENT" },
+    );
+    await closeTask({
+      ledgerDir: f.ledgerDir,
+      taskId: urgent.id,
+      resolution: "obsolete",
+      reason: "Not needed",
+    });
+    const closedSeq = f.state().latestSeq;
+    await assert.rejects(f.change(urgent.id, "urgent"), {
+      code: "INVALID_STATE",
+      message: /closed/,
+    });
+    assert.equal(f.state().latestSeq, closedSeq);
+  });
+
+  it("TP-A03–A05, C01–C03: ranks only eligible work without changing tower or gate state", async () => {
+    const f = await setup("priority-plan");
+    const { ledgerDir } = f;
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    for (const role of ["pm", "arch", "qa"])
+      await setRoleModel({
+        ledgerDir,
+        harness: "copilot",
+        role,
+        model: "test",
+      });
+    const add = (title, priority, options) =>
+      f.add(title, {
+        priority,
+        activate: true,
+        towerJson: tower(),
+        ...options,
+      });
+    const later = {
+      id: "later",
+      deliverable: "later",
+      proposer: "pm",
+      approvers: ["qa", "arch"],
+      waitForChildren: true,
+    };
+    const earlier = await add("Normal");
+    const two = await add("High two", "high");
+    const low = await add("Low", "low");
+    const parent = await add("Urgent parent", "urgent", {
+      towerJson: tower([], [later]),
+    });
+    const child = await f.add("Blocking child", { parentId: parent.id });
+    const gate = await add("Urgent human gate", "urgent", {
+      towerJson: tower(["user"]),
+    });
+    const missing = await add("Urgent missing model", "urgent", {
+      towerJson: {
+        stages: [
+          { id: "work", deliverable: "work", proposer: "dev", approvers: [] },
+        ],
+      },
+    });
+    const done = await add("Will finish");
+    const rejected = await add("Urgent rejection limit", "urgent", {
+      towerJson: tower(["arch"]),
+    });
+    const ten = await add("High ten", "high");
+    assert.deepEqual([two.id, ten.id], ["2", "10"]);
+    const fromDir = makeDraft(
+      join(tmpRoot, "priority-plan-draft"),
+      "Priority planning",
+    );
+    const submit = (taskId, stageId = "work") =>
+      proposeStage({ ledgerDir, taskId, role: "pm", stageId, fromDir });
+    await submit(gate.id);
+    await submit(done.id);
+    const rejectedProposal = await submit(rejected.id);
+    await rejectStage({
+      ledgerDir,
+      taskId: rejected.id,
+      stageId: "work",
+      actor: "arch",
+      approver: "arch",
+      proposalId: rejectedProposal.proposalId,
+      reason: "Keep the review gate",
+    });
+    await assert.rejects(f.change(done.id, "normal"), {
+      code: "INVALID_STATE",
+      message: /completed/,
+    });
+    const plan = (state = f.state()) =>
+      computeNextAction(state, {
+        ledgerDir,
+        skillRoot,
+        adapter: "copilot",
+        maxRejections: 1,
+      });
+    const packages = (next) =>
+      next.parallelizable.map(({ taskId, stageId, action, role }) => [
+        taskId,
+        stageId,
+        action,
+        role,
+      ]);
+    const before = await plan();
+    assert.deepEqual(
+      packages(before).map(([id]) => id),
+      [parent.id, two.id, ten.id, earlier.id, low.id],
+    );
+    assert.ok(
+      before.needUserItems.some(
+        (item) => item.taskId === gate.id && item.reason === "user-approval",
+      ),
+    );
+    assert.ok(
+      before.needUserItems.some(
+        (item) =>
+          item.taskId === missing.id && item.reason === "missing-role-model",
+      ),
+    );
+    assert.ok(
+      before.needUserItems.some(
+        (item) =>
+          item.taskId === rejected.id && item.reason === "max-rejections",
+      ),
+    );
+    const reordered = f.state();
+    reordered.tasks = new Map([...reordered.tasks].reverse());
+    assert.deepEqual(packages(await plan(reordered)), packages(before));
+
+    await submit(parent.id);
+    assert.deepEqual(
+      packages(await plan()).map(([id]) => id),
+      [two.id, ten.id, earlier.id, low.id],
+    );
+    await closeTask({
+      ledgerDir,
+      taskId: child.id,
+      resolution: "obsolete",
+      reason: "Unblock parent",
+    });
+    assert.equal((await plan()).parallelizable[0].taskId, parent.id);
+    const proposal = await submit(parent.id, "later");
+    await addDirective({
+      ledgerDir,
+      scope: "task",
+      taskId: parent.id,
+      text: "Keep stage state",
+    });
+    const beforeChange = f.state();
+    for (const priority of ["low", "high", "urgent"]) {
+      const result = await f.change(parent.id, priority);
+      assert.equal(result.changed, true);
+      assert.equal(
+        f.state().tasks.get(parent.id).updatedAt,
+        f.events().at(-1).ts,
+      );
+    }
+    const afterChange = f.state();
+    assert.deepEqual(afterChange.tasks.get(parent.id), {
+      ...beforeChange.tasks.get(parent.id),
+      updatedAt: afterChange.tasks.get(parent.id).updatedAt,
+    });
+    assert.deepEqual(afterChange.directives, beforeChange.directives);
+    assert.deepEqual(
+      afterChange.directiveWatermarks,
+      beforeChange.directiveWatermarks,
+    );
+    assert.deepEqual(
+      afterChange.tasks.get(child.id),
+      beforeChange.tasks.get(child.id),
+    );
+    assert.deepEqual(packages(await plan()).slice(0, 2), [
+      [parent.id, "later", "review", "qa"],
+      [parent.id, "later", "review", "arch"],
+    ]);
+    await approveStage({
+      ledgerDir,
+      taskId: parent.id,
+      stageId: "later",
+      actor: "qa",
+      approver: "qa",
+      proposalId: proposal.proposalId,
+    });
+  });
+});
+
+describe("task.dependencies.updated persistence and replay", () => {
+  it("appends only changed after-images and preserves legacy replay and snapshot equivalence", async () => {
+    const ledgerDir = join(tmpRoot, "dependency-replay");
+    await initProject({ ledgerDir, slug: "dependency-replay", goal: "test" });
+    await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const old = await create("Historical dependency");
+    const added = await create("New dependency");
+    const task = await create("Scheduled task", {
+      dependsOn: [old.id, old.id],
+      activate: true,
+      towerJson: {
+        stages: [
+          { id: "work", deliverable: "work", proposer: "pm", approvers: [] },
+        ],
+      },
+    });
+    const prefix = readEvents(ledgerDir);
+    const legacy = reduceEvents(prefix);
+    assert.deepEqual(legacy.tasks.get(task.id).dependsOn, [old.id, old.id]);
+    const edit = (options) =>
+      setTaskDeps({ ledgerDir, taskId: task.id, ...options });
+    assert.deepEqual(await edit({ add: [old.id] }), {
+      ok: true,
+      taskId: task.id,
+      dependsOn: [old.id, old.id],
+      changed: false,
+      seq: null,
+    });
+    assert.deepEqual(
+      loadLedgerState(ledgerDir).tasks.get(task.id),
+      legacy.tasks.get(task.id),
+    );
+    assert.deepEqual(readEvents(ledgerDir), prefix);
+    const change = await edit({ add: [added.id] });
+    const clear = await edit({ clear: true });
+    const events = readEvents(ledgerDir);
+    assert.deepEqual(events.slice(0, prefix.length), prefix);
+    assert.deepEqual(
+      events
+        .slice(prefix.length)
+        .map(({ type, actor, payload, seq }) => [type, actor, payload, seq]),
+      [
+        [
+          "task.dependencies.updated",
+          "silvermoon",
+          { taskId: task.id, dependsOn: [old.id, added.id] },
+          change.seq,
+        ],
+        [
+          "task.dependencies.updated",
+          "silvermoon",
+          { taskId: task.id, dependsOn: [] },
+          clear.seq,
+        ],
+      ],
+    );
+    const full = reduceEvents(events);
+    assert.deepEqual(full.tasks.get(task.id), {
+      ...legacy.tasks.get(task.id),
+      dependsOn: [],
+      updatedAt: events.at(-1).ts,
+    });
+    const plan = (state) => computeNextAction(state, { ledgerDir });
+    assert.deepEqual((await plan(legacy)).parallelizable, []);
+    assert.deepEqual(
+      (await plan(reduceEvents(events.slice(0, -1)))).dependencyBlocks,
+      [{ taskId: task.id, incompleteDeps: [old.id, added.id] }],
+    );
+    assert.deepEqual(
+      (await plan(full)).parallelizable.map((p) => p.taskId),
+      [task.id],
+    );
+    for (let n = 0; n <= events.length; ++n) {
+      const snapshot = serializeRawState(reduceEvents(events.slice(0, n))._raw);
+      const tail = reduceEvents(events.slice(n), snapshot);
+      assert.deepEqual(
+        serializeRawState(tail._raw),
+        serializeRawState(full._raw),
+      );
+      assert.deepEqual(
+        (await plan(tail)).parallelizable.map((p) => p.taskId),
+        [task.id],
+      );
+    }
+  });
+
+  it("rejects malformed or cyclic dependency events both before append and on replay", async () => {
+    const ledgerDir = join(tmpRoot, "dependency-invalid-event");
+    await initProject({
+      ledgerDir,
+      slug: "dependency-invalid-event",
+      goal: "test",
+    });
+    const create = (title, options) =>
+      createTask({ ledgerDir, title, ...options });
+    const a = await create("Open task");
+    const b = await create("Waiting on open task", { dependsOn: [a.id] });
+    const closed = await create("Closed");
+    await closeTask({
+      ledgerDir,
+      taskId: closed.id,
+      resolution: "obsolete",
+      reason: "Test",
+    });
+    const events = readEvents(ledgerDir);
+    for (const [actor, taskId, dependsOn, error] of [
+      ["dev", a.id, [], /silvermoon actor/],
+      ["silvermoon", 1, [], /positive decimal/],
+      ["silvermoon", "999", [], /Unknown task/],
+      ["silvermoon", closed.id, [], /terminal/],
+      ["silvermoon", a.id, null, /unique canonical/],
+      ["silvermoon", a.id, [b.id, b.id], /unique canonical/],
+      ["silvermoon", a.id, [1], /unique canonical/],
+      ["silvermoon", a.id, ["01"], /unique canonical/],
+      ["silvermoon", a.id, ["999"], /Unknown dependency/],
+      ["silvermoon", a.id, [a.id], { code: "DEPENDENCY_CYCLE" }],
+      ["silvermoon", a.id, [b.id], { code: "DEPENDENCY_CYCLE" }],
+    ]) {
+      const update = {
+        type: "task.dependencies.updated",
+        actor,
+        payload: { taskId, dependsOn },
+      };
+      await assert.rejects(
+        transact(ledgerDir, () => ({ events: [update] })),
+        error,
+      );
+      assert.throws(
+        () => reduceEvents([...events, { ...update, seq: events.length + 1 }]),
+        error,
+      );
+      assert.deepEqual(readEvents(ledgerDir), events);
+    }
+  });
+});
 
 describe("task.closed persistence and replay", () => {
   it("TC-B1–B5: appends single audited events, preserves history, and replays snapshots across closure", async () => {

@@ -1,4 +1,5 @@
 import { getFlagString, getStrictOptionalString } from "./cli-shared.mjs";
+import { validateTaskPriority } from "./task-priority.mjs";
 import { compareTaskIds, isTerminalStatus } from "./tower.mjs";
 import { normalizeTaskTag } from "./task-tags.mjs";
 import { normalizeResourceLockKey } from "./workspace.mjs";
@@ -15,8 +16,19 @@ export function parseTaskFocus(flags) {
   };
 }
 
+export function parsePriorityTaskFocus(flags) {
+  const priority = getStrictOptionalString(flags, "priority", {
+    allowEmpty: true,
+  });
+  return {
+    ...parseTaskFocus(flags),
+    priority: priority === undefined ? null : validateTaskPriority(priority),
+  };
+}
+
 export function matchesTaskFocus(task, focus) {
   return (
+    (!focus.priority || task.priority === focus.priority) &&
     (!focus.tag || task.tags.includes(focus.tag)) &&
     (!focus.workspace ||
       ((task.workspace?.mode === "dir" ||
@@ -27,7 +39,7 @@ export function matchesTaskFocus(task, focus) {
 }
 
 export function selectListedTasks(tasks, flags) {
-  const focus = parseTaskFocus(flags);
+  const focus = parsePriorityTaskFocus(flags);
   const kind = getFlagString(flags, "kind");
   const parent = getFlagString(flags, "parent");
   const status = getFlagString(flags, "status");

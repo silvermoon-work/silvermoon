@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
+  closeTask,
   createTask,
   guardProjectAccess,
   importPreset,
@@ -22,8 +23,11 @@ import {
   inspectRunner,
   loadLedgerState,
   pauseRunner,
+  proposeStage,
+  readEvents,
   resumeRunner,
   setRoleModel,
+  waitForLedgerEvent,
   withExclusiveLock,
   withOsMutex,
 } from "../lib/core.mjs";
@@ -87,6 +91,12 @@ function cli(f, ...args) {
   });
 }
 
+function setConcurrency(f, value) {
+  return output(
+    cli(f, "set-runner-concurrency", "--concurrency", String(value), "--json"),
+  );
+}
+
 function output(res) {
   assert.ifError(res.error);
   assert.equal(res.status, 0, res.stderr);
@@ -111,6 +121,7 @@ test("Runner observation combines pause, liveness, timing and legacy metadata (A
     uptimeMs: null,
     adapter: null,
     concurrency: null,
+    activeWorkers: null,
     diagnostic: null,
   };
   assert.deepEqual(inspect(pause), stopped);
@@ -125,9 +136,13 @@ test("Runner observation combines pause, liveness, timing and legacy metadata (A
     uptimeMs: 125_000,
     adapter: "mock",
     concurrency: 2,
+    activeWorkers: null,
     diagnostic: null,
   };
   assert.deepEqual(inspect(pause, alive), live);
+  writeFileSync(f.lock, makeBytes({ ...record, activeWorkers: 3 }));
+  assert.deepEqual(inspect(pause, alive), { ...live, activeWorkers: 3 });
+  writeFileSync(f.lock, makeBytes(record));
   assert.deepEqual(
     inspect(running, { ...alive, now: Date.parse(startedAt) - 1 }),
     {
@@ -207,6 +222,7 @@ test("Runner observer never probes malformed or unreadable locks and bounds owne
       { leaseMs: 0 },
       { adapter: "bad/id" },
       { concurrency: 0 },
+      { activeWorkers: -1 },
       { startedAt: record.renewedAt },
     ].map((patch) => makeBytes({ ...record, ...patch })),
   ]) {
@@ -270,6 +286,7 @@ test("Runner observer never probes malformed or unreadable locks and bounds owne
     assert.equal(read, reads.length);
     assert.equal(result.status, status);
     assert.equal(result.pid, pid);
+    assert.equal(result.activeWorkers, null);
     if (status === "unknown") assert.equal(result.diagnostic, "lock-changing");
   }
 });
@@ -340,14 +357,668 @@ async function until(predicate, description, ms = 10_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
+async function controlledRunner(t) {
+  const f = fixture(t);
+  const adapter = join(f.root, "controlled.mjs");
+  const file = (id, phase) => join(f.root, `${id}-${phase}`);
+  const releaseAll = join(f.root, "release-all");
+  writeFileSync(
+    adapter,
+    `
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+const pkt = JSON.parse(readFileSync(0, "utf8"));
+const file = (phase) => join(${JSON.stringify(f.root)}, pkt.taskId + "-" + phase);
+const start = file(pkt.stageId + "-started");
+if (existsSync(start)) throw new Error("Duplicate dispatch for the task stage");
+writeFileSync(start + ".tmp", JSON.stringify({ pid: process.pid, dispatchId: pkt.dispatchId }));
+renameSync(start + ".tmp", start);
+const wait = async (phase) => {
+  const deadline = Date.now() + 45000;
+  while (!existsSync(file(phase)) && !existsSync(${JSON.stringify(releaseAll)})) {
+    if (Date.now() > deadline) throw new Error("No release signal for " + phase);
+    await setTimeout(15);
+  }
+};
+await wait("submit");
+if (pkt.taskTitle === "fail") process.exit(17);
+const worker = (...args) => {
+  const res = spawnSync(process.execPath, [pkt.cliPath, "worker", "--as", pkt.role,
+    "--ledger", pkt.ledgerDir, ...args, "--json"], { encoding: "utf8" });
+  if (res.status !== 0) throw new Error(res.stderr || res.stdout);
+  return JSON.parse(res.stdout);
+};
+const identity = ["--task", pkt.taskId, "--stage", pkt.stageId];
+if (pkt.taskTitle === "block") {
+  const reasonFile = file("block-reason");
+  writeFileSync(reasonFile, "Blocked during pause");
+  worker("block-stage", ...identity, "--reason", reasonFile);
+} else {
+  const draft = worker("prepare-draft", ...identity);
+  writeFileSync(join(draft.deliverableDir, "index.md"), "# Controlled dispatch\\n");
+  worker("propose-stage", ...identity, "--from", draft.deliverableDir);
+}
+writeFileSync(file(pkt.stageId + "-submitted"), "submitted");
+await wait("exit");
+console.log(JSON.stringify({ dispatchId: pkt.dispatchId, usage: { input_tokens: Number(pkt.taskId) } }));
+writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
+`,
+  );
+  writeFileSync(
+    join(f.home, "config.json"),
+    JSON.stringify({
+      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+    }),
+  );
+  await initProject({
+    ledgerDir: f.ledger,
+    slug: "demo",
+    goal: "Dynamic Runner",
+  });
+  await importPreset({
+    ledgerDir: f.ledger,
+    presetRef: "software-dev",
+    skillRoot: repo,
+  });
+  await setRoleModel({
+    ledgerDir: f.ledger,
+    harness: "mock",
+    role: "pm",
+    model: "test-model",
+  });
+  const stage = (id = "work", approvers = []) => ({
+    id,
+    proposer: "pm",
+    deliverable: id,
+    approvers,
+  });
+  const task = async (options = {}) =>
+    (
+      await createTask({
+        ledgerDir: f.ledger,
+        title: "Controlled",
+        activate: true,
+        towerJson: { stages: [stage()] },
+        ...options,
+      })
+    ).id;
+  const gate = async () => {
+    const id = await task({ towerJson: { stages: [stage("work", ["user"])] } });
+    const draft = join(f.root, "gate");
+    mkdirSync(draft, { recursive: true });
+    writeFileSync(join(draft, "index.md"), "# User gate\n");
+    await proposeStage({
+      ledgerDir: f.ledger,
+      taskId: id,
+      stageId: "work",
+      role: "pm",
+      fromDir: draft,
+    });
+    return id;
+  };
+  const release = (id, phase) => writeFileSync(file(id, phase), "release");
+  const finish = (id) => {
+    release(id, "submit");
+    release(id, "exit");
+  };
+  const start = (args = [], preload) =>
+    launchCli(
+      f,
+      ["run", "--adapter", "mock", "--json", ...args],
+      preload ? [preload] : [],
+      releaseAll,
+    );
+  const metrics = () => {
+    try {
+      return JSON.parse(readFileSync(f.lock));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return {};
+    }
+  };
+  const observe = (runner, concurrency, activeWorkers) =>
+    until(() => {
+      assert.equal(runner.isClosed(), false, runner.stderr());
+      const meta = metrics();
+      return (
+        meta.concurrency === concurrency && meta.activeWorkers === activeWorkers
+      );
+    }, `target ${concurrency}, active ${activeWorkers}`);
+  const seen = (id, stagePhase = "work-started") =>
+    existsSync(file(id, stagePhase));
+  const started = async (id) => {
+    await until(() => seen(id), `task ${id} start`);
+    return JSON.parse(readFileSync(file(id, "work-started")));
+  };
+  const summary = async (runner) => {
+    await until(runner.isClosed, "Runner released its lease");
+    assert.equal(existsSync(f.lock), false);
+    return output(await runner.exited);
+  };
+  return {
+    f,
+    task,
+    stage,
+    gate,
+    release,
+    finish,
+    start,
+    metrics,
+    observe,
+    seen,
+    started,
+    summary,
+  };
+}
+
+test("Built CLI validates and authorizes concurrency before touching the ledger", async (t) => {
+  const f = fixture(t);
+  await initProject({ ledgerDir: f.ledger, slug: "demo" });
+  const before = readEvents(f.ledger);
+  const invalid = [
+    [],
+    ["--concurrency"],
+    ["--concurrency="],
+    ["--concurrency", ""],
+    ["--concurrency", " 2 "],
+    ["--concurrency", "2\n"],
+    ["--concurrency", "2", "--concurrency", "3"],
+    ...["0", "-1", "1.5", "1e2", "2x", "9007199254740992"].map((value) => [
+      "--concurrency",
+      value,
+    ]),
+  ];
+  for (const args of invalid) {
+    for (const command of [
+      ["set-runner-concurrency"],
+      ["run", "--dry-run"],
+      ["run", "--if-not-running"],
+    ]) {
+      if (!args.length && command[0] === "run") continue;
+      const result = cli(f, ...command, ...args, "--json");
+      assert.ifError(result.error);
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.equal(
+        JSON.parse(result.stderr).code,
+        "INVALID_ARGUMENT",
+        result.stderr,
+      );
+      assert.match(result.stderr, /1\.\.9007199254740991/);
+    }
+  }
+  const attempted = ["set-runner-concurrency", "--concurrency", "2", "--json"];
+  const worker = cli(f, "worker", "--as", "dev", ...attempted);
+  assert.notEqual(worker.status, 0);
+  assert.match(worker.stderr, /command/i);
+  for (const key of ["SILVERMOON_ROLE", "SILVERMOON_DISPATCH_ID"]) {
+    const result = cli({ ...f, env: { ...f.env, [key]: "dev" } }, ...attempted);
+    assert.notEqual(result.status, 0);
+    assert.equal(JSON.parse(result.stderr).code, "WORKER_FORBIDDEN");
+  }
+  assert.deepEqual(readEvents(f.ledger), before);
+  const first = setConcurrency(f, 4);
+  const second = setConcurrency(f, 2);
+  assert.deepEqual(first, {
+    ok: true,
+    concurrency: 4,
+    seq: before.at(-1).seq + 1,
+  });
+  assert.deepEqual(second, { ok: true, concurrency: 2, seq: first.seq + 1 });
+  assert.equal(existsSync(f.lock), false);
+  assert.deepEqual(
+    readEvents(f.ledger)
+      .slice(-2)
+      .map(({ type, actor, payload }) => [type, actor, payload.concurrency]),
+    [
+      ["runner.concurrency.set", "silvermoon", 4],
+      ["runner.concurrency.set", "silvermoon", 2],
+    ],
+  );
+});
+
+test("Built CLI starts from ledger or a temporary override, then adopts newer setting sequences", async (t) => {
+  const s = await controlledRunner(t);
+  const { f } = s;
+  const idle = async (target, args, check) => {
+    const id = await s.gate();
+    const before = readEvents(f.ledger);
+    output(
+      cli(
+        f,
+        "run",
+        "--adapter",
+        "mock",
+        "--dry-run",
+        "--concurrency",
+        "6",
+        "--json",
+      ),
+    );
+    assert.equal(existsSync(f.lock), false);
+    const runner = s.start(["--watch", ...args]);
+    await s.observe(runner, target, 0);
+    for (const command of [
+      ["runner-status"],
+      ["show-status", "--adapter", "mock"],
+    ]) {
+      const {
+        runner: { concurrency, activeWorkers },
+      } = output(cli(f, ...command, "--json"));
+      assert.deepEqual([concurrency, activeWorkers], [target, 0]);
+    }
+    assert.deepEqual(readEvents(f.ledger), before);
+    await check?.(runner);
+    await closeTask({
+      ledgerDir: f.ledger,
+      taskId: id,
+      resolution: "obsolete",
+      reason: "Finish fixture",
+    });
+    assert.equal((await s.summary(runner)).stopReason, "done");
+  };
+  await idle(3, []);
+  setConcurrency(f, 2);
+  await idle(2, []);
+  await idle(5, ["--concurrency", "5"], async (runner) => {
+    const ordinary = await pauseRunner({
+      ledgerDir: f.ledger,
+      reason: "ordinary event",
+    });
+    assert.ok(ordinary.paused);
+    await resumeRunner({ ledgerDir: f.ledger });
+    assert.equal(s.metrics().concurrency, 5);
+    const before = readEvents(f.ledger);
+    const lock = s.metrics();
+    const contender = output(
+      cli(
+        f,
+        "run",
+        "--adapter",
+        "mock",
+        "--concurrency",
+        "6",
+        "--if-not-running",
+        "--json",
+      ),
+    );
+    assert.equal(contender.outcome, "already-running");
+    assert.equal(contender.runner.concurrency, 5);
+    assert.deepEqual(s.metrics(), {
+      ...lock,
+      renewedAt: s.metrics().renewedAt,
+    });
+    assert.deepEqual(readEvents(f.ledger), before);
+    setConcurrency(f, 2);
+    await s.observe(runner, 2, 0);
+    setConcurrency(f, 4);
+    await s.observe(runner, 4, 0);
+  });
+  await idle(4, []);
+  for (const [raw, value] of [
+    ["1", 1],
+    ["01", 1],
+    ["9007199254740991", Number.MAX_SAFE_INTEGER],
+  ]) {
+    assert.equal(setConcurrency(f, raw).concurrency, value);
+    assert.equal(
+      loadLedgerState(f.ledger).runner.concurrencySetting.value,
+      value,
+    );
+    await idle(value, []);
+  }
+  setConcurrency(f, 2);
+  for (const [raw, value] of [
+    ["1", 1],
+    ["01", 1],
+    ["9007199254740991", Number.MAX_SAFE_INTEGER],
+  ]) {
+    await idle(value, ["--concurrency", raw]);
+  }
+  await idle(2, []);
+});
+
+test("Built Runner hot-scales a full non-watch run and cools without replacing in-flight workers", async (t) => {
+  const s = await controlledRunner(t);
+  const { f } = s;
+  const workspace = { mode: "dir", path: f.root };
+  const a = await s.task({ tags: ["api"], workspace });
+  const b = await s.task();
+  const c = await s.task();
+  const d = await s.task();
+  const e = await s.task();
+  setConcurrency(f, 1);
+  const runner = s.start();
+  const original = [await s.started(a)];
+  await s.observe(runner, 1, 1);
+  const before = readEvents(f.ledger).length;
+  setConcurrency(f, 3);
+  original.push(await s.started(b), await s.started(c));
+  assert.deepEqual(
+    readEvents(f.ledger)
+      .slice(before)
+      .map((event) => event.type),
+    ["runner.concurrency.set"],
+  );
+  assert.equal(s.seen(a, "work-exited"), false);
+
+  setConcurrency(f, 2);
+  await s.observe(runner, 2, 3);
+  const overview = (args) =>
+    output(cli(f, "show-status", "--adapter", "mock", "--json", ...args));
+  assert.equal(overview([]).tasks.length, 5);
+  for (const args of [
+    ["--tag", "api"],
+    ["--workspace", f.root],
+  ]) {
+    const report = overview(args);
+    assert.deepEqual(
+      report.tasks.map(({ id }) => id),
+      [a],
+    );
+    assert.deepEqual(
+      [report.runner.concurrency, report.runner.activeWorkers],
+      [2, 3],
+    );
+  }
+  const observed = output(cli(f, "runner-status", "--json")).runner;
+  assert.deepEqual([observed.concurrency, observed.activeWorkers], [2, 3]);
+  assert.deepEqual(await Promise.all([a, b, c].map(s.started)), original);
+  for (const { pid } of original)
+    assert.doesNotThrow(() => process.kill(pid, 0));
+
+  s.finish(c);
+  await s.observe(runner, 2, 2);
+  assert.equal(s.seen(d), false);
+  s.release(b, "submit");
+  await until(
+    () => s.seen(b, "work-submitted"),
+    "B submitted but remains alive",
+  );
+  await s.observe(runner, 2, 2);
+  assert.equal(s.seen(d), false);
+  s.release(b, "exit");
+  await s.started(d);
+  await s.observe(runner, 2, 2);
+  assert.equal(s.seen(e), false);
+  for (const id of [a, d, e]) s.finish(id);
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "done");
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, outcome, exitCode }) => [
+      taskId,
+      outcome,
+      exitCode,
+    ]),
+    [a, b, c, d, e].map((id) => [id, "completed", 0]),
+  );
+  for (const id of [a, b, c, d, e])
+    assert.equal(s.seen(id, "work-exited"), true);
+  const usageDir = join(f.ledger, "telemetry", "runner", result.runnerRunId);
+  const manifest = JSON.parse(readFileSync(join(usageDir, "run.json"), "utf8"));
+  assert.equal(manifest.closed, true);
+  assert.equal(manifest.attemptCount, 5);
+  assert.equal(manifest.usageSummary.values.input_tokens, 15);
+  for (const [index, dispatch] of result.dispatches.entries()) {
+    const attempt = JSON.parse(
+      readFileSync(join(usageDir, `${index}.json`), "utf8"),
+    );
+    assert.equal(attempt.dispatchId, dispatch.dispatchId);
+    assert.equal(attempt.usage.input_tokens, Number(dispatch.taskId));
+    assert.equal(
+      existsSync(
+        join(f.ledger, "tasks", dispatch.taskId, ".active-dispatch.json"),
+      ),
+      false,
+    );
+  }
+});
+
+test("Increasing the target during cooldown refills immediately, but not past max-steps", async (t) => {
+  const s = await controlledRunner(t);
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push(await s.task());
+  const runner = s.start(["--max-steps", "4"]);
+  await Promise.all(ids.slice(0, 3).map(s.started));
+  setConcurrency(s.f, 2);
+  await s.observe(runner, 2, 3);
+  setConcurrency(s.f, 4);
+  await s.started(ids[3]);
+  setConcurrency(s.f, 5);
+  await s.observe(runner, 5, 4);
+  for (const id of ids.slice(0, 4)) s.finish(id);
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "max-steps");
+  assert.deepEqual(
+    result.dispatches.map(({ taskId }) => taskId),
+    ids.slice(0, 4),
+  );
+  assert.equal(s.seen(ids[4]), false);
+});
+
+test("Free slots skip conflicting Ready work and keep submitted workers occupied until exit", async (t) => {
+  const s = await controlledRunner(t);
+  const shared = { mode: "dir", path: s.f.root };
+  const a = await s.task({
+    workspace: shared,
+    towerJson: { stages: [s.stage(), s.stage("next")] },
+  });
+  const b = await s.task({ workspace: shared });
+  const dependent = await s.task({ dependsOn: [b] });
+  const c = await s.task();
+  const runner = s.start(["--concurrency", "1"]);
+  await s.started(a);
+  s.release(a, "submit");
+  await until(
+    () => s.seen(a, "work-submitted"),
+    "A submitted but remains alive",
+  );
+  await s.observe(runner, 1, 1);
+  setConcurrency(s.f, 4);
+  await s.started(c);
+  s.finish(c);
+  await until(() => s.seen(c, "work-exited"), "C exited independently");
+  await s.observe(runner, 4, 1);
+  assert.equal(s.seen(a, "next-started"), false);
+  assert.equal(s.seen(b), false);
+  assert.equal(s.seen(dependent), false);
+  for (const id of [a, b, dependent]) s.finish(id);
+  const result = await s.summary(runner);
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, stageId }) => [taskId, stageId]),
+    [
+      [a, "work"],
+      [c, "work"],
+      [a, "next"],
+      [b, "work"],
+      [dependent, "work"],
+    ],
+  );
+});
+
+test("A committed decrease invalidates a plan that has not acquired the ledger lock", async (t) => {
+  const s = await controlledRunner(t);
+  const { f } = s;
+  const a = await s.task();
+  const b = await s.task();
+  const preload = join(f.root, "plan-barrier.mjs");
+  const reached = join(f.root, "plan-ready");
+  const proceed = join(f.root, "proceed");
+  writeFileSync(
+    preload,
+    `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const realpath = fs.realpathSync;
+let mutexes = 0;
+fs.realpathSync = function (...args) {
+  if (new Error().stack.includes("getOsLockKeyHash") && ++mutexes === 2) {
+    fs.writeFileSync(${JSON.stringify(reached)}, "planned");
+    const deadline = Date.now() + 20000;
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(${JSON.stringify(proceed)})) {
+      if (Date.now() > deadline) throw new Error("Plan barrier timed out");
+      Atomics.wait(signal, 0, 0, 15);
+    }
+  }
+  return Reflect.apply(realpath, this, args);
+};
+fs.realpathSync.native = realpath.native;
+syncBuiltinESMExports();
+`,
+  );
+  const runner = s.start([], preload);
+  try {
+    await until(() => existsSync(reached), "plan reached the ledger lock");
+    setConcurrency(f, 1);
+    const { runner: observed } = output(cli(f, "runner-status", "--json"));
+    assert.deepEqual([observed.concurrency, observed.activeWorkers], [3, 0]);
+  } finally {
+    writeFileSync(proceed, "release");
+  }
+  await s.started(a);
+  await s.observe(runner, 1, 1);
+  assert.equal(s.seen(b), false);
+  s.finish(a);
+  await s.started(b);
+  s.finish(b);
+  assert.equal((await s.summary(runner)).stopReason, "done");
+});
+
+test("A resize neither retries failed dispatches by itself nor resumes paused admission", async (t) => {
+  const s = await controlledRunner(t);
+  const { f } = s;
+  const fail = await s.task({ title: "fail" });
+  const live = await s.task();
+  const runner = s.start(["--watch", "--concurrency", "2"]);
+  const failed = await s.started(fail);
+  await s.started(live);
+  s.finish(fail);
+  await s.observe(runner, 2, 1);
+  setConcurrency(f, 4);
+  await s.observe(runner, 4, 1);
+  const failures = readEvents(f.ledger).filter(
+    (event) => event.type === "stage.dispatch.failed",
+  );
+  assert.deepEqual(
+    failures.map(({ payload }) => [payload.dispatchId, payload.exitCode]),
+    [[failed.dispatchId, 17]],
+  );
+  // A new task becomes Ready while paused. Increase capacity again without resuming.
+  await pauseRunner({ ledgerDir: f.ledger, reason: "pause admission" });
+  const pending = await s.task();
+  setConcurrency(f, 5);
+  await s.observe(runner, 5, 1);
+  const paused = output(cli(f, "runner-status", "--json")).runner;
+  assert.equal(paused.paused, true);
+  assert.equal(s.seen(pending), false);
+  s.finish(live);
+  await s.observe(runner, 5, 0);
+  for (const taskId of [fail, pending]) {
+    await closeTask({
+      ledgerDir: f.ledger,
+      taskId,
+      resolution: "obsolete",
+      reason: "Finish fixture",
+    });
+  }
+  await resumeRunner({ ledgerDir: f.ledger });
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "done");
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, outcome }) => [taskId, outcome]),
+    [
+      [fail, "failed"],
+      [live, "completed"],
+    ],
+  );
+  assert.equal(result.dispatches[0].dispatchId, failed.dispatchId);
+  assert.equal(result.dispatches[0].exitCode, 17);
+});
+
+test("Non-watch pause drains existing workers without admitting new work", async (t) => {
+  const s = await controlledRunner(t);
+  const a = await s.task();
+  const b = await s.task();
+  const runner = s.start(["--concurrency", "1"]);
+  await s.started(a);
+  await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
+  setConcurrency(s.f, 2);
+  await s.observe(runner, 2, 1);
+  s.finish(a);
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "paused");
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, outcome }) => [taskId, outcome]),
+    [[a, "completed"]],
+  );
+  assert.equal(s.seen(b), false);
+});
+
+test("Non-watch pause reports a Worker gate recorded during drain", async (t) => {
+  const s = await controlledRunner(t);
+  const a = await s.task({ title: "block" });
+  const b = await s.task();
+  const runner = s.start(["--concurrency", "1", "--max-steps", "1"]);
+  const { dispatchId } = await s.started(a);
+  await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
+  setConcurrency(s.f, 2);
+  await s.observe(runner, 2, 1);
+  s.finish(a);
+
+  const result = await s.summary(runner);
+  assert.equal(result.stopReason, "paused");
+  assert.equal(result.stepsExecuted, 1);
+  assert.deepEqual(
+    result.dispatches.map(({ taskId, outcome, exitCode }) => [
+      taskId,
+      outcome,
+      exitCode,
+    ]),
+    [[a, "blocked", 0]],
+  );
+  assert.equal(s.seen(b), false);
+  assert.equal(s.seen(a, "work-exited"), true);
+  const block = readEvents(s.f.ledger).find(
+    ({ type, payload }) =>
+      type === "stage.blocked" && payload.dispatchId === dispatchId,
+  );
+  assert.ok(block);
+  assert.deepEqual(
+    result.needUserItems.map(({ reason, blockSeq }) => [reason, blockSeq]),
+    [["worker-blocked", block.seq]],
+  );
+  assert.equal(result.reportedNeedUserCount, 1);
+});
+
+test("Cancelling the ledger wait releases timers and watchers and preserves the caller's cursor", async (t) => {
+  const f = fixture(t);
+  await initProject({ ledgerDir: f.ledger, slug: "demo" });
+  const seq = loadLedgerState(f.ledger).latestSeq;
+  const controller = new AbortController();
+  const options = { signal: controller.signal, timeoutMs: 120_000 };
+  const pending = waitForLedgerEvent(f.ledger, seq, options);
+  controller.abort();
+  const expected = { changed: false, cancelled: true, latestSeq: seq };
+  assert.deepEqual(await pending, expected);
+  assert.deepEqual(await waitForLedgerEvent(f.ledger, seq, options), expected);
+});
+
 test("Runner renews metadata without changing ownership or configuration; ledger locks stay unchanged (A03/A14)", async (t) => {
   const f = fixture(t);
   await withExclusiveLock(
     f.lock,
-    async ({ ownerToken }) => {
+    async ({ ownerToken, publishRunnerMetrics }) => {
       const initial = JSON.parse(readFileSync(f.lock));
+      publishRunnerMetrics({ concurrency: 1, activeWorkers: 3 });
+      const published = JSON.parse(readFileSync(f.lock));
+      assert.deepEqual(
+        { ...published, renewedAt: initial.renewedAt },
+        { ...initial, concurrency: 1, activeWorkers: 3 },
+      );
       await until(
-        () => JSON.parse(readFileSync(f.lock)).renewedAt > initial.renewedAt,
+        () => JSON.parse(readFileSync(f.lock)).renewedAt > published.renewedAt,
         "renewal",
       );
       const renewed = JSON.parse(readFileSync(f.lock));
@@ -361,7 +1032,8 @@ test("Runner renews metadata without changing ownership or configuration; ledger
           startedAt: initial.createdAt,
           leaseMs: 60_000,
           adapter: "mock",
-          concurrency: 2,
+          concurrency: 1,
+          activeWorkers: 3,
         },
       );
     },
@@ -393,6 +1065,7 @@ async function setupRunner(f, mode) {
   const ready = join(f.root, "ready");
   const release = join(f.root, "release");
   const attempts = join(f.root, "attempts");
+  const workerError = join(f.root, "worker-error");
   const dispatchLog = join(f.root, "dispatches");
   const adapter = join(f.root, "adapter.mjs");
   writeFileSync(
@@ -414,7 +1087,11 @@ while (!existsSync(${JSON.stringify(release)})) {
 const worker = (...args) => {
   const res = spawnSync(process.execPath, [pkt.cliPath, "worker", "--as", pkt.role,
     "--ledger", pkt.ledgerDir, ...args, "--json"], { encoding: "utf8" });
-  if (res.status !== 0) throw new Error(res.stderr || res.stdout);
+  if (res.status !== 0) {
+    const detail = res.error?.message || res.stderr || res.stdout;
+    writeFileSync(${JSON.stringify(workerError)}, detail);
+    throw new Error(detail);
+  }
   return JSON.parse(res.stdout);
 };
 const draft = worker("prepare-draft", "--task", pkt.taskId, "--stage", pkt.stageId);
@@ -495,6 +1172,7 @@ globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms === 5000 ? 50 : ms
     ready,
     release,
     attempts,
+    workerError,
     dispatchLog,
     preload: mode ? preload : undefined,
   };
@@ -569,7 +1247,11 @@ async function startRunner(f, mode) {
     assert.equal(runner.isClosed(), false, runner.stderr());
     return existsSync(setup.ready);
   }, "adapter readiness");
-  return { ...runner, attempts: setup.attempts };
+  return {
+    ...runner,
+    attempts: setup.attempts,
+    workerError: setup.workerError,
+  };
 }
 
 test("Built CLI enforces one Runner then releases on a normal --max-steps 1 exit (A04/D03)", async (t) => {
@@ -629,7 +1311,13 @@ for (const mode of ["initial", "renewal"]) {
     const result = await r.exited;
     const summary = output(result);
     assert.equal(summary.stepsExecuted, 1);
-    assert.equal(summary.dispatches[0].outcome, "completed");
+    assert.equal(
+      summary.dispatches[0].outcome,
+      "completed",
+      existsSync(r.workerError)
+        ? readFileSync(r.workerError, "utf8")
+        : result.stderr,
+    );
     const warnings = result.stderr
       .split("\n")
       .filter((line) => line.includes("RUNNER_LOCK_DIAGNOSTIC"));
@@ -638,7 +1326,22 @@ for (const mode of ["initial", "renewal"]) {
         line.includes(mode === "initial" ? "initial write" : "renewal"),
       ),
     );
-    assert.ok(warnings.length <= (mode === "initial" ? 2 : 1), result.stderr);
+    assert.equal(
+      warnings.filter((line) => line.includes("metrics write")).length,
+      mode === "renewal" ? 1 : 0,
+    );
+    assert.equal(
+      warnings.filter((line) => line.includes("metrics withdrawal")).length,
+      mode === "renewal" ? 1 : 0,
+    );
+    assert.equal(
+      warnings.filter((line) => line.includes("renewal failed")).length,
+      1,
+    );
+    assert.equal(
+      warnings.filter((line) => line.includes("initial write")).length,
+      mode === "initial" ? 1 : 0,
+    );
   });
 }
 
@@ -883,7 +1586,7 @@ fs.watch = (...args) => {
 syncBuiltinESMExports();
 `,
   );
-  const wait = (on, timeout) =>
+  const wait = (on, timeout, ...otherEvents) =>
     launchCli(
       f,
       [
@@ -892,6 +1595,7 @@ syncBuiltinESMExports();
         "999",
         "--on",
         on,
+        ...otherEvents.flatMap((event) => ["--on", event]),
         "--timeout-ms",
         String(timeout),
         "--json",
@@ -903,7 +1607,7 @@ syncBuiltinESMExports();
   await withExclusiveLock(
     f.lock,
     async () => {
-      stopping = wait("runner-stopped", 5_000);
+      stopping = wait("runner-stopped", 5_000, "need-user", "task-terminal");
       await until(
         () => observedInitialSample(stopping.child),
         "waiter armed against live lock",

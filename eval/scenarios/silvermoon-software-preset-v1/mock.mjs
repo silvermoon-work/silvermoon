@@ -307,7 +307,9 @@ async function main() {
       "--task",
       "1",
       "--skip",
-      "test-plan,deployment",
+      "test-plan",
+      "--skip",
+      "deployment",
     ]);
     runCli(req.turnId, "pmo", undefined, "clear-td", SILVERMOON_BIN, [
       "set-stage-approvers",

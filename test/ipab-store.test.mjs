@@ -79,6 +79,11 @@ async function observeIpab(t, root) {
     if (["bundle import", "fs set", "fs stat"].includes(mode) && args.slice(2, 4).join(" ") === mode) {
       console.log(JSON.stringify({ error: { code: "INJECTED_IPAB_FAILURE" } }));
       process.exitCode = 1;
+    } else if (args[2] === "fs" && args[3] === "set" && mode.startsWith("bind-winner:")) {
+      const winner = spawnSync(process.execPath, [${JSON.stringify(entry)}, ...args.slice(0, 5), mode.slice(12), "--json"], { encoding: "utf8", windowsHide: true });
+      if (winner.error || winner.status !== 0) throw new Error("Could not bind racing winner", { cause: winner.error ?? winner.stderr });
+      console.log(JSON.stringify({ error: { code: "INJECTED_RACING_BIND" } }));
+      process.exitCode = 1;
     } else if (args[2] === "bundle" && args[3] === "import" && mode.startsWith("populate:")) {
       const { writeFileSync } = await import("node:fs");
       writeFileSync(mode.slice(9), "concurrent write");
@@ -428,6 +433,35 @@ test("same CID writes converge and an occupied retention path is never replaced"
   assert.equal(loadLedgerState(ledgerDir).roles.has("three"), false);
 });
 
+for (const conflicting of [false, true]) {
+  test(`object publication race ${conflicting ? "rejects a conflicting" : "reuses a verified"} IPAB winner`, async (t) => {
+    const { ledgerDir, root, tree } = await fixture(t);
+    const content = conflicting ? "conflicting candidate" : "correct";
+    const source = await tree("candidate", { "index.md": content });
+    writeBundleManifest(source, { title: "Candidate", entry: "index.md" });
+    const cid = await computeDirectoryCid(source);
+    const winnerCid = conflicting ? loadLedgerState(ledgerDir).wiki.cid : cid;
+    const { fault } = await observeIpab(t, root);
+    await fault(`bind-winner:${winnerCid}`);
+    const publish = () => defineRole({ ledgerDir, id: "dev", fromDir: source });
+    if (conflicting) {
+      await assert.rejects(publish, { code: "IPAB_BINDING_CONFLICT" });
+      assert.equal(loadLedgerState(ledgerDir).roles.has("dev"), false);
+    } else {
+      assert.equal((await publish()).cid, cid);
+      const checkedOut = await resolveObject(ledgerDir, cid);
+      assert.equal(
+        await readFile(join(checkedOut, "index.md"), "utf8"),
+        content,
+      );
+    }
+    assert.equal(
+      (await ipab("fs", "stat", `/silvermoon/objects/${cid}`)).cid,
+      winnerCid,
+    );
+  });
+}
+
 test("preset export never removes ignored or concurrently added destination data (AC1-04)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
   const { calls, fault } = await observeIpab(t, root);
@@ -747,6 +781,75 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
   }
   assert.equal((await readdir(receiptDir)).length, 2);
   assert.equal((await next()).comparisons[0].old.cid, a.artifactCid);
+
+  const harnessError = join(root, "harness-error.txt");
+  await writeFile(
+    script,
+    `
+    import assert from "node:assert/strict";
+    import { readFileSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    process.on("uncaughtExceptionMonitor", (error) =>
+      writeFileSync(${JSON.stringify(harnessError)}, error.stack),
+    );
+    const args = process.argv.slice(2);
+    if (args.includes("--help")) {
+      console.log('  --output-format <format>  Output format: "json"');
+    } else if (args.includes("--version")) {
+      console.log("copilot fixture");
+    } else {
+      const pre = JSON.parse(process.env.SILVERMOON_DISPATCH_PRECONDITIONS);
+      const registration = JSON.parse(readFileSync(join(
+        process.env.SILVERMOON_LEDGER, "tasks", pre.taskId, ".active-dispatch.json",
+      ), "utf8"));
+      assert.deepEqual(pre, registration.preconditions);
+      assert.ok(Number.isSafeInteger(pre.dispatchStartSeq));
+      assert.equal(args[args.indexOf("--output-format") + 1], "json");
+      const prompt = readFileSync(0, "utf8");
+      assert.ok(prompt.includes("IPAB comparison verified"));
+      assert.ok(prompt.includes(${JSON.stringify(comparison.command)}));
+      console.log(JSON.stringify({ type: "result", usage: { inputTokens: 40 } }));
+      process.exitCode = 42;
+    }
+  `,
+  );
+  const { stdout } = await runFile(
+    process.execPath,
+    [
+      bin,
+      "run",
+      "--ledger",
+      ledgerDir,
+      "--adapter",
+      "copilot",
+      "--max-steps",
+      "1",
+      "--json",
+    ],
+    {
+      timeout: 45000,
+      env: { ...process.env, PATH: root, SILVERMOON_HOME: join(root, "home") },
+    },
+  );
+  const [attempt] = JSON.parse(stdout).dispatches;
+  assert.equal(attempt.outcome, "failed");
+  assert.equal(
+    attempt.exitCode,
+    42,
+    existsSync(harnessError)
+      ? await readFile(harnessError, "utf8")
+      : "The isolated harness did not reach its expected exit.",
+  );
+  assert.equal(attempt.usage.input_tokens, 40);
+  const receipt = JSON.parse(
+    await readFile(join(receiptDir, `${attempt.dispatchId}.json`), "utf8"),
+  );
+  assert.deepEqual(receipt.inputs, packet.inputs);
+  assert.equal(
+    existsSync(join(ledgerDir, "tasks", taskId, ".active-dispatch.json")),
+    false,
+  );
+
   const newProposal = await propose("down", "second proposal");
   const review = await next();
   const pair = review.comparisons.find(({ kind }) => kind === "resubmission");

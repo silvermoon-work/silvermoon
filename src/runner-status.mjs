@@ -105,7 +105,9 @@ function readRunnerLock(lockPath, readLockBytes) {
       (typeof meta.adapter === "string" &&
         /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(meta.adapter))) &&
     (!Object.hasOwn(meta, "concurrency") ||
-      (Number.isSafeInteger(meta.concurrency) && meta.concurrency > 0))
+      (Number.isSafeInteger(meta.concurrency) && meta.concurrency > 0)) &&
+    (!Object.hasOwn(meta, "activeWorkers") ||
+      (Number.isSafeInteger(meta.activeWorkers) && meta.activeWorkers >= 0))
   ) {
     return { meta };
   }
@@ -119,6 +121,7 @@ export function inspectRunner(
     now = Date.now(),
     probePid = (pid) => process.kill(pid, 0),
     readLockBytes = readRunnerLockBytes,
+    expectedOwnerToken,
   } = {},
 ) {
   if (typeof paused !== "boolean") {
@@ -136,6 +139,7 @@ export function inspectRunner(
     uptimeMs: null,
     adapter: null,
     concurrency: null,
+    activeWorkers: null,
     diagnostic: null,
     ...fields,
   });
@@ -166,6 +170,12 @@ export function inspectRunner(
     ) {
       continue;
     }
+    if (
+      expectedOwnerToken !== undefined &&
+      current.ownerToken !== expectedOwnerToken
+    ) {
+      return report("unknown", { diagnostic: "lock-owner-changed" });
+    }
     if (probeFailure === "ESRCH") {
       return report("stale", { pid: meta.pid, diagnostic: "stale-lock" });
     }
@@ -183,7 +193,11 @@ export function inspectRunner(
       startedAt,
       uptimeMs: Math.max(0, now - Date.parse(startedAt)),
       adapter: current.adapter ?? null,
-      concurrency: current.concurrency ?? null,
+      concurrency: current.adapter ? (current.concurrency ?? null) : null,
+      activeWorkers:
+        current.adapter && current.concurrency
+          ? (current.activeWorkers ?? null)
+          : null,
       diagnostic:
         current.adapter && current.concurrency
           ? null
@@ -221,6 +235,7 @@ export function formatRunnerStatus({ runner }) {
     `Uptime: ${formatUptime(runner.uptimeMs)}`,
     `Adapter: ${runner.adapter ?? "unknown"}`,
     `Concurrency: ${runner.concurrency ?? "unknown"}`,
+    `Active workers: ${runner.activeWorkers ?? "unknown"}`,
     `Diagnostic: ${runner.diagnostic ?? "none"}`,
   ].join("\n");
 }

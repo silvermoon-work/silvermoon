@@ -13,7 +13,7 @@ const SKILL_MD_PATH = join(
 
 function readSkillVersionMetadata() {
   const fallback = {
-    skillVersion: "1.0.0-rc.1",
+    skillVersion: "1.0.0-rc.2",
     cliRange: ">=1.0.0-rc.0 <2.0.0",
   };
   if (!existsSync(SKILL_MD_PATH)) return fallback;
