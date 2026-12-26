@@ -293,6 +293,29 @@ function leasedObjects(root) {
   return cids;
 }
 
+function protectionMarker(root, cid) {
+  return join(root, `.protected-${cid}`);
+}
+
+function ensureCacheProtection(root, cid, path) {
+  const marker = protectionMarker(root, cid);
+  const existing = lstatSync(marker, { throwIfNoEntry: false });
+  if (existing) {
+    if (!existing.isFile())
+      throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache metadata.");
+    return;
+  }
+  protectTree(path, true);
+  // A CID directory may survive a crash or failed rollback before this point.
+  writeFileSync(marker, "", { mode: 0o600, flag: "wx" });
+}
+
+function removeCachedTree(root, cid, path) {
+  rmSync(protectionMarker(root, cid), { force: true });
+  protectTree(path, false);
+  rmSync(path, { recursive: true });
+}
+
 function makeCacheRoom(root, tree) {
   const inUse = leasedObjects(root);
   const entries = readdirSync(root)
@@ -320,8 +343,7 @@ function makeCacheRoom(root, tree) {
     if (inUse.has(entry.cid) || Date.now() - entry.at < OBJECT_PREVIEW_TTL_MS)
       continue;
     inspectObjectTree(entry.path);
-    protectTree(entry.path, false);
-    rmSync(entry.path, { recursive: true });
+    removeCachedTree(root, entry.cid, entry.path);
     rmSync(join(root, `.used-${entry.cid}`), { force: true });
     count--;
     bytes -= entry.bytes;
@@ -386,13 +408,13 @@ async function cachedObject(
         )
           throw error;
         inspectObjectTree(path);
-        protectTree(path, false);
-        rmSync(path, { recursive: true });
+        removeCachedTree(root, cid, path);
         console.warn(
           `SILVERMOON_OBJECT_CACHE ${cid}: OBJECT_CORRUPTED; rechecking from its bound source.`,
         );
         return false;
       }
+      ensureCacheProtection(root, cid, path);
       cacheUse(root, cid);
       return true;
     });
@@ -406,14 +428,23 @@ async function cachedObject(
     await withCacheMutex(root, async () => {
       if (lstatSync(path, { throwIfNoEntry: false })) {
         await verifyObjectTree(path, cid);
+        ensureCacheProtection(root, cid, path);
       } else {
         makeCacheRoom(root, tree);
+        rmSync(protectionMarker(root, cid), { force: true });
         renameSync(tree, path);
         try {
-          protectTree(path, true);
+          ensureCacheProtection(root, cid, path);
         } catch (error) {
-          protectTree(path, false);
-          rmSync(path, { recursive: true });
+          try {
+            removeCachedTree(root, cid, path);
+          } catch (rollbackError) {
+            throw new AggregateError(
+              [error, rollbackError],
+              `Failed to protect or roll back object checkout ${cid}.`,
+              { cause: rollbackError },
+            );
+          }
           throw error;
         }
       }

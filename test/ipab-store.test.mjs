@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import childProcess, { execFile } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import {
   chmod,
@@ -1451,6 +1451,57 @@ test(
     assert.equal((await stat(cached)).mode & 0o777, 0o500);
   },
 );
+
+test("ordinary and fresh cache hits fail closed after protection and rollback both fail (AC6-03)", async (t) => {
+  const { ledgerDir, tree } = await fixture(t);
+  for (const fresh of [false, true]) {
+    const { cid } = await defineRole({
+      ledgerDir,
+      id: "dev",
+      fromDir: await tree(`role ${fresh}`, { "index.md": `Dev ${fresh}` }),
+    });
+    const cached = join(getObjectCacheRoot(ledgerDir), cid);
+    const failure = new Error("Injected cache permission failure");
+    const attempts = [];
+    const { execFileSync } = childProcess;
+    const { chmodSync } = fs;
+    if (process.platform === "win32") {
+      childProcess.execFileSync = (file, args, options) => {
+        if (basename(file) === "icacls.exe" && args[0] === cached) {
+          attempts.push(args[1] === "/deny" ? "protect" : "rollback");
+          throw failure;
+        }
+        return execFileSync(file, args, options);
+      };
+    } else {
+      fs.chmodSync = (path, mode) => {
+        if (path === cached && (mode === 0o500 || mode === 0o700)) {
+          attempts.push(mode === 0o500 ? "protect" : "rollback");
+          throw failure;
+        }
+        return chmodSync(path, mode);
+      };
+    }
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(resolveObject(ledgerDir, cid));
+      assert.deepEqual(attempts, ["protect", "rollback"]);
+      assert.equal(
+        await readFile(join(cached, "index.md"), "utf8"),
+        `Dev ${fresh}`,
+      );
+      await assert.rejects(resolveObject(ledgerDir, cid, { fresh }), failure);
+      assert.deepEqual(attempts, ["protect", "rollback", "protect"]);
+    } finally {
+      childProcess.execFileSync = execFileSync;
+      fs.chmodSync = chmodSync;
+      syncBuiltinESMExports();
+    }
+    assert.equal(await resolveObject(ledgerDir, cid, { fresh }), cached);
+    await assert.rejects(writeFile(join(cached, "index.md"), "unauthorized"));
+    assert.equal(await computeDirectoryCid(cached), cid);
+  }
+});
 
 test("resolves historical Role and Wiki bindings after both current views have changed (AC6-01/05/06)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
