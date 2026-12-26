@@ -1159,7 +1159,9 @@ export function serializeRawState(rawState) {
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
     templates: cloneJson(templates),
-    consensusHistory: cloneJson([...rawState.consensusHistory]),
+    ...(rawState.consensusHistory && {
+      consensusHistory: cloneJson([...rawState.consensusHistory]),
+    }),
     wiki: cloneJson(rawState.wiki),
     tasks: cloneJson(tasks),
     directives: cloneJson(directives),
