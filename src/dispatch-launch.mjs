@@ -56,11 +56,15 @@ export function startDispatch(adapterInfo, pkt, storage) {
     let stderr = "";
     let releaseObjects;
     let child;
+    const builtin = adapterInfo.source === "builtin";
     try {
       child = spawn(adapterInfo.executable, adapterInfo.args, {
         cwd: pkt.workspace?.cwd || pkt.ledgerDir,
-        env: buildChildEnv(pkt, storage),
-        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...buildChildEnv(pkt, storage),
+          SILVERMOON_LAUNCH_RECEIPT: builtin ? "1" : "",
+        },
+        stdio: ["pipe", "pipe", "pipe", ...(builtin ? ["pipe"] : [])],
       });
     } catch (error) {
       resolveRun({
@@ -81,6 +85,35 @@ export function startDispatch(adapterInfo, pkt, storage) {
       stderr += chunk;
     });
     let error = null;
+    const recordLaunch = () => {
+      try {
+        recordDispatchLaunch(pkt);
+      } catch (err) {
+        error ??= err;
+        child.kill();
+      }
+    };
+    if (builtin) {
+      let receipt = "";
+      let recorded = false;
+      child.stdio[3].setEncoding("utf8").on("data", (chunk) => {
+        if (recorded) return;
+        receipt += chunk;
+        if (receipt === "started\n") {
+          recorded = true;
+          recordLaunch();
+        } else if (!"started\n".startsWith(receipt)) {
+          recorded = true;
+          error ??= new Error(
+            "Invalid built-in adapter launch acknowledgment.",
+          );
+          child.kill();
+        }
+      });
+      child.stdio[3].on("error", (err) => {
+        error ??= err;
+      });
+    }
     child.on("error", (err) => {
       error = err;
     });
@@ -113,11 +146,10 @@ export function startDispatch(adapterInfo, pkt, storage) {
     });
 
     try {
-      if (child.pid) {
-        releaseObjects = leaseDispatchObjects(pkt, child.pid);
-        recordDispatchLaunch(pkt);
-      }
-      child.stdin.end(JSON.stringify(pkt));
+      if (child.pid) releaseObjects = leaseDispatchObjects(pkt, child.pid);
+      child.stdin.end(JSON.stringify(pkt), (err) => {
+        if (!err && child.pid && !builtin) recordLaunch();
+      });
     } catch (err) {
       error = err;
       child.kill();

@@ -21,7 +21,7 @@ if (pkt.protocolVersion !== 1) {
 }
 
 const prompt = composeDispatchPrompt(pkt);
-const res = launchHarness("copilot", {
+const res = await launchHarness("copilot", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
   model: pkt.model,
   stdinArgs: ["--allow-all-tools", "--allow-all-paths", "--no-ask-user"],

@@ -55,6 +55,7 @@ import {
   writeSnapshot,
 } from "../src/core.mjs";
 import { ipabInvocation } from "../src/ipab-store.mjs";
+import { withProjectMaintenance } from "../src/project-maintenance.mjs";
 import {
   leaseDispatchObjects,
   OBJECT_PREVIEW_TTL_MS,
@@ -75,7 +76,16 @@ async function observeIpab(t, root) {
     const args = process.argv.slice(2);
     appendFileSync(${JSON.stringify(log)}, JSON.stringify(args.slice(2)) + "\\n");
     const mode = readFileSync(${JSON.stringify(mode)}, "utf8");
-    if (args[2] === "fs" && args[3] === "get" && mode === "missing-get") {
+    if (["bundle import", "fs set", "fs stat"].includes(mode) && args.slice(2, 4).join(" ") === mode) {
+      console.log(JSON.stringify({ error: { code: "INJECTED_IPAB_FAILURE" } }));
+      process.exitCode = 1;
+    } else if (args[2] === "bundle" && args[3] === "import" && mode.startsWith("populate:")) {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(mode.slice(9), "concurrent write");
+      const result = spawnSync(process.execPath, [${JSON.stringify(entry)}, ...args], { stdio: "inherit", windowsHide: true });
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+    } else if (args[2] === "fs" && args[3] === "get" && mode === "missing-get") {
       console.log(JSON.stringify({ error: { code: "NOT_FOUND" } }));
       process.exitCode = 1;
     } else if (args[2] === "bundle" && args[3] === "diff" && mode) {
@@ -124,6 +134,36 @@ async function fixture(t) {
   return { root, ledgerDir, tree };
 }
 
+const bin = join(import.meta.dirname, "..", "bin", "silvermoon.mjs");
+const bundledCore = join(import.meta.dirname, "..", "lib", "core.mjs");
+const runFile = promisify(execFile);
+function silvermoon(...args) {
+  return runFile(process.execPath, [bin, ...args], { timeout: 45000 });
+}
+async function ipab(...args) {
+  const { command, prefix } = ipabInvocation();
+  return JSON.parse(
+    (await runFile(command, [...prefix, ...args, "--json"])).stdout,
+  );
+}
+const copilotAdapter = {
+  source: "builtin",
+  executable: process.execPath,
+  args: [join(import.meta.dirname, "..", "adapters", "copilot.mjs")],
+};
+
+async function shimCopilot(dir, script) {
+  const win = process.platform === "win32";
+  const shim = join(dir, win ? "copilot.cmd" : "copilot");
+  await writeFile(
+    shim,
+    win
+      ? `@"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,
+  );
+  if (!win) await chmod(shim, 0o700);
+}
+
 test("migration retains IPAB-incompatible legacy filenames by original CID, not general fallback", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
   const { fault, calls } = await observeIpab(t, root);
@@ -150,6 +190,45 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   await rm(join(ledgerDir, OBJECT_INDEX));
   const residual = join(old, "migration-note.txt");
   await writeFile(residual, "Unrecognized entry");
+  const storage = resolveStorage({ homeDir: join(ledgerDir, "..", "..") });
+  const preMigration = await archiveProject({
+    storage,
+    project: "ipab-test",
+    out: process.env.SM_TEST_ARCHIVE
+      ? `${process.env.SM_TEST_ARCHIVE}.legacy.tar.gz`
+      : join(root, "before.tar.gz"),
+    keepSource: true,
+  });
+  assert.equal(preMigration.verified, true);
+  assert.equal(
+    await computeDirectoryCid(await resolveObject(ledgerDir, plainCid)),
+    plainCid,
+  );
+  await assert.rejects(
+    silvermoon(
+      "worker",
+      "--as",
+      "dev",
+      "--ledger",
+      ledgerDir,
+      "migrate-objects",
+      "--dry-run",
+      "--json",
+    ),
+    /migrate-objects/,
+  );
+  const cliMigration = () =>
+    silvermoon("--ledger", ledgerDir, "migrate-objects", "--dry-run", "--json");
+  await withProjectMaintenance(ledgerDir, "archive", async () => {
+    await assert.rejects(cliMigration(), /maintenance/i);
+  });
+  const runnerLock = join(ledgerDir, ".runner.lock");
+  await writeFile(runnerLock, "unknown");
+  try {
+    await assert.rejects(cliMigration(), /Stop the Runner/i);
+  } finally {
+    await rm(runnerLock);
+  }
   await writeFile(join(old, plainCid, "pack.json"), "corrupt");
   const invalid = await migrateObjects({ ledgerDir, dryRun: true });
   assert.equal(invalid.ok, false);
@@ -159,14 +238,66 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   });
   await writeFile(join(old, plainCid, "pack.json"), "{}\n");
   const callCount = (await calls()).length;
-  const dry = await migrateObjects({ ledgerDir, dryRun: true });
+  const dry = JSON.parse((await cliMigration()).stdout);
   assert.equal(dry.ok, true);
   assert.deepEqual(dry.unknown, [basename(residual)]);
-  assert.equal((await calls()).length, callCount);
+  assert.deepEqual(
+    (await calls()).slice(callCount).map((args) => args.slice(0, 2)),
+    [
+      ["fs", "stat"],
+      ["fs", "stat"],
+    ],
+  );
+  assert.ok(dry.localBytes > 0);
+  assert.deepEqual(
+    dry.bindings.find(({ cid }) => cid === plainCid),
+    { cid: plainCid, bytes: 9, status: "unbound" },
+  );
+  const conflictPath = `/silvermoon/objects/${plainCid}`;
+  await ipab("fs", "set", conflictPath, wikiCid);
+  try {
+    const conflict = await migrateObjects({ ledgerDir, dryRun: true });
+    assert.equal(conflict.ok, false);
+    assert.deepEqual(
+      conflict.bindings.find(({ cid }) => cid === plainCid),
+      { cid: plainCid, bytes: 9, status: "conflict", actualCid: wikiCid },
+    );
+  } finally {
+    await ipab("fs", "rm", conflictPath, "--expect", wikiCid);
+  }
+  await fault("fs stat");
+  const unavailable = await migrateObjects({ ledgerDir, dryRun: true });
+  assert.equal(unavailable.ok, false);
+  assert.ok(
+    unavailable.bindings.every(({ status }) => status === "unavailable"),
+  );
+  await fault("");
   assert.equal(dry.retained[0].cid, specialCid);
   assert.deepEqual(readObjectIndex(ledgerDir), null);
   assert.equal(existsSync(join(old, plainCid)), true);
-  await assert.rejects(defineRole({ ledgerDir, fromDir: plain, id: "dev" }));
+  await assert.rejects(
+    defineRole({
+      ledgerDir,
+      fromDir: await tree("unpublished role", { "index.md": "New role" }),
+      id: "dev",
+    }),
+    {
+      code: "OBJECT_MIGRATION_REQUIRED",
+    },
+  );
+  for (const operation of ["fs set", "bundle import"]) {
+    await fault(operation);
+    await assert.rejects(
+      migrateObjects({ ledgerDir }),
+      (error) =>
+        error.code === "IPAB_OPERATION_FAILED" &&
+        error.details.operation === operation &&
+        error.details.reason === "INJECTED_IPAB_FAILURE",
+    );
+    assert.equal(readObjectIndex(ledgerDir), null);
+    for (const cid of [wikiCid, plainCid, specialCid])
+      assert.equal(await computeDirectoryCid(join(old, cid)), cid);
+  }
   await fault("missing-get");
   try {
     await assert.rejects(migrateObjects({ ledgerDir }), {
@@ -179,12 +310,15 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
     await fault("");
   }
   const remove = fs.rmSync;
+  const staged = join(old, ".silvermoon-migration-cleanup", plainCid);
   let interrupted;
   fs.rmSync = (path, options) => {
-    if (path === join(old, plainCid))
+    if (path === staged) {
+      remove(join(staged, "pack.json"));
       throw Object.assign(new Error("Injected cleanup failure"), {
         code: "EPERM",
       });
+    }
     return remove(path, options);
   };
   syncBuiltinESMExports();
@@ -198,9 +332,15 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   assert.deepEqual(interrupted.cleanupPending, [
     { cid: plainCid, code: "EPERM" },
   ]);
-  assert.equal(existsSync(join(old, plainCid)), true);
+  assert.equal(existsSync(join(old, plainCid)), false);
+  assert.equal(await readFile(join(staged, ".hidden"), "utf8"), "hidden");
+  assert.notEqual(await computeDirectoryCid(staged), plainCid);
   await fault("missing-get");
   try {
+    await assert.rejects(migrateObjects({ ledgerDir }), {
+      code: "OBJECT_NOT_FOUND",
+    });
+    assert.equal(existsSync(staged), true);
     await assert.rejects(resolveObject(ledgerDir, plainCid, { fresh: true }), {
       code: "OBJECT_NOT_FOUND",
     });
@@ -215,6 +355,7 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
   );
   assert.equal(await computeDirectoryCid(join(old, specialCid)), specialCid);
   assert.equal(existsSync(join(old, plainCid)), false);
+  assert.equal(existsSync(staged), false);
   assert.equal(await readFile(residual, "utf8"), "Unrecognized entry");
   assert.equal(
     await computeDirectoryCid(
@@ -235,7 +376,6 @@ test("migration retains IPAB-incompatible legacy filenames by original CID, not 
     before,
   );
   if (process.env.SM_TEST_ARCHIVE) {
-    const storage = resolveStorage({ homeDir: join(ledgerDir, "..", "..") });
     const backup = await archiveProject({
       storage,
       project: "ipab-test",
@@ -286,6 +426,40 @@ test("same CID writes converge and an occupied retention path is never replaced"
   );
   assert.equal((await cli("fs", "stat", retentionPath)).cid, left.cid);
   assert.equal(loadLedgerState(ledgerDir).roles.has("three"), false);
+});
+
+test("preset export never removes ignored or concurrently added destination data (AC1-04)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { calls, fault } = await observeIpab(t, root);
+  const out = await tree("existing preset", {
+    ".git/sentinel": "keep Git data",
+    ".DS_Store": "keep metadata",
+  });
+  const before = (await calls()).length;
+  await assert.rejects(exportPreset({ ledgerDir, outputDir: out }), {
+    code: "PRESET_EXPORT_DESTINATION",
+  });
+  assert.equal((await calls()).length, before);
+  assert.equal(
+    await readFile(join(out, ".git", "sentinel"), "utf8"),
+    "keep Git data",
+  );
+  assert.equal(await readFile(join(out, ".DS_Store"), "utf8"), "keep metadata");
+  const empty = await tree("empty preset", {});
+  await mkdir(empty);
+  const arrival = join(empty, "arrived during import");
+  await fault(`populate:${arrival}`);
+  await assert.rejects(exportPreset({ ledgerDir, outputDir: empty }), {
+    code: "PRESET_EXPORT_DESTINATION",
+  });
+  assert.deepEqual(await readdir(empty), ["arrived during import"]);
+  assert.equal(await readFile(arrival, "utf8"), "concurrent write");
+  await rm(arrival);
+  await fault("");
+  const exported = await exportPreset({ ledgerDir, outputDir: empty });
+  assert.equal(await computeDirectoryCid(empty), exported.cid);
+  const pack = JSON.parse(await readFile(join(empty, "pack.json"), "utf8"));
+  assert.equal(pack.id, "ipab-test");
 });
 
 test("five immutable object kinds retain multiple versions while the current views advance", async (t) => {
@@ -467,6 +641,29 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
         resolveStorage({ ledgerOption: ledgerDir }),
       );
       assert.equal(failed.error.code, "ENOENT");
+      const originalPath = process.env.PATH;
+      process.env.PATH = root; // Isolated: no native harness and no batch shim.
+      try {
+        const missingHarness = await next();
+        const failedHarness = await startDispatch(
+          copilotAdapter,
+          missingHarness,
+          resolveStorage({ ledgerOption: ledgerDir }),
+        );
+        assert.equal(failedHarness.status, 127, failedHarness.stderr);
+        assert.match(failedHarness.stderr, /Failed to launch "copilot" CLI/);
+        assert.equal(
+          existsSync(
+            join(
+              getObjectCacheRoot(ledgerDir),
+              `.lease-${missingHarness.dispatchId}`,
+            ),
+          ),
+          false,
+        );
+      } finally {
+        process.env.PATH = originalPath;
+      }
       assert.equal(existsSync(join(ledgerDir, ".dispatch-inputs")), false);
       assert.equal(
         (await calls()).some(
@@ -520,23 +717,33 @@ test("rework uses the consumed upstream consensus; re-review compares the exact 
     assert.equal(replay.targetCid, comparison.new.cid);
   }
   const storage = resolveStorage({ ledgerOption: ledgerDir });
-  const command = {
-    executable: process.execPath,
-    args: ["-e", "process.stdin.resume()"],
-  };
+  const script = join(root, "interrupted harness.mjs");
+  await writeFile(
+    script,
+    "process.stdin.resume(); process.stdin.on('end', () => process.exit(42));",
+  );
+  await shimCopilot(root, script);
   const receiptDir = join(
     ledgerDir,
     ".dispatch-inputs",
     `${taskId}.down.json.launches`,
   );
   const retry = await next();
-  for (const launch of [packet, retry]) {
-    assert.equal((await startDispatch(command, launch, storage)).status, 0);
-    const receipt = JSON.parse(
-      await readFile(join(receiptDir, `${launch.dispatchId}.json`), "utf8"),
-    );
-    assert.deepEqual(receipt.inputs, launch.inputs);
-    assert.equal(receipt.status, "started");
+  const originalPath = process.env.PATH;
+  process.env.PATH = root;
+  try {
+    for (const launch of [packet, retry]) {
+      const result = await startDispatch(copilotAdapter, launch, storage);
+      assert.equal(result.status, 42, result.stderr);
+      assert.ifError(result.error);
+      const receipt = JSON.parse(
+        await readFile(join(receiptDir, `${launch.dispatchId}.json`), "utf8"),
+      );
+      assert.deepEqual(receipt.inputs, launch.inputs);
+      assert.equal(receipt.status, "started");
+    }
+  } finally {
+    process.env.PATH = originalPath;
   }
   assert.equal((await readdir(receiptDir)).length, 2);
   assert.equal((await next()).comparisons[0].old.cid, a.artifactCid);
@@ -731,7 +938,7 @@ test("rebuilds multiple upstream sources and compares each ordered CID pair once
   );
 });
 
-test("diff subprocess faults and incomparable CIDs safely degrade (AC5-03)", async (t) => {
+test("diff subprocess faults safely degrade, but missing required inputs block dispatch (AC5-03/04)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
   const { fault } = await observeIpab(t, root);
   const publish = async (id) =>
@@ -789,6 +996,42 @@ test("diff subprocess faults and incomparable CIDs safely degrade (AC5-03)", asy
     await fault(mode);
     assert.equal(await compare(left, right), `diff: ${code}`);
   }
+  await fault("");
+  await setRoleModel({
+    ledgerDir,
+    role: "left",
+    harness: "copilot",
+    model: "test",
+  });
+  const { id: taskId } = await createTask({
+    ledgerDir,
+    title: "Required upstream input",
+    activate: true,
+    towerJson: {
+      stages: ["input", "work"].map((id) => ({
+        id,
+        deliverable: id,
+        proposer: "left",
+        approvers: [],
+      })),
+    },
+  });
+  const { artifactCid } = await proposeStage({
+    ledgerDir,
+    role: "left",
+    taskId,
+    stageId: "input",
+    fromDir: await tree("required input", { "index.md": "Required content" }),
+  });
+  await fault("missing-get");
+  await assert.rejects(
+    computeNextAction(loadLedgerState(ledgerDir), {
+      ledgerDir,
+      adapter: "copilot",
+    }),
+    (error) =>
+      error.code === "OBJECT_NOT_FOUND" && error.message.includes(artifactCid),
+  );
 });
 
 test("a running worker can first read its current Role and Wiki after both views advance (AC6-02)", async (t) => {
@@ -979,6 +1222,76 @@ test("preview expiry permits LRU eviction but live leases pin the cache (AC6-04)
   assert.equal(existsSync(join(cache, cids[1])), true);
 });
 
+test("historical cache rejects writes, re-fetches tampered bytes, and converges across processes (AC6-03)", async (t) => {
+  const { root, ledgerDir, tree } = await fixture(t);
+  const { calls } = await observeIpab(t, root);
+  const publish = async (version) =>
+    defineRole({
+      ledgerDir,
+      id: "dev",
+      fromDir: await tree(`role ${version}`, { "index.md": `Role ${version}` }),
+    });
+  const { cid } = await publish("one");
+  await publish("two");
+  const core = pathToFileURL(bundledCore).href;
+  const script = join(root, "checkout.mjs");
+  await writeFile(
+    script,
+    `
+    import assert from "node:assert/strict";
+    import { readFile } from "node:fs/promises";
+    import { join } from "node:path";
+    import { computeDirectoryCid, resolveObject } from ${JSON.stringify(core)};
+    const [ledger, cid] = process.argv.slice(2);
+    const path = await resolveObject(ledger, cid, { fresh: true });
+    assert.equal(await computeDirectoryCid(path), cid);
+    assert.equal(await readFile(join(path, "index.md"), "utf8"), "Role one");
+    console.log(path);
+  `,
+  );
+  const before = (await calls()).length;
+  const checkout = () =>
+    runFile(process.execPath, [script, ledgerDir, cid], { timeout: 45000 });
+  const pair = await Promise.all([checkout(), checkout()]);
+  const cached = pair[0].stdout.trim();
+  assert.equal(pair[1].stdout.trim(), cached);
+  assert.equal(cached, join(getObjectCacheRoot(ledgerDir), cid));
+  const getCalls = async () =>
+    (await calls())
+      .slice(before)
+      .filter(
+        ([family, op, ref]) =>
+          family === "fs" && op === "get" && ref === `ipfs://${cid}`,
+      ).length;
+  assert.equal(await getCalls(), 2);
+  assert.ok(
+    (await readdir(getObjectCacheRoot(ledgerDir))).every(
+      (name) => !name.startsWith(".get-"),
+    ),
+  );
+  const index = join(cached, "index.md");
+  await assert.rejects(writeFile(index, "unauthorized"));
+  if (process.platform === "win32") {
+    const systemTool = (exe) => join(process.env.SystemRoot, "System32", exe);
+    const { stdout } = await runFile(systemTool("whoami.exe"), [
+      "/user",
+      "/fo",
+      "csv",
+      "/nh",
+    ]);
+    const sid = /\bS-1-(?:\d+-)+\d+\b/.exec(stdout)[0];
+    await runFile(systemTool("icacls.exe"), [cached, "/remove:d", `*${sid}`]);
+  } else {
+    await chmod(index, 0o600);
+  }
+  await writeFile(index, "tampered");
+  assert.equal(await resolveObject(ledgerDir, cid), cached);
+  assert.equal(await getCalls(), 3);
+  assert.equal(await computeDirectoryCid(cached), cid);
+  assert.equal(await readFile(index, "utf8"), "Role one");
+  await assert.rejects(writeFile(index, "unauthorized"));
+});
+
 test("resolves historical Role and Wiki bindings after both current views have changed (AC6-01/05/06)", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
   const { calls } = await observeIpab(t, root);
@@ -1117,19 +1430,7 @@ test("resolves historical Role and Wiki bindings after both current views have c
     console.log(JSON.stringify({ version, status: submit.status, diagnostic: submit.stderr }));
   `,
   );
-  const win = process.platform === "win32";
-  const shim = join(root, win ? "copilot.cmd" : "copilot");
-  await writeFile(
-    shim,
-    win
-      ? `@"${process.execPath}" "${adapter}" %*\r\n`
-      : `#!/bin/sh\nexec '${process.execPath}' '${adapter}' "$@"\n`,
-  );
-  if (!win) await chmod(shim, 0o700);
-  const command = {
-    executable: process.execPath,
-    args: [join(import.meta.dirname, "..", "adapters", "copilot.mjs")],
-  };
+  await shimCopilot(root, adapter);
   const path = process.env.PATH;
   t.after(() => {
     process.env.PATH = path;
@@ -1141,8 +1442,9 @@ test("resolves historical Role and Wiki bindings after both current views have c
   ]) {
     process.env.PATH = root;
     process.env.SM_BOUND_PKT = JSON.stringify(packet);
-    const result = await startDispatch(command, packet, storage);
+    const result = await startDispatch(copilotAdapter, packet, storage);
     assert.equal(result.status, 0, result.stderr);
+    assert.ifError(result.error);
     const reply = JSON.parse(result.stdout);
     assert.equal(reply.version, version);
     assert.equal(existsSync(join(cache, `.lease-${packet.dispatchId}`)), false);

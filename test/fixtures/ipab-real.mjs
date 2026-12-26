@@ -13,9 +13,9 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { computeDirectoryCid } from "../../src/cid.mjs";
 import { resolveStorage } from "../../src/config.mjs";
-import { probeIpab } from "../../src/ipab-store.mjs";
 import { resolveObject } from "../../src/objects.mjs";
 import { restoreProject } from "../../src/project-archive.mjs";
 
@@ -26,6 +26,40 @@ const root = await mkdtemp(join(tmpdir(), "silvermoon ipab G0 "));
 let state = join(root, "state");
 const jwk = join(root, "root.jwk");
 const exec = promisify(execFile);
+const silvermoon = join(
+  import.meta.dirname,
+  "..",
+  "..",
+  "bin",
+  "silvermoon.mjs",
+);
+async function doctor(storageStatus, diffStatus) {
+  let result;
+  try {
+    result = await exec(process.execPath, [silvermoon, "doctor", "--json"], {
+      env: { ...process.env, SILVERMOON_HOME: join(root, "doctor home") },
+      timeout: 45000,
+    });
+    assert.notEqual(storageStatus, "fail");
+  } catch (error) {
+    assert.equal(storageStatus, "fail");
+    assert.equal(error.code, 3);
+    result = error;
+  }
+  const report = JSON.parse(result.stdout);
+  const storage = report.checks.find(({ id }) => id === "ipab.storage");
+  assert.equal(storage.status, storageStatus);
+  assert.equal(
+    report.checks.find(({ id }) => id === "ipab.diff")?.status,
+    diffStatus,
+  );
+  if (storageStatus === "fail") {
+    assert.equal(storage.code, "IPAB_HOST_NOT_READY");
+    assert.ok(storage.detail.includes(process.env.IPAB_STATE_DIR));
+    assert.ok(storage.detail.includes("host run"));
+  }
+  console.log("doctor --json", storageStatus, diffStatus ?? "no diff check");
+}
 let host;
 let kernel;
 let stopped;
@@ -111,7 +145,7 @@ try {
   process.env.IPAB_CLI_ENTRY = entry;
   process.env.IPAB_STATE_DIR = state;
   await start();
-  assert.deepEqual(await probeIpab(), { diff: true });
+  await doctor("pass", "pass");
   const oldCli = join(root, "storage-only IPAB.mjs");
   await writeFile(
     oldCli,
@@ -126,17 +160,12 @@ else {
 `,
   );
   process.env.IPAB_CLI_ENTRY = oldCli;
-  assert.deepEqual(await probeIpab(), { diff: false });
+  await doctor("pass", "warn");
   process.env.IPAB_CLI_ENTRY = entry;
   const invalidDir = join(root, "not a state directory");
   await writeFile(invalidDir, "file");
   process.env.IPAB_STATE_DIR = invalidDir;
-  await assert.rejects(
-    probeIpab(),
-    (error) =>
-      error.code === "IPAB_HOST_NOT_READY" &&
-      error.message.includes(invalidDir),
-  );
+  await doctor("fail");
   process.env.IPAB_STATE_DIR = state;
   const objects = [];
   for (const kind of ["old bundle", "new bundle", "legacy pack"]) {
@@ -168,11 +197,7 @@ else {
     objects.push({ kind, cid });
   }
   await stop();
-  await assert.rejects(
-    probeIpab(),
-    (error) =>
-      error.code === "IPAB_HOST_NOT_READY" && error.message.includes(state),
-  );
+  await doctor("fail");
   console.log(
     "IPAB diagnostics distinguish storage blockers from missing diff.",
   );
@@ -207,6 +232,29 @@ else {
     integration.once("close", resolve);
   });
   assert.equal(code, 0, "Real IPAB integration suite failed");
+  // Change a unique legacy object payload while its complete original is still in IPAB.
+  const archived = gunzipSync(await readFile(archive));
+  const { wikiCid, plainCid, specialCid } = JSON.parse(
+    await readFile(`${archive}.json`, "utf8"),
+  );
+  const hotRead = join(root, "hot archive object");
+  await cli("fs", "get", `ipfs://${plainCid}`, "-o", hotRead);
+  assert.equal(await computeDirectoryCid(hotRead), plainCid);
+  const payload = Buffer.from("hidden");
+  // The manifest records entry names; the standalone six-byte member is padded.
+  const offset = archived.indexOf(Buffer.concat([payload, Buffer.alloc(32)]));
+  assert.ok(offset >= 0);
+  archived[offset] ^= 1;
+  const tampered = join(root, "tampered archive.tar.gz");
+  await writeFile(tampered, gzipSync(archived));
+  const storage = resolveStorage({ homeDir: join(root, "restore home") });
+  await assert.rejects(
+    restoreProject({ storage, from: tampered, slug: "tampered" }),
+    { code: "ARCHIVE_INVALID" },
+  );
+  console.log(
+    "Rejected a tampered archive while the original CID remained available.",
+  );
   await stop();
   await start();
   const versions = JSON.parse(await readFile(cidsPath, "utf8"));
@@ -218,27 +266,25 @@ else {
   }
   console.log("Rechecked all ten publication CIDs after Host restart.");
   await stop();
-  state = join(root, "empty restore state");
-  process.env.IPAB_STATE_DIR = state;
-  await start();
-  const storage = resolveStorage({ homeDir: join(root, "restore home") });
-  const restored = await restoreProject({
-    storage,
-    from: archive,
-    slug: "restored",
-  });
-  const { wikiCid, plainCid, specialCid } = JSON.parse(
-    await readFile(`${archive}.json`, "utf8"),
-  );
-  for (const cid of [wikiCid, plainCid, specialCid])
-    assert.equal(
-      await computeDirectoryCid(
-        await resolveObject(restored.ledgerDir, cid, { fresh: true }),
-      ),
-      cid,
-    );
+  for (const [from, slug] of [
+    [`${archive}.legacy.tar.gz`, "legacy-restored"],
+    [archive, "restored"],
+  ]) {
+    state = join(root, `empty state ${slug}`);
+    process.env.IPAB_STATE_DIR = state;
+    await start();
+    const restored = await restoreProject({ storage, from, slug });
+    for (const cid of [wikiCid, plainCid, specialCid])
+      assert.equal(
+        await computeDirectoryCid(
+          await resolveObject(restored.ledgerDir, cid, { fresh: true }),
+        ),
+        cid,
+      );
+    await stop();
+  }
   console.log(
-    "Restored a self-contained archive into an empty state directory; retained the legacy exception.",
+    "Restored both legacy and migrated archives into separate empty state directories; retained the legacy exception.",
   );
 } finally {
   try {

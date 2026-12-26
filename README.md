@@ -54,14 +54,18 @@ is not part of this storage mode.
 For an existing ledger, stop the Runner, old clients, and checkout users. Make a
 consistent archive with `--keep-source`, inspect
 `silvermoon migrate-objects --project demo --dry-run --json`, then run it
-without `--dry-run`. Migration retains original CIDs and events and only removes
-verified legacy copies. Incompatible legacy paths such as `#` and `%` are
-reported and retained under the original `objects/<cid>/`; Silvermoon reads
-those particular objects through a verified read-only checkout. New publications
-with unsupported paths are rejected. Do not switch back to older writers after
-migration. If a publication reports `OBJECT_VIEW_PENDING`, the event already
-committed; use `silvermoon repair-object-views --project demo` instead of
-resubmitting it.
+without `--dry-run`. The preview lists local bytes and checks retention bindings
+without writing to IPAB. Migration retains original CIDs and events and only
+removes verified legacy copies. Interrupted cleanup can be retried with the same
+command. Incompatible legacy paths such as `#` and `%` are reported and retained
+under the original `objects/<cid>/`; Silvermoon reads those particular objects
+through a verified read-only checkout. New publications with unsupported paths
+are rejected. Do not switch back to older writers after migration. If a
+publication reports `OBJECT_VIEW_PENDING`, the event already committed; use
+`silvermoon repair-object-views --project demo` instead of resubmitting it.
+
+Use an absent or empty output directory for `export-preset`. Export refuses a
+nonempty or changed destination rather than replacing its contents.
 
 ### Offline project archives
 

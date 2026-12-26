@@ -63,6 +63,13 @@ try {
   } else if (family === "fs" && operation === "stat") {
     const [path] = args;
     write({ path, cid: await readFile(binding(path), "utf8") });
+  } else if (family === "fs" && operation === "rm") {
+    const [path, flag, expected] = args;
+    const file = binding(path);
+    if (flag !== "--expect" || (await readFile(file, "utf8")) !== expected)
+      throw new Error("Fixture removal requires the matching CID.");
+    await rm(file);
+    write({ path });
   } else if (family === "fs" && operation === "get") {
     const cid = args[0].slice("ipfs://".length);
     await cp(object(cid), args[2], {

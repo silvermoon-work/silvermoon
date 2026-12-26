@@ -148,7 +148,7 @@ const ignored = new Set([".git", ".DS_Store"]);
 
 export function inspectObjectTree(
   root,
-  { strict = false, source = false } = {},
+  { strict = false, source = false, onFile } = {},
 ) {
   if (!lstatSync(root).isDirectory())
     throw makeError("OBJECT_TREE_UNSAFE", "Expected a real object directory.");
@@ -187,6 +187,7 @@ export function inspectObjectTree(
           "OBJECT_TREE_UNSAFE",
           `Expected a regular file or directory: ${JSON.stringify(path)}.`,
         );
+      else onFile?.(stat.size);
     }
   }
   visit(root, "");
@@ -241,10 +242,30 @@ export async function checkoutIpabObject(cid, destination) {
   await verifyObjectTree(destination, cid);
 }
 
-export async function verifyIpabRetention(cid) {
+export async function inspectIpabRetention(cid) {
   const path = binding(cid);
-  const stat = await runIpab(["fs", "stat", path], { cid });
-  if (stat.path !== path || stat.cid !== cid)
+  let stat;
+  try {
+    stat = await runIpab(["fs", "stat", path], { cid });
+  } catch (error) {
+    if (error.details?.reason === "NOT_FOUND") return { status: "unbound" };
+    throw error;
+  }
+  if (stat.path !== path || typeof stat.cid !== "string" || !stat.cid)
+    throw makeError("IPAB_BINDING_INVALID", `Invalid IPAB stat for ${cid}.`);
+  return stat.cid === cid
+    ? { status: "bound" }
+    : { status: "conflict", actualCid: stat.cid };
+}
+
+export async function verifyIpabRetention(cid) {
+  const { status } = await inspectIpabRetention(cid);
+  if (status === "unbound")
+    throw makeError(
+      "IPAB_BINDING_MISSING",
+      `IPAB retention path for ${cid} is not bound.`,
+    );
+  if (status === "conflict")
     throw makeError(
       "IPAB_BINDING_CONFLICT",
       `IPAB retention path does not point to ${cid}; it was not overwritten.`,
@@ -293,12 +314,7 @@ export async function persistIpabObject(
   try {
     await verifyIpabRetention(cid);
   } catch (error) {
-    if (
-      bindFailure &&
-      error.code === "IPAB_OPERATION_FAILED" &&
-      error.details?.reason === "NOT_FOUND"
-    )
-      throw bindFailure;
+    if (bindFailure && error.code === "IPAB_BINDING_MISSING") throw bindFailure;
     throw error;
   }
   return cid;

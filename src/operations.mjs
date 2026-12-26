@@ -4,10 +4,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   ensureValidBundle,
   ensureValidStageBundle,
@@ -26,7 +28,6 @@ import {
   resolveObject,
   stageObject,
   storeObject,
-  syncWorkingView,
   withObjectSnapshots,
 } from "./objects.mjs";
 import { readObjectIndex, writeObjectIndex } from "./object-index.mjs";
@@ -502,18 +503,11 @@ async function initializeProject({ ledgerDir, slug, goal }) {
   };
 }
 
-function assertPresetRoleDirectory(
-  path,
-  { optional = false, empty = false } = {},
-) {
+function assertPresetRoleDirectory(path, { optional = false } = {}) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat && optional) return false;
-  if (!stat?.isDirectory() || (empty && readdirSync(path).length)) {
-    const rule = empty
-      ? "use an empty export role directory"
-      : "expected a real preset role directory";
-    throw new Error(`${path}: ${rule}.`);
-  }
+  if (!stat?.isDirectory())
+    throw new Error(`${path}: expected a real preset role directory.`);
   return true;
 }
 
@@ -800,7 +794,17 @@ async function exportPresetImpl({
       "OBJECT_MIGRATION_REQUIRED",
       "Run migrate-objects offline before exporting from this legacy ledger.",
     );
-  const absOut = await stageObject(existsSync(finalOut) ? finalOut : null);
+  const occupied = () =>
+    makeError(
+      "PRESET_EXPORT_DESTINATION",
+      `${finalOut}: use an empty export directory; the destination must not change during export.`,
+    );
+  const original = lstatSync(finalOut, { throwIfNoEntry: false });
+  if (original && (!original.isDirectory() || readdirSync(finalOut).length))
+    throw occupied();
+  const parent = dirname(finalOut);
+  mkdirSync(parent, { recursive: true });
+  const absOut = await stageObject(null, parent);
 
   const activeRoles = [...state.roles.values()].filter(
     (r) => r.status === "active",
@@ -808,21 +812,12 @@ async function exportPresetImpl({
   const templates = [...state.templates.values()];
 
   const rolesDir = join(absOut, "roles");
-  assertPresetRoleDirectory(rolesDir, { optional: true });
-  const roleCopies = [];
+  mkdirSync(rolesDir);
+  mkdirSync(join(absOut, "templates"));
   for (const r of activeRoles) {
     const objDir = await resolveObject(absLedger, r.cid);
     validateRoleSkillTree(objDir);
-    const destination = join(rolesDir, r.id);
-    assertPresetRoleDirectory(destination, { optional: true, empty: true });
-    roleCopies.push({ objDir, destination });
-  }
-
-  mkdirSync(join(absOut, "roles"), { recursive: true });
-  mkdirSync(join(absOut, "templates"), { recursive: true });
-
-  for (const { objDir, destination } of roleCopies) {
-    copyDirSync(objDir, destination);
+    copyDirSync(objDir, join(rolesDir, r.id));
   }
   for (const t of templates) {
     const objDir = await resolveObject(absLedger, t.cid);
@@ -868,7 +863,20 @@ async function exportPresetImpl({
     writeObjectIndex(absLedger, latest);
     return { events: [] };
   });
-  syncWorkingView(absOut, finalOut);
+  const current = lstatSync(finalOut, { throwIfNoEntry: false });
+  if (original) {
+    if (
+      !current?.isDirectory() ||
+      current.dev !== original.dev ||
+      current.ino !== original.ino ||
+      current.birthtimeMs !== original.birthtimeMs ||
+      readdirSync(finalOut).length
+    )
+      throw occupied();
+    rmdirSync(finalOut);
+  } else if (current) throw occupied();
+  // Unlike a working-view swap, rename never replaces a nonempty directory.
+  renameSync(absOut, finalOut);
   return {
     outputDir: finalOut,
     id: presetId,

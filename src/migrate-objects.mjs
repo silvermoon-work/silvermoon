@@ -1,4 +1,13 @@
-import { cpSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { collectObjectReferences } from "./archive-ledger.mjs";
@@ -7,6 +16,7 @@ import { makeError } from "./errors.mjs";
 import { readEvents, withOsMutex } from "./events.mjs";
 import {
   checkoutIpabObject,
+  inspectIpabRetention,
   inspectObjectTree,
   isObjectCid,
   persistIpabObject,
@@ -19,6 +29,8 @@ import {
   withProjectMaintenance,
 } from "./project-maintenance.mjs";
 import { inspectRunner, RUNNER_LOCK_FILENAME } from "./runner-status.mjs";
+
+const CLEANUP_DIR = ".silvermoon-migration-cleanup";
 
 function listLegacy(root) {
   const dir = getObjectsDir(root);
@@ -66,6 +78,13 @@ async function inventory(ledger, events) {
   const refs = collectObjectReferences(events);
   const names = listLegacy(ledger);
   const index = readObjectIndex(ledger);
+  const cleanup = join(getObjectsDir(ledger), CLEANUP_DIR);
+  const hasCleanup = names.includes(CLEANUP_DIR);
+  if (hasCleanup && (!index || !lstatSync(cleanup).isDirectory()))
+    throw makeError(
+      "OBJECT_MIGRATION_FAILED",
+      "Unexpected migration cleanup directory.",
+    );
   const ids = new Set([
     ...refs.keys(),
     ...names.filter(isObjectCid),
@@ -73,9 +92,20 @@ async function inventory(ledger, events) {
     ...(index?.retained ?? []),
   ]);
   const folders = new Set(names.filter(isObjectCid));
-  const unknown = names.filter((name) => !isObjectCid(name)).sort();
+  const pending = new Set(hasCleanup ? readdirSync(cleanup) : []);
+  const unknown = names
+    .filter((name) => name !== CLEANUP_DIR && !isObjectCid(name))
+    .sort();
   const records = [];
   const problems = [];
+  for (const cid of pending) {
+    if (!ids.has(cid) || folders.has(cid) || index.retained.has(cid))
+      problems.push({
+        cid,
+        code: "OBJECT_CLEANUP_INVALID",
+        message: "Unrecognized or conflicting staged cleanup.",
+      });
+  }
   for (const cid of [...ids].sort()) {
     try {
       if (!isObjectCid(cid))
@@ -85,7 +115,12 @@ async function inventory(ledger, events) {
         );
       if (folders.has(cid)) {
         const dir = await resolveLocalObject(ledger, cid);
-        const incompatiblePath = inspectObjectTree(dir);
+        let bytes = 0;
+        const incompatiblePath = inspectObjectTree(dir, {
+          onFile: (size) => {
+            bytes += size;
+          },
+        });
         const bundle = classifyBundle(dir);
         for (const path of refs.get(cid)?.assets ?? []) {
           const stat = lstatSync(join(dir, ...pathParts(path)), {
@@ -102,14 +137,28 @@ async function inventory(ledger, events) {
             "OBJECT_INDEX_INVALID",
             "Registered exception does not have an incompatible path.",
           );
-        records.push({ cid, dir, bundle, incompatiblePath });
+        records.push({ cid, dir, bundle, incompatiblePath, bytes });
       } else if (index?.retained.has(cid)) {
         throw makeError(
           "OBJECT_NOT_FOUND",
           "Retained incompatible legacy object is missing.",
         );
       } else {
-        records.push({ cid });
+        const staged = pending.has(cid) ? join(cleanup, cid) : null;
+        let bytes = 0;
+        if (staged) {
+          const incompatible = inspectObjectTree(staged, {
+            onFile: (size) => {
+              bytes += size;
+            },
+          });
+          if (incompatible)
+            throw makeError(
+              "OBJECT_CLEANUP_INVALID",
+              "Staged cleanup contains an incompatible path.",
+            );
+        }
+        records.push({ cid, staged, bytes });
       }
     } catch (error) {
       problems.push({
@@ -119,7 +168,7 @@ async function inventory(ledger, events) {
       });
     }
   }
-  return { refs, index, records, unknown, problems };
+  return { refs, index, records, unknown, problems, cleanup };
 }
 
 export async function migrateObjectLayout(
@@ -127,7 +176,7 @@ export async function migrateObjectLayout(
   events,
   { dryRun = false, check = () => {} } = {},
 ) {
-  const { refs, index, records, unknown, problems } = await inventory(
+  const { refs, index, records, unknown, problems, cleanup } = await inventory(
     ledger,
     events,
   );
@@ -142,17 +191,29 @@ export async function migrateObjectLayout(
     dryRun,
     migrated: 0,
     objectCount: records.length + problems.length,
+    localBytes: records.reduce((sum, { bytes }) => sum + bytes, 0),
     unknown,
     retained,
     problems,
     cleanupPending: [],
   };
   if (dryRun) {
-    for (const { cid, dir } of records) {
-      if (dir) continue;
+    const bindings = [];
+    for (const { cid, dir, incompatiblePath, bytes } of records) {
+      if (incompatiblePath) continue;
       try {
-        await verifyIpabRetention(cid);
+        const binding = await inspectIpabRetention(cid);
+        bindings.push({ cid, bytes, ...binding });
+        if (binding.status === "conflict")
+          problems.push({
+            cid,
+            code: "IPAB_BINDING_CONFLICT",
+            actualCid: binding.actualCid,
+          });
+        else if (binding.status === "unbound" && (!dir || index))
+          problems.push({ cid, code: "IPAB_BINDING_MISSING" });
       } catch (error) {
+        bindings.push({ cid, bytes, status: "unavailable" });
         problems.push({
           cid,
           code: error.code ?? "OBJECT_INVALID",
@@ -160,7 +221,7 @@ export async function migrateObjectLayout(
         });
       }
     }
-    return { ...result, ok: !problems.length };
+    return { ...result, bindings, ok: !problems.length };
   }
   if (problems.length)
     throw makeError(
@@ -178,17 +239,28 @@ export async function migrateObjectLayout(
   check();
   const extra = records.map(({ cid }) => cid).filter((cid) => !refs.has(cid));
   writeObjectIndex(ledger, { extra, retained: retained.map(({ cid }) => cid) });
-  for (const { cid, dir, incompatiblePath } of records) {
-    if (!dir || incompatiblePath) continue;
+  for (const { cid, dir, staged, incompatiblePath } of records) {
+    if ((!dir && !staged) || incompatiblePath) continue;
     try {
       check();
-      await resolveLocalObject(ledger, cid);
-      rmSync(dir, { recursive: true });
+      const target = staged ?? join(cleanup, cid);
+      if (dir) {
+        await resolveLocalObject(ledger, cid);
+        mkdirSync(cleanup, { recursive: true, mode: 0o700 });
+        // Only verified copies are moved here, leaving retryable partial deletes.
+        renameSync(dir, target);
+      }
+      rmSync(target, { recursive: true });
       result.migrated++;
     } catch (error) {
       result.cleanupPending.push({ cid, code: error.code ?? "IO_ERROR" });
     }
   }
+  if (
+    lstatSync(cleanup, { throwIfNoEntry: false })?.isDirectory() &&
+    readdirSync(cleanup).length === 0
+  )
+    rmdirSync(cleanup);
   return { ...result, ok: !result.cleanupPending.length };
 }
 
@@ -230,7 +302,7 @@ export async function exportArchiveObjects(ledger, events, destination) {
   const refs = collectObjectReferences(events);
   const cids = new Set([...refs.keys(), ...index.extra, ...index.retained]);
   for (const name of listLegacy(ledger)) {
-    if (!isObjectCid(name)) {
+    if (!isObjectCid(name) && name !== CLEANUP_DIR) {
       cpSync(join(getObjectsDir(ledger), name), join(destination, name), {
         recursive: true,
         force: false,

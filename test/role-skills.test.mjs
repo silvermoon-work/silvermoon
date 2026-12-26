@@ -346,7 +346,7 @@ test("presets round-trip frozen skills and reject contaminated import/export tar
   );
   await assert.rejects(
     exportPreset({ ledgerDir: source, outputDir: dirtyOut }),
-    /use an empty export role directory/,
+    { code: "PRESET_EXPORT_DESTINATION" },
   );
   assert.equal(fs.readFileSync(original, "utf8"), "KEEP");
   const before = stateFiles(target);

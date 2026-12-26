@@ -113,10 +113,10 @@ export async function withObjectSnapshots(use) {
   }
 }
 
-export async function stageObject(sourceDir) {
+export async function stageObject(sourceDir, parent = tmpdir()) {
   const dirs = snapshots.getStore();
   if (!dirs) throw new Error("Object staging requires a snapshot scope.");
-  const temp = mkdtempSync(join(tmpdir(), "silvermoon-stage-"));
+  const temp = mkdtempSync(join(parent, "silvermoon-stage-"));
   dirs.push(temp);
   const objectDir = join(temp, "tree");
   if (sourceDir === null) mkdirSync(objectDir);
@@ -359,6 +359,10 @@ export function leaseDispatchObjects(pkt, pid) {
   return () => rmSync(marker, { force: true });
 }
 
+function withCacheMutex(root, fn) {
+  return withOsMutex(join(root, ".cache-lock"), fn, { timeoutMs: 15_000 });
+}
+
 async function cachedObject(
   ledgerDir,
   cid,
@@ -376,7 +380,7 @@ async function cachedObject(
     } catch (error) {
       if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code))
         throw error;
-      await withOsMutex(join(root, ".cache-lock"), async () => {
+      await withCacheMutex(root, async () => {
         if (leasedObjects(root).has(cid)) throw error;
         if (!lstatSync(path, { throwIfNoEntry: false })) return;
         try {
@@ -400,7 +404,7 @@ async function cachedObject(
   try {
     await materialize(tree);
     await verifyObjectTree(tree, cid);
-    await withOsMutex(join(root, ".cache-lock"), async () => {
+    await withCacheMutex(root, async () => {
       if (lstatSync(path, { throwIfNoEntry: false })) {
         await verifyObjectTree(path, cid);
       } else {

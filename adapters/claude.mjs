@@ -21,7 +21,7 @@ if (pkt.protocolVersion !== 1) {
 }
 
 const prompt = composeDispatchPrompt(pkt);
-const res = launchHarness("claude", {
+const res = await launchHarness("claude", {
   cwd: pkt.workspace?.cwd || pkt.ledgerDir || process.cwd(),
   model: pkt.model,
   args: (modelArgs) => ["-p", prompt, ...modelArgs],
