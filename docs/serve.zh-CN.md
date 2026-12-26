@@ -130,7 +130,8 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 与序号为 `null`。ID 是字符串，空父节点为 `null`，无关联/无塔为 `[]`。
 每项的 `priority` 是同一账本前缀的有效优先级，取 `urgent`、`high`、`normal`
 或 `low`。未指定初始值（包括历史任务）为 `normal`，改级后返回最新值。
-收到 `task.priority.set` 的 SSE `ledger` 通知后重读快照；事件摘要不含优先级值。
+`task.priority.set` 的事件摘要包含改级任务的 `taskId`，`stageId` 为 `null`，
+不含优先级值；收到 SSE `ledger` 通知后重读快照。
 早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
 项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
 状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
