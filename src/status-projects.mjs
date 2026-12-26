@@ -15,6 +15,7 @@ import {
 import { guardProjectAccess, RESTORE_MARKER } from "./project-maintenance.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
 import { inspectRunner } from "./runner-status.mjs";
+import { resolveGateScope } from "./task-wait-view.mjs";
 import {
   HISTORY_WINDOW,
   projectStatusGates,
@@ -162,7 +163,12 @@ function sampleStatusProject(
     (afterSeq === undefined || afterSeq >= entry.latestSeq - HISTORY_WINDOW)
   ) {
     observation = sampleRunner(path, entry.pauseState);
-    if (entry.gateScope.adapter !== runnerAdapter(observation))
+    if (
+      JSON.stringify(entry.gateScope) !==
+      JSON.stringify(
+        resolveGateScope(runnerAdapter(observation), null, observation),
+      )
+    )
       observation = undefined;
   }
   if (!observation) {
@@ -186,11 +192,26 @@ function sampleStatusProject(
       throw new Error("Ledger head moved backwards.");
     const pauseState = { paused: state.runner.paused };
     observation = sampleRunner(path, pauseState);
-    const gates = projectStatusGates(raw, runnerAdapter(observation));
+    const adapter = runnerAdapter(observation);
+    const gates = projectStatusGates(
+      raw,
+      adapter,
+      resolveGateScope(adapter, null, observation),
+    );
+    const projected = projectStatusTasks(raw, completed, gates.gateScope);
     entry = {
-      ...projectStatusTasks(raw, completed),
+      ...projected,
       ...gates,
-      gateKey: JSON.stringify(gates),
+      waitModel: raw.waitModel,
+      gateKey: JSON.stringify([
+        gates,
+        projected.tasks.map(({ id, dependencies, blockers, gates }) => [
+          id,
+          dependencies,
+          blockers,
+          gates,
+        ]),
+      ]),
       identity,
       latestSeq: state.latestSeq,
       pauseState,

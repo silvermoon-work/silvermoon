@@ -486,7 +486,18 @@ export function getFlagInt(flags, key, fallback = null) {
   if (!Number.isFinite(parsed)) {
     throw new Error(`Flag --${key} must be an integer, got "${raw}".`);
   }
+
   return parsed;
+}
+
+export function getMaxRejectionsFlag(flags) {
+  const raw = getStrictOptionalString(flags, "max-rejections");
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(value)) {
+    throw new Error("--max-rejections must be a positive safe integer.");
+  }
+  return value;
 }
 
 export function getRunnerConcurrencyFlag(flags, { optional = false } = {}) {

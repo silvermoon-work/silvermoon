@@ -286,7 +286,7 @@ describe("Runner dependency updates", () => {
     approvers,
   });
 
-  it("blocks all three in-flight transitions without invalidating existing consensus or a restored dispatch", async () => {
+  it("stales all three in-flight transitions without invalidating existing consensus", async () => {
     const ledgerDir = join(tmpRoot, "deps-in-flight");
     await initProject({ ledgerDir, slug: "deps-in-flight", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -361,28 +361,34 @@ describe("Runner dependency updates", () => {
       const plan = await next();
       assert.ok(!plan.parallelizable.some((pkt) => pkt.taskId === taskId));
       assert.ok(plan.parallelizable.some((pkt) => pkt.taskId === active.id));
-      assert.deepEqual(plan.dependencyBlocks, [
-        { taskId, incompleteDeps: [active.id] },
-      ]);
+      assert.deepEqual(
+        plan.dependencyBlocks.map(({ taskId, incompleteDeps }) => ({
+          taskId,
+          incompleteDeps,
+        })),
+        [{ taskId, incompleteDeps: [active.id] }],
+      );
       const before = loadLedgerState(ledgerDir);
       const blocked = before.tasks.get(taskId);
-      assert.equal(blocked.dispatchEpoch, dispatch.dispatchEpoch);
+      assert.equal(blocked.dispatchEpoch, dispatch.dispatchEpoch + 1);
       assert.equal(
         blocked.tower.stages[0].currentConsensusId,
         accepted.currentConsensusId,
       );
       await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
-      await assert.rejects(submit(), { code: "DEPENDENCIES_INCOMPLETE" });
+      await assert.rejects(submit(), { code: "DEPENDENCY_UNSATISFIED" });
       const after = loadLedgerState(ledgerDir);
       assert.equal(after.latestSeq, before.latestSeq);
       assert.deepEqual(after.tasks.get(taskId), blocked);
 
       await update({ remove: [active.id] });
       await update({ add: [completed.id] });
-      assert.ok(
-        (await next()).parallelizable.some((pkt) => pkt.taskId === taskId),
+      const fresh = (await next()).parallelizable.find(
+        (pkt) => pkt.taskId === taskId,
       );
-      await submit(dispatch);
+      assert.ok(fresh);
+      await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
+      await submit(fresh);
     }
   });
 
@@ -520,9 +526,13 @@ registerHooks({
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
       const saw = JSON.parse(readFileSync(observation, "utf8"));
-      assert.deepEqual(saw.blocks, [
-        { taskId: source.id, incompleteDeps: [dep.id] },
-      ]);
+      assert.deepEqual(
+        saw.blocks.map(({ taskId, incompleteDeps }) => ({
+          taskId,
+          incompleteDeps,
+        })),
+        [{ taskId: source.id, incompleteDeps: [dep.id] }],
+      );
       const { dispatches, stepsExecuted } = JSON.parse(result.stdout);
       assert.equal(stepsExecuted, 1);
       assert.equal(dispatches[0].taskId, source.id);
@@ -925,11 +935,6 @@ describe("closure source, reference, and terminal-state guards", () => {
         }),
       () => updateStage({ ...args, patch: { label: "New" }, reopen: true }),
       () => setWorkspace({ ...args, workspace: { mode: "none" } }),
-      () =>
-        create("Cannot block a closed parent", {
-          parentId: closed.id,
-          reopenParent: true,
-        }),
     ]) {
       await assert.rejects(mutation, { code: "INVALID_STATE" });
       assertUnchanged();
@@ -958,8 +963,6 @@ describe("closure source, reference, and terminal-state guards", () => {
       assertUnchanged();
     }
     const related = await create("Non-blocking link", {
-      parentId: closed.id,
-      blocksParent: false,
       relatedTo: [closed.id],
     });
     assert.deepEqual(
@@ -1201,7 +1204,7 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     assert.notEqual(both.status, 0);
   });
 
-  it("B5: deactivate-task rejects completed tasks and task.activated propagates dispatchEpoch to ancestors when completing", async () => {
+  it("B5: deactivate-task rejects completed prerequisites and leaves satisfied waiters runnable", async () => {
     const ledgerDir = join(tmpRoot, "ledger-b5");
     await initProject({ ledgerDir, slug: "b5", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -1219,8 +1222,6 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     const child = await createTask({
       ledgerDir,
       title: "Child",
-      parentId: parent.id,
-      blocksParent: true,
       towerJson: {
         stages: [
           {
@@ -1234,7 +1235,12 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       activate: true,
     });
 
-    // Complete child
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "s1",
+      add: [child.id],
+    });
     const p = await proposeStage({
       ledgerDir,
       role: "pm",
@@ -1260,6 +1266,10 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       () => deactivateTask({ ledgerDir, taskId: child.id }),
       (err) => err.code === "INVALID_STATE",
     );
+    const next = await computeNextAction(loadLedgerState(ledgerDir), {
+      ledgerDir,
+    });
+    assert.ok(next.parallelizable.some(({ taskId }) => taskId === parent.id));
   });
 
   it("B6: rejects corrupted dispatch JSON, forbids CLI overrides in Runner env, requires --proposal for user approval, and enforces dependsOn on submission", async () => {
@@ -1350,7 +1360,7 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     assert.notEqual(overrideRun.status, 0);
     assert.ok(overrideRun.stderr.includes("FORBIDDEN"));
 
-    // 3. Submitting stage on mainTask while depTask is incomplete MUST be rejected (DEPENDENCIES_INCOMPLETE)
+    // An incomplete prerequisite also blocks manual submissions.
     await assert.rejects(
       () =>
         proposeStage({
@@ -1360,7 +1370,7 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
           stageId: "s1",
           fromDir: draftDir,
         }),
-      (err) => err.code === "DEPENDENCIES_INCOMPLETE",
+      (err) => err.code === "DEPENDENCY_UNSATISFIED",
     );
 
     // 4. User approval without --proposal MUST fail with PROPOSAL_ID_REQUIRED
@@ -1392,12 +1402,11 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     assert.ok(noProp.stderr.includes("PROPOSAL_ID_REQUIRED"));
   });
 
-  it("B7: dynamic waitForChildren gate migration (skip default last stage B while child incomplete) invalidates A so parent never stalls", async () => {
+  it("B7: refuses to skip an explicit gate without rewriting upstream consensus", async () => {
     const ledgerDir = join(tmpRoot, "ledger-b7");
     await initProject({ ledgerDir, slug: "b7", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
 
-    // Parent has 2 stages stage-a & stage-b, NO explicit waitForChildren -> stage-b is implicit default gate
     const parent = await createTask({
       ledgerDir,
       title: "Parent",
@@ -1424,8 +1433,6 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     const child = await createTask({
       ledgerDir,
       title: "Blocking Child",
-      parentId: parent.id,
-      blocksParent: true,
       towerJson: {
         stages: [
           { id: "c1", deliverable: "01-c1", proposer: "pm", approvers: [] },
@@ -1434,7 +1441,12 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       activate: true,
     });
 
-    // Stage A reaches consensus while child is still incomplete (valid because B is the gate)
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "stage-b",
+      add: [child.id],
+    });
     await proposeStage({
       ledgerDir,
       role: "pm",
@@ -1447,22 +1459,12 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       st.tasks.get(parent.id).tower.stages[0].currentConsensusId !== null,
     );
 
-    // Now skip B -> implicit gate migrates backward to A while child is incomplete!
-    await configureTower({ ledgerDir, taskId: parent.id, skip: ["stage-b"] });
-    st = loadLedgerState(ledgerDir);
-    assert.equal(
-      st.tasks.get(parent.id).tower.stages[0].currentProposalId,
-      null,
-      "A MUST be invalidated on gate migration",
+    await assert.rejects(
+      configureTower({ ledgerDir, taskId: parent.id, skip: ["stage-b"] }),
+      { code: "INVALID_DEPENDENCY" },
     );
-    assert.equal(
-      st.tasks.get(parent.id).tower.stages[0].currentConsensusId,
-      null,
-      "A consensus MUST be cleared on gate migration",
-    );
-    assert.equal(st.tasks.get(parent.id).status, "active");
+    assert.deepEqual(loadLedgerState(ledgerDir).tasks, st.tasks);
 
-    // Complete child -> now parent stage A can be re-proposed and parent completes cleanly!
     await proposeStage({
       ledgerDir,
       role: "pm",
@@ -1472,9 +1474,9 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
     });
     await proposeStage({
       ledgerDir,
-      role: "pm",
+      role: "arch",
       taskId: parent.id,
-      stageId: "stage-a",
+      stageId: "stage-b",
       fromDir: makeDraft(join(tmpRoot, "b7-a2"), "A2"),
     });
     st = loadLedgerState(ledgerDir);

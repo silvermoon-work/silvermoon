@@ -1,4 +1,11 @@
-import { detectJointDependencyCycle } from "./dependency-graph.mjs";
+import { isDeepStrictEqual } from "node:util";
+import {
+  assertMilestoneGraph,
+  detectJointDependencyCycle,
+  edgeKey,
+  sortDependencies,
+  wholeTaskDependencies,
+} from "./dependency-graph.mjs";
 import { makeError } from "./errors.mjs";
 import {
   assertMasterTaskPriority,
@@ -8,11 +15,31 @@ import {
 import { normalizeTaskTags } from "./task-tags.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
-export const SNAPSHOT_SCHEMA_VERSION = 1;
+export const SNAPSHOT_SCHEMA_VERSION = 2;
 export const DISPATCH_FAILURE_THRESHOLD = 2;
+const WAIT_GRAPH_EVENTS = new Set([
+  "task.created",
+  "task.waits.updated",
+  "task.tower.set",
+  "task.tower.configured",
+  "task.stage.inserted",
+]);
+const MILESTONE_EVENTS = new Set([
+  ...WAIT_GRAPH_EVENTS,
+  "task.activated",
+  "task.deactivated",
+  "task.closed",
+  "task.stage.approvers.set",
+  "task.stage.updated",
+  "task.stage.reopened",
+  "stage.proposed",
+  "stage.approved",
+  "stage.rejected",
+]);
 
 export const KNOWN_EVENT_TYPES = new Set([
   "project.initialized",
+  "project.waits.migrated",
   "preset.imported",
   "role.defined",
   "role.retired",
@@ -23,6 +50,7 @@ export const KNOWN_EVENT_TYPES = new Set([
   "task.priority.set",
   "task.tags.updated",
   "task.dependencies.updated",
+  "task.waits.updated",
   "task.tower.set",
   "task.workspace.set",
   "task.activated",
@@ -86,6 +114,245 @@ export function getIncompleteDependencies(state, task) {
   return (task.dependsOn ?? [])
     .map(String)
     .filter((id) => !isTerminalStatus(state.tasks.get(id)?.status));
+}
+
+function milestoneSatisfied(raw, { taskId, stageId }) {
+  const target = raw.tasks.get(taskId);
+  return stageId === null
+    ? isTerminalStatus(target?.status)
+    : isStageConsensusValid(
+        target,
+        target?.tower?.stages.findIndex((stage) => stage.stageId === stageId),
+      );
+}
+
+export function evaluateDependencies(raw, task) {
+  const stages = task.tower?.stages ?? [];
+  const current = currentStageIndex(task);
+  return (task.dependencies ?? wholeTaskDependencies(task.dependsOn)).map(
+    (edge) => {
+      const target = raw.tasks.get(edge.taskId);
+      const index = stages.findIndex((stage) => stage.stageId === edge.at);
+      const satisfied = milestoneSatisfied(raw, edge);
+      return {
+        ...edge,
+        scope: isTerminalStatus(task.status)
+          ? "terminal"
+          : edge.at === null || index === current
+            ? "current"
+            : current === -1 || index < current
+              ? "passed"
+              : "future",
+        satisfied,
+        reasonCode: satisfied
+          ? null
+          : !target
+            ? "missing-target"
+            : target.status === "closed"
+              ? "closed-without-consensus"
+              : edge.stageId === null
+                ? "await-terminal"
+                : "await-consensus",
+        targetStatus: target?.status ?? null,
+      };
+    },
+  );
+}
+
+function unmetAt(raw, task, at) {
+  return task.dependencies.filter(
+    (edge) =>
+      (edge.at === null || edge.at === at) && !milestoneSatisfied(raw, edge),
+  );
+}
+
+export function assertStageDependencies(raw, task, at, dispatch = false) {
+  if (raw.waitModel !== 2) return;
+  const dependencies = unmetAt(raw, task, at);
+  if (dependencies.length) {
+    throw makeError(
+      dispatch ? "STALE_DISPATCH" : "DEPENDENCY_UNSATISFIED",
+      `Task ${task.id}:${at} is waiting for ${dependencies
+        .map(({ taskId, stageId }) =>
+          stageId ? `${taskId}:${stageId}` : taskId,
+        )
+        .join(", ")}.`,
+      { taskId: task.id, at, dependencies },
+    );
+  }
+}
+
+function assertCanonicalEdges(dependencies) {
+  if (
+    !Array.isArray(dependencies) ||
+    !dependencies.every(
+      (edge) =>
+        edge &&
+        isCanonicalTaskId(edge.taskId) &&
+        [edge.at, edge.stageId].every(
+          (id) =>
+            id === null ||
+            (typeof id === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)),
+        ) &&
+        (edge.at !== null || edge.stageId === null),
+    ) ||
+    new Set(dependencies.map(edgeKey)).size !== dependencies.length ||
+    sortDependencies(dependencies).some((edge, i) => edge !== dependencies[i])
+  ) {
+    throw makeError(
+      "INVALID_DEPENDENCY",
+      "Dependencies must be unique, canonical and sorted.",
+    );
+  }
+}
+
+function setDependencies(task, dependencies) {
+  task.dependencies = dependencies.map(({ at, taskId, stageId }) => ({
+    at,
+    taskId,
+    stageId,
+  }));
+  task.dependsOn = dependencies
+    .filter(({ at }) => at === null)
+    .map(({ taskId }) => taskId);
+}
+
+function indexDependencies(raw, task) {
+  for (const edge of task.dependencies) {
+    const incoming = raw.waiters.get(edge.taskId) ?? new Map();
+    const edges = incoming.get(task.id) ?? [];
+    edges.push(edge);
+    incoming.set(task.id, edges);
+    raw.waiters.set(edge.taskId, incoming);
+  }
+}
+
+function reindexDependencies(raw) {
+  raw.waiters.clear();
+  for (const task of raw.tasks.values()) indexDependencies(raw, task);
+}
+
+const currentStageId = (task) =>
+  task.tower?.stages[currentStageIndex(task)]?.stageId ?? null;
+
+function snapshotWaiters(raw, targetId) {
+  const waits = [];
+  for (const [taskId, edges] of raw.waiters.get(targetId) ?? []) {
+    const task = raw.tasks.get(taskId);
+    if (task.status !== "active") continue;
+    const at = currentStageId(task);
+    waits.push({
+      task,
+      epoch: task.dispatchEpoch,
+      satisfied: edges.filter(
+        (edge) =>
+          (edge.at === null || edge.at === at) && milestoneSatisfied(raw, edge),
+      ),
+    });
+  }
+  return waits;
+}
+
+function propagateMilestones(raw, changed, wasTerminal, waits) {
+  for (const { task, epoch, satisfied } of waits) {
+    if (
+      task.status === "active" &&
+      task.dispatchEpoch === epoch &&
+      satisfied.some((edge) => !milestoneSatisfied(raw, edge))
+    ) {
+      task.dispatchEpoch = nextDispatchEpoch(task);
+    }
+  }
+  if (wasTerminal || !isTerminalStatus(changed?.status)) return [];
+  const queue = [changed.id];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const [taskId, edges] of raw.waiters.get(queue[i]) ?? []) {
+      const task = raw.tasks.get(taskId);
+      if (task.status !== "active" || !edges.some(({ at }) => at === null))
+        continue;
+      recomputeTaskCompletion(raw, task);
+      if (task.status === "completed") queue.push(taskId);
+    }
+  }
+  return queue;
+}
+
+export function planDependencyMigration(raw) {
+  const diagnostics = [];
+  const mappings = [];
+  const candidates = new Map();
+  const childrenByParent = new Map();
+  for (const child of raw.tasks.values()) {
+    if (!child.parentId) continue;
+    if (!raw.tasks.has(child.parentId)) {
+      diagnostics.push({
+        taskId: child.id,
+        at: null,
+        target: { taskId: child.parentId, stageId: null },
+        code: "missing-parent",
+        remedy: "Recover the missing legacy reference before migrating.",
+      });
+    } else if (child.blocksParent) {
+      const children = childrenByParent.get(child.parentId) ?? [];
+      children.push(child);
+      childrenByParent.set(child.parentId, children);
+    }
+  }
+  for (const task of raw.tasks.values()) {
+    const edges = wholeTaskDependencies([...new Set(task.dependsOn)]);
+    if (!isTerminalStatus(task.status)) {
+      const index = getEffectiveWaitStageIndex(task);
+      const at = task.tower?.stages[index]?.stageId ?? null;
+      for (const child of childrenByParent.get(task.id) ?? []) {
+        if (
+          !at ||
+          (isStageConsensusValid(task, index) &&
+            !isTerminalStatus(child.status))
+        ) {
+          diagnostics.push({
+            taskId: task.id,
+            at,
+            target: { taskId: child.id, stageId: null },
+            code: at ? "passed-gate-still-waiting" : "missing-gate",
+            remedy:
+              "Resolve the legacy wait in an isolated copy before migrating.",
+          });
+        } else {
+          edges.push({ at, taskId: child.id, stageId: null });
+        }
+      }
+    }
+    if (
+      task.status === "active" &&
+      !Number.isSafeInteger(task.dispatchEpoch + 1)
+    ) {
+      diagnostics.push({
+        taskId: task.id,
+        at: null,
+        target: null,
+        code: "dispatch-epoch-overflow",
+        remedy: "Resolve the invalid dispatch epoch before migrating.",
+      });
+    }
+    const dependencies = sortDependencies(edges);
+    candidates.set(task.id, { ...task, dependencies });
+    mappings.push({ taskId: task.id, dependencies });
+  }
+  try {
+    assertMilestoneGraph(candidates);
+  } catch (error) {
+    if (!["INVALID_DEPENDENCY", "DEPENDENCY_CYCLE"].includes(error.code))
+      throw error;
+    diagnostics.push({
+      taskId: error.details?.taskId ?? null,
+      at: error.details?.at ?? null,
+      target: error.details?.target ?? null,
+      code: error.code,
+      remedy: error.message,
+    });
+  }
+  mappings.sort((a, b) => compareTaskIds(a.taskId, b.taskId));
+  return { mappings, diagnostics };
 }
 
 export function requireEditableDependencyTask(state, taskId) {
@@ -263,15 +530,21 @@ function validateStoredTags(values) {
 function buildStageStateFromSpec(specStage) {
   return {
     stageId: specStage.id,
-    label: specStage.label,
+    ...(specStage.label !== undefined && { label: specStage.label }),
     deliverable: specStage.deliverable,
     proposer: specStage.proposer,
     approvers: [...(specStage.approvers || [])],
     allowSelfReview: Boolean(specStage.allowSelfReview),
     skipped: Boolean(specStage.skipped),
-    waitForChildren: Boolean(specStage.waitForChildren),
-    propose: cloneJson(specStage.propose),
-    review: cloneJson(specStage.review),
+    ...(Object.hasOwn(specStage, "waitForChildren") && {
+      waitForChildren: Boolean(specStage.waitForChildren),
+    }),
+    ...(specStage.propose !== undefined && {
+      propose: cloneJson(specStage.propose),
+    }),
+    ...(specStage.review !== undefined && {
+      review: cloneJson(specStage.review),
+    }),
     contractRevision: 1,
     approvalPolicyRevision: 1,
     currentProposalId: null,
@@ -434,7 +707,7 @@ export function validateBlockTarget(task, stageIndex, targetStageId) {
   }
 }
 
-export function stageReopenInfo(task, stageId) {
+export function stageReopenInfo(task, stageId, waitModel = 2) {
   const index =
     task?.tower?.stages.findIndex((s) => s.stageId === stageId) ?? -1;
   if (!task) throw makeError("TASK_NOT_FOUND", "Unknown task.");
@@ -449,7 +722,8 @@ export function stageReopenInfo(task, stageId) {
       isStageConsensusValid(task, index) ||
       (index === current &&
         (stage.currentProposalId !== null ||
-          task.stageBlock?.stageId === stageId))
+          task.stageBlock?.stageId === stageId ||
+          (waitModel === 2 && deriveStageStatus(task, index) === "rejected")))
     )
   ) {
     throw makeError(
@@ -488,11 +762,11 @@ function applyDispatchBlock(state, ev, p) {
     !p.dispatchId.trim() ||
     attempts?.dispatchId === p.dispatchId ||
     ev.actor !== (failed ? "silvermoon" : p.role) ||
-    (idx === getEffectiveWaitStageIndex(task) &&
-      !areAllBlockingChildrenTerminal(state, task.id)) ||
-    !(task.dependsOn || []).every((id) =>
-      isTerminalStatus(state.tasks.get(id)?.status),
-    )
+    (state.waitModel === 2
+      ? unmetAt(state, task, p.stageId).length > 0
+      : (idx === getEffectiveWaitStageIndex(task) &&
+          !areAllBlockingChildrenTerminal(state, task.id)) ||
+        getIncompleteDependencies(state, task).length > 0)
   ) {
     throw makeError(
       "STALE_DISPATCH",
@@ -511,7 +785,9 @@ function applyDispatchBlock(state, ev, p) {
       throw makeError("INVALID_STATE", "Invalid dispatch failure outcome.");
     }
     const count =
-      (attempts?.stageId === p.stageId && attempts.action === p.action
+      (attempts?.stageId === p.stageId &&
+      attempts.action === p.action &&
+      (state.waitModel !== 2 || attempts.dispatchEpoch === p.dispatchEpoch)
         ? attempts.count
         : 0) + 1;
     task.dispatchFailure = { ...p, count, seq: ev.seq };
@@ -579,7 +855,10 @@ function recomputeTaskCompletion(rawState, task) {
   if (
     hasActive &&
     allConsensus &&
-    areAllBlockingChildrenTerminal(rawState, task.id)
+    (rawState.waitModel === 2
+      ? task.status === "completed" ||
+        unmetAt(rawState, task, null).length === 0
+      : areAllBlockingChildrenTerminal(rawState, task.id))
   ) {
     task.status = "completed";
   } else if (task.status === "completed") {
@@ -602,6 +881,7 @@ function nextDispatchEpoch(task) {
 }
 
 export function* blockingAncestors(rawState, childTask) {
+  if (rawState.waitModel === 2) return;
   let cur = childTask;
   const visited = new Set([cur.id]);
   while (cur && cur.parentId && cur.blocksParent) {
@@ -639,6 +919,7 @@ function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
  */
 function finalizeTaskStateTransition(rawState, task, wasCompleted) {
   recomputeTaskCompletion(rawState, task);
+  if (rawState.waitModel === 2) return;
   const isCompletedNow = task.status === "completed";
   if (task.parentId && task.blocksParent) {
     if (wasCompleted && !isCompletedNow) {
@@ -661,6 +942,7 @@ function handleGateMigration(
   prevGateStageId,
   earliestAffected,
 ) {
+  if (rawState.waitModel === 2) return earliestAffected;
   const nextGateIdx = getEffectiveWaitStageIndex(task);
   const nextGateStageId =
     nextGateIdx >= 0 ? task.tower.stages[nextGateIdx].stageId : null;
@@ -752,6 +1034,8 @@ function validateDirectiveRetirement(
 export function createEmptyRawState() {
   return {
     project: null,
+    waitModel: 1,
+    waiters: new Map(),
     presets: new Map(),
     roles: new Map(),
     roleModels: {},
@@ -790,6 +1074,52 @@ export function applyEventToRawState(rawState, ev) {
   }
 
   const p = ev.payload || {};
+  const v2 = rawState.waitModel === 2;
+  const changedId = String(ev.type === "task.created" ? p.id : p.taskId);
+  const trackMilestones = v2 && MILESTONE_EVENTS.has(ev.type);
+  const changedBefore = rawState.tasks.get(changedId);
+  const wasTerminal = isTerminalStatus(changedBefore?.status);
+  const waitersBefore = trackMilestones
+    ? snapshotWaiters(rawState, changedId)
+    : [];
+  if (v2) {
+    const specs = [
+      ...(p.towerSpec?.stages ?? []),
+      ...(p.templates ?? []).flatMap(
+        (template) => template.towerSpec?.stages ?? [],
+      ),
+      ...(p.stage ? [p.stage] : []),
+    ];
+    if (
+      ev.type === "task.dependencies.updated" ||
+      ["parentId", "blocksParent", "reopenParent"].some((key) =>
+        Object.hasOwn(p, key),
+      ) ||
+      specs.some((spec) =>
+        ["parentId", "blocksParent", "waitForChildren"].some((key) =>
+          Object.hasOwn(spec, key),
+        ),
+      )
+    ) {
+      throw makeError(
+        "LEGACY_WAIT_SYNTAX",
+        "Use tags, explicit dependencies (set-task-deps --at), or reopen-stage instead of parent/child waits.",
+      );
+    }
+    if (
+      ["stage.proposed", "stage.approved", "stage.rejected"].includes(
+        ev.type,
+      ) &&
+      changedBefore
+    ) {
+      assertStageDependencies(rawState, changedBefore, p.stageId);
+    }
+  } else if (ev.type === "task.waits.updated") {
+    throw makeError(
+      "WAIT_MIGRATION_REQUIRED",
+      "Migrate legacy task dependencies first.",
+    );
+  }
   const dependencyTask =
     ev.type === "task.dependencies.updated"
       ? validateDependencyUpdate(rawState, ev.actor, p)
@@ -826,6 +1156,16 @@ export function applyEventToRawState(rawState, ev) {
   }
   switch (ev.type) {
     case "project.initialized": {
+      if (
+        rawState.project ||
+        (Object.hasOwn(p, "waitModel") && p.waitModel !== 2)
+      ) {
+        throw makeError(
+          "INVALID_STATE",
+          "Invalid project initialization or wait model.",
+        );
+      }
+      rawState.waitModel = p.waitModel ?? 1;
       rawState.project = {
         slug: p.slug,
         goal: p.goal,
@@ -839,6 +1179,43 @@ export function applyEventToRawState(rawState, ev) {
           summary: "Initial project wiki",
         };
       }
+      break;
+    }
+
+    case "project.waits.migrated": {
+      if (
+        v2 ||
+        !rawState.project ||
+        ev.actor !== "silvermoon" ||
+        p.version !== 2 ||
+        p.fromSeq !== rawState.latestSeq ||
+        ev.seq !== p.fromSeq + 1
+      ) {
+        throw makeError(
+          "INVALID_STATE",
+          "Invalid or repeated dependency migration boundary.",
+        );
+      }
+      const { mappings, diagnostics } = planDependencyMigration(rawState);
+      if (diagnostics.length || !isDeepStrictEqual(mappings, p.mappings)) {
+        throw makeError(
+          "WAIT_MIGRATION_CONFLICT",
+          "The legacy dependency mapping does not match replay.",
+          { diagnostics },
+        );
+      }
+      for (const { taskId, dependencies } of mappings) {
+        const task = rawState.tasks.get(taskId);
+        setDependencies(task, dependencies);
+        delete task.parentId;
+        delete task.blocksParent;
+        for (const stage of task.tower?.stages ?? [])
+          delete stage.waitForChildren;
+        if (task.status === "active")
+          task.dispatchEpoch = nextDispatchEpoch(task);
+      }
+      rawState.waitModel = 2;
+      reindexDependencies(rawState);
       break;
     }
 
@@ -956,8 +1333,10 @@ export function applyEventToRawState(rawState, ev) {
         priority: initialPriority,
         tags: Object.hasOwn(p, "tags") ? validateStoredTags(p.tags) : [],
         description: p.description || "",
-        parentId: p.parentId ? String(p.parentId) : null,
-        blocksParent: p.parentId ? p.blocksParent !== false : false,
+        ...(!v2 && {
+          parentId: p.parentId ? String(p.parentId) : null,
+          blocksParent: p.parentId ? p.blocksParent !== false : false,
+        }),
         dependsOn: Array.isArray(p.dependsOn)
           ? p.dependsOn.map((d) => String(d))
           : [],
@@ -973,6 +1352,23 @@ export function applyEventToRawState(rawState, ev) {
         createdAt: ev.ts,
         updatedAt: ev.ts,
       };
+      if (v2) {
+        if (Object.hasOwn(p, "dependsOn")) {
+          throw makeError(
+            "LEGACY_WAIT_SYNTAX",
+            "New task events must use canonical dependencies.",
+          );
+        }
+        assertCanonicalEdges(p.dependencies);
+        if (p.dependencies.some(({ at }) => at !== null)) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            "Configure stage dependencies after task creation.",
+          );
+        }
+        setDependencies(task, p.dependencies);
+        indexDependencies(rawState, task);
+      }
       rawState.tasks.set(id, task);
 
       if (task.parentId && task.blocksParent) {
@@ -1008,6 +1404,55 @@ export function applyEventToRawState(rawState, ev) {
     case "task.dependencies.updated": {
       dependencyTask.dependsOn = [...p.dependsOn];
       dependencyTask.updatedAt = ev.ts;
+      break;
+    }
+
+    case "task.waits.updated": {
+      if (ev.actor !== "silvermoon") {
+        throw makeError(
+          "FORBIDDEN",
+          "Only the Master can edit task dependencies.",
+        );
+      }
+      const task = requireEditableDependencyTask(rawState, p.taskId);
+      assertCanonicalEdges(p.dependencies);
+      const prior = new Set(task.dependencies.map(edgeKey));
+      const at = currentStageId(task);
+      let bumpsEpoch = false;
+      for (const edge of p.dependencies) {
+        if (prior.has(edgeKey(edge))) continue;
+        const index = task.tower?.stages.findIndex(
+          (stage) => stage.stageId === edge.at,
+        );
+        if (edge.at !== null && isStageConsensusValid(task, index)) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            `Task ${task.id}:${edge.at} already has consensus. Reopen the stage before adding a dependency.`,
+          );
+        }
+        if (
+          edge.stageId !== null &&
+          rawState.tasks.get(edge.taskId)?.status === "closed" &&
+          !milestoneSatisfied(rawState, edge)
+        ) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            `Task ${edge.taskId} closed without consensus at ${edge.stageId}.`,
+          );
+        }
+        if (edge.at === null || edge.at === at) bumpsEpoch = true;
+      }
+      for (const { taskId } of task.dependencies) {
+        const incoming = rawState.waiters.get(taskId);
+        incoming?.delete(task.id);
+        if (incoming?.size === 0) rawState.waiters.delete(taskId);
+      }
+      setDependencies(task, p.dependencies);
+      indexDependencies(rawState, task);
+      if (bumpsEpoch && task.status === "active")
+        task.dispatchEpoch = nextDispatchEpoch(task);
+      recomputeTaskCompletion(rawState, task);
+      task.updatedAt = ev.ts;
       break;
     }
 
@@ -1168,6 +1613,7 @@ export function applyEventToRawState(rawState, ev) {
             ),
           );
         if (allApproved) {
+          assertStageDependencies(rawState, task, stage.stageId);
           // Reduced approvers (or empty) and all remaining already approved -> fresh consensusId = ev.seq
           stage.currentConsensusId = ev.seq;
           stage.consensusPolicyRevision = stage.approvalPolicyRevision;
@@ -1302,7 +1748,7 @@ export function applyEventToRawState(rawState, ev) {
       validateStageReason(p.reason);
       const task = rawState.tasks.get(p.taskId);
       const { index, previousProposalId, previousConsensusId, blockSeq } =
-        stageReopenInfo(task, p.stageId);
+        stageReopenInfo(task, p.stageId, rawState.waitModel);
       if (
         p.previousProposalId !== previousProposalId ||
         p.previousConsensusId !== previousConsensusId ||
@@ -1319,6 +1765,9 @@ export function applyEventToRawState(rawState, ev) {
           nextDispatchEpoch(parent);
       }
       task.dispatchEpoch = nextDispatchEpoch(task);
+      if (v2)
+        task.tower.stages[index].rejectionReviewOffset =
+          task.tower.stages[index].reviews.length;
       invalidateStagesFrom(task, index);
       task.latestReopen = {
         stageId: p.stageId,
@@ -1333,7 +1782,6 @@ export function applyEventToRawState(rawState, ev) {
       task.updatedAt = ev.ts;
       break;
     }
-
     case "stage.proposed": {
       const task = rawState.tasks.get(String(p.taskId));
       if (!task || !task.tower) {
@@ -1545,6 +1993,24 @@ export function applyEventToRawState(rawState, ev) {
     default:
       throw new Error(`Unhandled event type: "${ev.type}".`);
   }
+  if (v2 && WAIT_GRAPH_EVENTS.has(ev.type)) {
+    assertMilestoneGraph(rawState.tasks);
+    const changed = rawState.tasks.get(changedId);
+    if (changed?.dependencies.some((edge) => edge.taskId === changedId)) {
+      throw makeError(
+        "INVALID_DEPENDENCY",
+        "Task dependencies must reference another task; stage order already defines internal waits.",
+      );
+    }
+  }
+  const terminalChanges = trackMilestones
+    ? propagateMilestones(
+        rawState,
+        rawState.tasks.get(changedId),
+        wasTerminal,
+        waitersBefore,
+      )
+    : [];
   if (
     ev.type === "stage.proposed" ||
     ev.type === "stage.approved" ||
@@ -1569,6 +2035,7 @@ export function applyEventToRawState(rawState, ev) {
   }
   rawState.latestSeq = ev.seq;
   rawState.eventCount += 1;
+  return terminalChanges;
 }
 
 export function applyEventsToRawState(rawState, events) {
@@ -1604,6 +2071,7 @@ export function serializeRawState(rawState) {
     eventCount: rawState.eventCount,
     nextTaskSeq: rawState.nextTaskSeq,
     project: cloneJson(rawState.project),
+    waitModel: rawState.waitModel,
     presets: cloneJson(presets),
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
@@ -1628,6 +2096,7 @@ export function deserializeRawState(snapshot) {
   raw.eventCount = snapshot.eventCount || 0;
   raw.nextTaskSeq = snapshot.nextTaskSeq || 1;
   raw.project = cloneJson(snapshot.project);
+  raw.waitModel = snapshot.waitModel ?? 1;
   raw.presets = new Map(cloneJson(snapshot.presets || []));
   raw.roles = new Map(cloneJson(snapshot.roles || []));
   raw.roleModels = cloneJson(snapshot.roleModels || {});
@@ -1650,6 +2119,7 @@ export function deserializeRawState(snapshot) {
       ? validateStoredTags(task.tags)
       : [];
   }
+  if (raw.waitModel === 2) reindexDependencies(raw);
   raw.directives = new Map();
   for (const d of cloneJson(snapshot.directives || [])) {
     raw.directives.set(d.id, d);
@@ -1741,6 +2211,7 @@ export function reduceEvents(events, baseSnapshot = null) {
   // Return a deterministic derived state view
   return {
     project: raw.project,
+    waitModel: raw.waitModel,
     presets: raw.presets,
     roles: raw.roles,
     roleModels: raw.roleModels,

@@ -34,6 +34,8 @@ export { atomicWriteSync };
 const SEALED_SEGMENT_RE = /^(\d+)-(\d+)\.jsonl$/;
 const SNAPSHOT_FILE_RE = /^(\d+)\.json$/;
 
+import { makeError } from "./errors.mjs";
+
 export function padSeq(seq) {
   return String(seq).padStart(6, "0");
 }
@@ -348,12 +350,14 @@ export function validateProjectIdentity(directorySlug, state, identity) {
 
 export function loadLedgerState(
   ledgerDir,
-  { upToSeq, restoring = false } = {},
+  { upToSeq, restoring = false, useSnapshot = true } = {},
 ) {
   const cap = upToSeq === undefined ? Infinity : upToSeq;
   // Always verify full physical segment boundaries & sequence continuity before filtering!
   const allEvents = readAllEventsVerified(ledgerDir, restoring);
-  const latestSnapshot = readLatestSnapshot(ledgerDir, cap);
+  const latestSnapshot = useSnapshot
+    ? readLatestSnapshot(ledgerDir, cap)
+    : null;
   const snapshot = Array.isArray(latestSnapshot?.consensusHistory)
     ? latestSnapshot
     : null;
@@ -611,6 +615,7 @@ export async function withExclusiveLock(
         adapter: runnerInfo.adapter,
         concurrency: runnerInfo.concurrency,
         activeWorkers: runnerInfo.activeWorkers,
+        maxRejections: runnerInfo.maxRejections,
       }
     : {};
   const readOwner = () =>
@@ -760,7 +765,12 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
 export async function transact(
   ledgerDir,
   fn,
-  { segmentSize, beforeCommit = null, afterCommit = null } = {},
+  {
+    segmentSize,
+    beforeCommit = null,
+    afterCommit = null,
+    migrateWaits = false,
+  } = {},
 ) {
   assertLedgerInitialized(ledgerDir);
   const lockPath = getLedgerLockPath(ledgerDir);
@@ -771,9 +781,26 @@ export async function transact(
       lockPath,
       async () => {
         cleanupResidualTempFiles(ledgerDir);
-        const state = loadLedgerState(ledgerDir);
+        const state = loadLedgerState(ledgerDir, {
+          useSnapshot: !migrateWaits,
+        });
+        if (state.project && state.waitModel !== 2 && !migrateWaits) {
+          throw makeError(
+            "WAIT_MIGRATION_REQUIRED",
+            "This ledger uses legacy waits. Stop writers and run migrate-dependencies --dry-run first.",
+          );
+        }
         const outcome = await fn(state);
         const pending = Array.isArray(outcome?.events) ? outcome.events : [];
+        if (
+          migrateWaits &&
+          pending.some(({ type }) => type !== "project.waits.migrated")
+        ) {
+          throw makeError(
+            "INVALID_STATE",
+            "A dependency migration transaction can only record the cutover.",
+          );
+        }
         const result = outcome?.result;
 
         if (pending.length === 0) {

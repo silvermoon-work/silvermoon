@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { projectTaskGates } from "./dual-loop.mjs";
+import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
   applyEventToRawState,
   blockingAncestors,
@@ -50,6 +51,7 @@ function eventTarget(raw, type, payload) {
     case "task.priority.set":
     case "task.tags.updated":
     case "task.dependencies.updated":
+    case "task.waits.updated":
     case "task.tower.set":
     case "task.workspace.set":
     case "task.activated":
@@ -137,11 +139,12 @@ export function replayStatusEvents(events, previousSeq = 0) {
           }
         : null;
     const before = id === null ? [] : affectedTasks(raw, id, createdParent);
-    applyEventToRawState(raw, event);
+    const terminalChanges = applyEventToRawState(raw, event);
     if (id !== null) {
       for (const affectedId of new Set([
         ...before,
         ...affectedTasks(raw, id),
+        ...terminalChanges,
       ])) {
         if (raw.tasks.get(affectedId)?.status === "completed") {
           if (!completed.has(affectedId))
@@ -170,9 +173,13 @@ function proposalId(value) {
   throw new Error("Invalid proposal identifier.");
 }
 
-export function projectStatusTasks(raw, completed) {
+export function projectStatusTasks(
+  raw,
+  completed,
+  gateScope = resolveGateScope(null),
+) {
   const tasks = [...raw.tasks.values()].map((task) => {
-    const { id, title, kind, status, tags, parentId, dependsOn, tower } = task;
+    const { id, title, kind, status, tags, tower } = task;
     const completion = completed.get(id);
     const stages = (tower?.stages ?? []).map((stage, index) => {
       const stageStatus = deriveStageStatus(task, index);
@@ -196,8 +203,7 @@ export function projectStatusTasks(raw, completed) {
       status,
       priority: task.priority,
       tags,
-      parentId: parentId === null ? null : taskId(parentId),
-      dependsOn: dependsOn.map(taskId),
+      ...publicWaitView(raw, task, gateScope),
       completedAt: completion?.completedAt ?? null,
       completedSeq: completion?.completedSeq ?? null,
       currentStageId:
@@ -212,6 +218,7 @@ export function projectStatusTasks(raw, completed) {
       if (a.status === "completed") return 1;
       if (b.status === "completed") return -1;
     }
+
     if (a.completedAt && b.completedAt) {
       if (a.completedAt !== b.completedAt)
         return a.completedAt < b.completedAt ? 1 : -1;
@@ -226,7 +233,66 @@ export function projectStatusTasks(raw, completed) {
   };
 }
 
+function publicWaitView(raw, task, gateScope) {
+  const view = taskWaitView(raw, task, gateScope);
+  const stage = (id) => (id == null ? null : identifier(id, STAGE_ID_RE));
+  const safe = ({
+    kind,
+    taskId: id,
+    at,
+    target,
+    resolution,
+    reasonCode,
+    role,
+    proposalId: proposal,
+    blockSeq,
+    action,
+    nextStep,
+  }) => ({
+    kind,
+    taskId: taskId(id),
+    at: stage(at),
+    target: target
+      ? { taskId: taskId(target.taskId), stageId: stage(target.stageId) }
+      : null,
+    resolution,
+    reasonCode,
+    role: role == null ? null : identifier(role, ROLE_ID_RE),
+    proposalId: proposalId(proposal),
+    blockSeq: proposalId(blockSeq),
+    action,
+    nextStep: nextStep == null ? null : display(nextStep),
+  });
+  return {
+    ...view,
+    parentId: view.parentId === null ? null : taskId(view.parentId),
+    dependsOn: view.dependsOn.map(taskId),
+    dependencies: view.dependencies.map(
+      ({
+        at,
+        taskId: id,
+        stageId,
+        satisfied,
+        scope,
+        reasonCode,
+        targetStatus,
+      }) => ({
+        at: stage(at),
+        taskId: taskId(id),
+        stageId: stage(stageId),
+        satisfied,
+        scope,
+        reasonCode,
+        targetStatus,
+      }),
+    ),
+    blockers: view.blockers.map(safe),
+    gates: view.gates.map(safe),
+  };
+}
+
 const gateMessages = new Map([
+  ["dependency", "依赖目标不可达"],
   ["user-approval", "等待用户审批"],
   ["worker-blocked", "工作角色报告阻塞"],
   ["dispatch-stalled", "派发停滞"],
@@ -236,7 +302,11 @@ const gateMessages = new Map([
   ["no-active-tasks", "等待激活任务"],
 ]);
 
-export function projectStatusGates(raw, adapter) {
+export function projectStatusGates(
+  raw,
+  adapter,
+  gateScope = resolveGateScope(adapter),
+) {
   const items = new Map();
   function add({
     reason,
@@ -245,6 +315,8 @@ export function projectStatusGates(raw, adapter) {
     proposalId: proposal,
     role,
     blockSeq,
+    target,
+    actionable,
   }) {
     const message = gateMessages.get(reason);
     if (!message) throw new Error("Unregistered status gate.");
@@ -262,10 +334,25 @@ export function projectStatusGates(raw, adapter) {
       fields.role,
       proposalId(blockSeq ?? null),
       reason === "missing-role-model" ? adapter : null,
+      ...(target
+        ? [
+            taskId(target.taskId),
+            target.stageId == null
+              ? null
+              : identifier(target.stageId, STAGE_ID_RE),
+          ]
+        : []),
     ]);
-    items.set(id, { id, reason, message, ...fields });
+    items.set(id, {
+      id,
+      reason,
+      message,
+      ...fields,
+      ...(actionable === false && { actionable }),
+    });
   }
-  for (const item of projectTaskGates(raw, adapter)) add(item);
+  for (const item of projectTaskGates(raw, adapter, gateScope.maxRejections))
+    add(item);
   if (!raw.runner.paused) {
     const tasks = [...raw.tasks.values()];
     if (
@@ -274,10 +361,6 @@ export function projectStatusGates(raw, adapter) {
     )
       add({ reason: "no-active-tasks" });
   }
-  const gateScope = {
-    adapter,
-    modelChecks: adapter === null ? "unknown" : "evaluated",
-  };
   const needUserItems = [...items.keys()].sort().map((key) => items.get(key));
   return { gateScope, needUserItems };
 }

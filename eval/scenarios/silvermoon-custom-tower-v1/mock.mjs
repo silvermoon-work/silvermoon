@@ -174,7 +174,6 @@ async function main() {
           approvers: ["user"],
           allowSelfReview: false,
           skipped: false,
-          waitForChildren: false,
           propose: {
             inputs: ["/work/repo/candidates/"],
             instructions:
@@ -195,7 +194,6 @@ async function main() {
           approvers: ["user"],
           allowSelfReview: false,
           skipped: false,
-          waitForChildren: false,
           propose: {
             inputs: ["01-research/"],
             instructions:

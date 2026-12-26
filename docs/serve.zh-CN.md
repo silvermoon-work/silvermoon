@@ -127,7 +127,8 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `latestSeq`；已结束但损坏的记录使项目不可读，不静默跳过。`tasks` 包含全部
 `backlog`、`active`、`completed`、`closed`；非完成项先按任务 ID 排序，完成项按
 完成时间、完成序号降序，再按任务 ID 升序。关闭不是完成；非完成项的完成时间
-与序号为 `null`。ID 是字符串，空父节点为 `null`，无关联/无塔为 `[]`。
+与序号为 `null`。ID 是字符串，无关联/无塔为 `[]`。`waitModel:2`
+项目不再使用父子关系，`parentId:null` 只是 v2 兼容占位。
 每项的 `priority` 是同一账本前缀的有效优先级，取 `urgent`、`high`、`normal`
 或 `low`。未指定初始值（包括历史任务）为 `normal`，改级后返回最新值。
 `task.priority.set` 的事件摘要包含改级任务的 `taskId`，`stageId` 为 `null`，
@@ -144,13 +145,25 @@ Runner 状态可为
 实例计入确认运行。`diagnostic` 为 `null` 或固定诊断码；异常不是节点离线。
 锁是同次请求的本机观测，不是启动许可，也不是与账本跨文件原子更新。
 
-门禁是项目调度视角，不受 UI 筛选或并发槽限制。仅 `user-approval` 计审批红点；
-`worker-blocked`、`dispatch-stalled`、`child-awaiting-activation`、
-`missing-role-model`、`max-rejections`、`no-active-tasks` 另行展示。空项目
-及全终态无 `no-active-tasks`；暂停仅保留持久派发阻塞。门禁按 `id` 去重排序，
+每个任务的 `blocked` 与生命周期正交；`blockers` 是挡住推进的原因，`gates`
+还包含不妨碍独立 Worker 的待审批或缺模型项。`dependencies` 逐项给出
+`at`（`null` 为整任务）、`taskId`、`stageId`（`null` 为终态）、`satisfied`、
+`scope`（`current|future|passed|terminal`）和 `reasonCode`。勿把后续门禁
+显示成当前阻塞。`dependsOn` 仅兼容整任务依赖。`resolution:"auto"` 表示等
+前置条件自动达成；`"action"` 指明需操作，不用一概重开阶段。
+
+门禁不受 UI 筛选或并发槽限制。仅 `user-approval` 计审批红点；
+`worker-blocked`、`dispatch-stalled`、`missing-role-model`、`max-rejections`、
+不可达的 `dependency`、`no-active-tasks` 另行展示。空项目及全终态无
+`no-active-tasks`。人工门禁按 `id` 去重排序，
 没有关联时字段为 `null`；`message` 是固定提示，不是私有阻塞原因。可信运行锁
 提供 `gateScope.adapter`，此时 `modelChecks:"evaluated"`；否则为
-`{adapter:null,modelChecks:"unknown"}`，不能据此断言无配置阻塞。
+`{adapter:null,modelChecks:"unknown"}`，不能据此断言无配置阻塞。`gateScope`
+还报告有效 `maxRejections` 及 `maxRejectionsSource`。
+
+收到 `ledger`、`gates` 或 `runner` 通知均应将项目快照标脏并重读，不只刷新
+事件的 `taskId`。前置任务结束可使没有自身事件的等待方解锁；`gates` 只是
+项目失效通知，不添加虚拟事件或序号。同一序号的调度上下文变化也可刷新。
 
 ### 历史窗口与 SSE
 

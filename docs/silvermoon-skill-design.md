@@ -250,7 +250,6 @@ modelProfile: reasoning
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["task description", "wiki/"],
         "instructions": "Define target users, problem, scope/non-goals, key scenarios, edge cases, and verifiable acceptance criteria. Stay strictly in the problem space (What & Why, never How).",
@@ -277,9 +276,7 @@ modelProfile: reasoning
    必须是已注册未停用的 worker role 或 `user`（去重）；当
    `allowSelfReview !== true` 时禁止 `approvers` 包含
    `proposer`；`approvers: []` 合法且表示提案即自动达成共识；
-4. 整座塔最多允许 **1 个未跳过的 `waitForChildren: true` stage**（若
-   `waitForChildren`
-   指向被跳过层则校验失败；若全塔均未显式声明，派生规则仅在存在阻塞子任务时落于最后一个未跳过 stage）；
+4. 跨任务等待在任务的阶段依赖中配置，不在模板中隐式继承；
 5. Stage 声明的 `attachments` 必须能在对应 `objects/<templateCid>/`
    中解析，并在实例化到 Task 时冻结为 `{ path, sourceCid }` 引用。
 
@@ -404,8 +401,8 @@ Review (by stage.approved / stage.rejected)
      `stage.approvers.length === 0`，提案本身即产生
      `currentConsensusId = proposalId` 并记录当前 `approvalPolicyRevision`。
 - **不可逆级联失效**：失效是不可逆的状态转换。任何导致某层失效的事件（上游重提/重开、在前序插入新层、取消跳过前序层、本层
-  `update-stage` /
-  `--reopen`、阻塞子任务变化等），必须在状态机中**显式清空受影响层及所有下游层的
+  `update-stage` / `--reopen`
+  等），必须在状态机中**显式清空同一任务受影响层及所有下游层的
   `currentProposalId = null`、`currentConsensusId = null`、`consensusPolicyRevision = null`**（历史
   `proposals` / `reviews`
   数组仅保留用于审计，永不自动复活）；重新达成共识必须基于新提案生成全新的
@@ -453,38 +450,38 @@ Review (by stage.approved / stage.rejected)
 
 #### 创建后调整显式依赖
 
-仅 Master 能修改本项目 `backlog` 或 `active` 任务的显式前置任务。每个
-`--add` / `--remove` 只接受一个 ID；批量操作用重复选项，不用逗号列表。
+仅 Master 能修改本项目 `backlog` 或 `active` 任务的显式前置条件。每个
+`--add` / `--remove` 仅接受一个值；批量操作用重复选项，不用逗号列表。
 
 ```sh
 silvermoon set-task-deps --project demo --task 8 --add 2 --add 3 --json
 silvermoon set-task-deps --project demo --task 8 --remove 2 --remove 3 --add 4
 silvermoon set-task-deps --project demo --task 8 --clear
+silvermoon set-task-deps --project demo --task 43 --at work --add 41:deployment
+silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
 ```
 
-`--clear` 不可与增删混用，同一 ID 不可同时增删。重复添加已有项或移除未关联
-的现存任务是无变化操作，但目标不存在、自依赖或联合图成环会拒绝整批请求。
-例如已有 `2 -> 3 -> 1` 时，为任务 `1` 添加依赖 `2` 会返回
-`DEPENDENCY_CYCLE`，消息与 JSON `details.cycle` 均给出 `1 -> 2 -> 3 -> 1`
-（箭头指向被等待的任务）。阻塞子任务同样参与环检测；清空不影响父子等待。
+纯任务 ID 等待对方 `completed` 或 `closed`。`--at` 仅约束该阶段的提案、
+评审和共识，并允许以 `任务:阶段` 等待有效阶段共识。跳过或关闭不产生共识；
+不得跳过或删除仍被引用的阶段。给已达成共识的阶段加边之前，先显式重开。
+上述发布示例可先发布、再等适配验收；若 `43` 等 `41` 整体完成则成环。
+环检测包含任务入口 `I`、各非跳过阶段和任务终态 `F`。真实环返回
+`DEPENDENCY_CYCLE` 和闭合的 `details.cycle`；任何错误均拒绝整个变更。
 
-JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":true,"seq":57}`。
-重复执行同一请求时，最终集合不变，`changed` 为 `false`、`seq` 为 `null`。
-每次实际更新在事务内追加一条 `task.dependencies.updated`，记录完整的新集合，
-不改写历史，不改变任务状态、塔或有效共识。
+`--clear` 只清选定作用域，不能与增删混用；同一边不能同时增删。没有实际变化
+时 `changed:false`、`seq:null`。真正变更追加 `task.waits.updated`，记录
+完整的 `dependencies`；`dependsOn` 仅为整任务依赖摘要。新加适用于当前
+动作的边（即便已满足），或当前依赖从满足变为未满足，在同事务内递增消费方
+`dispatchEpoch`，但不撤销既得共识。原 Worker 可自然退出，旧结果不会被接纳，
+草稿保留。依赖满足或移除自动恢复派发，其他阻塞仍然生效。
 
-`completed` 和 `closed` 不可被修改，但可作为已满足的前置。新增未满足前置后，
-正在运行的 Runner 下次调度不再派发该任务，仍受阻时在途结果也不能推进阶段。
-`next-action` 和 `show-status` 的 `dependencyBlocks`
-列出受阻任务及其未满足的 ID。
-移除、清空或完成／核销最后一项未满足前置会解除依赖门禁，其余门禁仍有效；
-已启动的进程不会被强制终止。
+旧账本可读、可备份和恢复，但新 Runner 与普通写入要求离线切换。先协调停写并
+备份、在隔离副本恢复验证，运行 `migrate-dependencies --dry-run --json` 核对
+映射和诊断。解决冲突后，使用 `migrate-dependencies --expected-seq N` 在验证的
+账本头追加唯一 `project.waits.migrated`。切换不重写历史或 CID。从此不再运行
+旧读写端；不要删事件降级。旧冻结模板只读，新绑定须发布无旧字段的版本。
 
-旧账本无需迁移，新版本可重放旧历史和包含新事件的历史。旧版不能识别新事件；
-首次写入前，请协调停止 Runner 与写入者、一致备份、升级所有读写端及 Runner，
-再恢复运行。首次写入后不要混用旧版或删除事件降级。
-
-#### 状态与联合防环
+#### 生命周期与独立阻塞
 
 - **显式状态**：`status: "backlog" | "active" | "completed" | "closed"`。
   - `set-tower`：仅允许 `status === "backlog" && tower === null`。
@@ -492,7 +489,7 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
     在单次 `transact()` 中原子写入 `task.tower.set` + `task.activated`。
   - `deactivate-task`：保留塔、历史与 `dependsOn`（不清空依赖），递增
     `dispatchEpoch` 使在途派发失效。
-  - `completed`：所有未跳过层均达成有效共识时进入
+  - `completed`：至少一个适用阶段，所有未跳过层达成有效共识且整任务等待满足时进入
     `completed`；此后任何改塔/追加 approver 均需显式 `--reopen`。
   - `closed`：主控执行
     `close-task --task <id> --resolution <spec> --reason <file|->`
@@ -500,34 +497,14 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
     `resolved-in:<taskId>` 仅引用本项目另一 completed 任务；
     `duplicate-to:<taskId>` 引用本项目另一 backlog、active 或 completed 主单；
     `wont-fix`、`obsolete` 不带引用。只校验核销时点，不追链或改变原依赖。
-    不产生交付共识，不可重复核销或重开，不可修改塔和工作区或新挂阻塞子任务。
+    不产生交付共识，不可重复核销或重开，不可修改塔和工作区。
     已 completed 的任务不可核销，仍按原规则显式重开。
-  - `dependsOn` 和 `waitForChildren` 均视 completed、closed 为满足，但只有
-    completed 表示交付。核销父任务不级联关闭子任务；核销阻塞子任务使祖先旧派发失效，
-    不清共识或代批，传播遇 closed 祖先即停止。`list-tasks --status closed`
-    只显示核销，`--incomplete` 排除两种终态；Runner 完结汇总分别计数。
-- **`waitForChildren` + `backlog` + `dependsOn` 联合防死锁**：
-  - 子任务区分结构父子 `parentId` 与阻塞等待标志 `blocksParent`（默认
-    `true`，可设为 `false` 仅作归属不阻塞父任务）。
-  - 环检测合并 `dependsOn` 与 `blocksParent` 两条边，任何闭环直接拒绝。
-  - `waitForChildren`
-    门禁在**提案（`propose-stage`）、审批（`approve-stage`）、零审批者自动共识以及 Task 状态转为
-    `completed`
-    四个时机**均在账本事务内统一校验（同时派发前调度器仍提前检查：未满足前不派发该层提案；若存在处于
-    `backlog` 的阻塞子任务，上报明确原因码 `need-user` /
-    `child-awaiting-activation`）。
-  - **阻塞子任务变化时的级联失效与祖先传播**：当新增 `blocksParent: true`
-    子任务（无论父任务的 `waitForChildren` 层处于 `pending`、`proposed` 还是
-    `approved`；若父任务已 `completed` 或门禁层已达成共识则仍要求显式
-    `--reopen-parent`），或某个已完成且 `blocksParent: true` 的子任务被
-    `--reopen` 重新打开时，必须在事务内**不可逆清空父任务 `waitForChildren`
-    层及所有下游层的
-    `currentProposalId = null`、`currentConsensusId = null`、`consensusPolicyRevision = null`**（若父任务原为
-    `completed`，同步退回 `active`），并**沿
-    `parentId`（`blocksParent: true`）向祖先递归传播**。每次阻塞子任务集合或完成状态变化（包括新增
-    `blocksParent: true` 子任务、阻塞子任务被 `--reopen`
-    重开或重新完成），**即使受影响父/祖先任务的门禁层当前尚无提案（`currentProposalId === null`），也必须同步递增所有受影响父/祖先任务的
-    `dispatchEpoch`**，确保正在撰写入场提案的旧在途 Worker 失效。
+  - `list-tasks --status closed` 只显示核销，`--incomplete` 排除两种终态；
+    Runner 分别统计交付和核销。
+- **`blocked`** 不是生命周期状态；用 `--blocked` 与生命周期、标签或
+  workspace 筛选取交集。`gates` 包含未决原因，`blockers` 列出其中阻止推进
+  的原因。独立 Worker 评审不会被用户审批或另一角色缺模型吞掉。tags 和
+  `--related` 不参与等待。旧父子字段仅用于切换前历史回放。
 
 ### 5.5 在途 Worker 过期提交控制 & 单 Runner 租约
 
@@ -535,15 +512,14 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
 - Task 状态维护单调递增的 **`towerRevision`**（任何 `task.tower.set` /
   `task.tower.configured` / `task.stage.inserted` / `task.stage.updated` /
   `task.stage.approvers.set` 均递增）与 **`dispatchEpoch`**（不仅在
-  `deactivate-task`
-  时递增，在阻塞子任务集合或完成状态变化触发父/祖先级联失效时也同步递增）。
+  `deactivate-task` 时递增，当前适用依赖新增或失效时也同步递增）。
 - 每次派发生成唯一 `dispatchId`
   并附带完整前置条件：`{ taskId, stageId, action, role, roleCid, dispatchEpoch, towerRevision, contractRevision, approvalPolicyRevision, expectedUpstreamConsensusId, expectedProposalId, workspaceRevision, directiveWatermarkSeq }`。
 - Worker 调用 `propose-stage / approve-stage / reject-stage`
   时携带该前置条件（由 Runner 经环境变量自动注入给
   `silvermoon worker`）；提交事务内除校验上述全部版本与游标外，还必须重新校验：**Task 处于
-  `active`、目标 Stage 存在且 `!skipped`、当前 `action` 与 `role` 仍合法、且若为
-  `waitForChildren` 层则子任务门禁当前满足**；任一不满足即拒绝并返回
+  `active`、目标 Stage 存在且 `!skipped`、当前 `action` 与 `role` 仍合法、
+  且整任务和当前阶段的依赖满足**；任一不满足即拒绝并返回
   `STALE_DISPATCH`（保留 `draftDir`，不污染共识）。
 - `task.closed` 对 active 安全递增 `dispatchEpoch`；对 backlog 保持原值。
   Worker 的建单和塔收紧也在写事务内按来源任务校验状态与 epoch；
@@ -570,7 +546,9 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
 |             | `role.model.set`                   | 绑定 `(harness, role) -> model` 与原因                                                                                                                                                                   |
 | `template`  | `template.defined`                 | 注册或更新项目级 Template（含 `templateId` 与 `templateCid`）                                                                                                                                            |
 | `wiki`      | `wiki.updated`                     | CAS 更新 `wiki/` bundle CID（校验 `expectedCid`）                                                                                                                                                        |
-| `task`      | `task.created`                     | 创建任务（`kind`、`parentId`、`blocksParent`、`dependsOn`、`relatedTo`、`workspace`、可选完整 `towerSpec`；若 `blocksParent: true`，归约时级联失效并递增受影响父/祖先的 `dispatchEpoch`）                |
+| `task`      | `task.created`                     | 创建任务（`kind`、`dependencies`、`relatedTo`、`workspace`、可选完整 `towerSpec`）；旧父子字段仅在迁移边界前回放                                                                                         |
+| `task`      | `task.waits.updated`               | Master 写入完整规范化依赖集合，原子校验阶段端点及里程碑图                                                                                                                                                |
+| `project`   | `project.waits.migrated`           | 离线迁移边界，含旧头序号及完整映射；后续事件使用 `waitModel:2`                                                                                                                                           |
 |             | `task.tower.set`                   | 为未绑塔的 `backlog` 任务写入完整规范化 `towerSpec` 与 `origin`（递增 `towerRevision`）                                                                                                                  |
 |             | `task.workspace.set`               | 设置/更新 `workspace` 并递增 `workspaceRevision`                                                                                                                                                         |
 |             | `task.activated`                   | 从 `backlog` 激活为 `active`                                                                                                                                                                             |
@@ -750,7 +728,7 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
 - **`templates/feature/template.json`**：7 层研发塔（`requirements -> tech-design -> test-plan -> implementation -> landing -> deployment -> acceptance`），`workspace.mode = "git-worktree"`，每层带完整
   `propose / review` 契约（`requirements` problem-space only、`test-plan`
   环境可达性前置检查、`deployment` 4 态证据
-  `PASS/FAIL/BLOCKED/NOT_RUN`、`acceptance` `waitForChildren: true`）。
+  `PASS/FAIL/BLOCKED/NOT_RUN`，验收跨任务等待由显式阶段依赖配置）。
 - **`templates/bug/template.json`**：精简 Bug 塔（默认跳过 `tech-design` 与
   `test-plan`，`requirements` 无 approver）。
 - **两模板的评审分工**：`test-plan` 的 `qa` 用与风险相称的标准手段规划覆盖，
@@ -779,7 +757,7 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
    - 实现 `objects` 不可变存储（`storeObject / resolveObject`）、`transact()`
      独占锁事务、事件/快照版本化与纯函数 reducer；
    - 实现
-     `normalizeTowerSpec / validateTowerSpec`、共识身份（`proposalId / consensusId / contractRevision / upstreamConsensusId`）、联合环检测（`dependsOn + blocksParent`）、在途派发过期校验、`workspace`
+     `normalizeTowerSpec / validateTowerSpec`、共识身份（`proposalId / consensusId / contractRevision / upstreamConsensusId`）、里程碑图环检测、在途派发过期校验、`workspace`
      运行规则、`(harness, role)` 模型绑定与分离的推荐逻辑。
 2. **Phase 2 — CLI、Runner 与 Adapters**
    - 基于 8 个核心领域原语实现统一入口 `bin/silvermoon.mjs`（主控命令、`run`
@@ -795,7 +773,7 @@ JSON 更新示例：`{"ok":true,"taskId":"8","dependsOn":["2","3"],"changed":tru
      重提相同 CID 不复活旧审批、插层再 skip 不复活下游、在途过期提交返回
      `STALE_DISPATCH`；
    - **并发与死锁测试**：多进程并发 `transact()` 无序号碰撞、Wiki
-     CAS 冲突检测、`waitForChildren + backlog + dependsOn` 联合环检测与
+     CAS 冲突检测、任务与阶段依赖的联合环检测与
      `child-awaiting-activation` 上报；
    - **端到端场景测试**：软件开发 Preset（`software-dev:feature` /
      `bug`）、非软件自定义塔（`none`

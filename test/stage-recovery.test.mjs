@@ -907,8 +907,8 @@ test("reopen rejects inactive and ineligible targets without appending and can r
   assert.equal(f.status().parallelizable[0].action, "propose");
 });
 
-test("reopening a completed blocking child invalidates both ancestor gates and a live ancestor dispatch atomically", async (t) => {
-  const gate = { ...stage("gate"), waitForChildren: true };
+test("reopening a completed prerequisite invalidates a live dispatch without revoking passed gates", async (t) => {
+  const gate = stage("gate");
   const f = await fixture(
     t,
     [stage("early"), gate, stage("late")],
@@ -924,15 +924,29 @@ test("reopening a completed blocking child invalidates both ancestor gates and a
   `,
   );
   const parent = await f.makeTask("Parent", {
-    parentId: f.id,
-    blocksParent: true,
     towerJson: { stages: [stage("early"), gate] },
   });
   const child = await f.makeTask("Child", {
-    parentId: parent.id,
-    blocksParent: true,
     towerJson: { stages: [stage("child")] },
   });
+  f.cli([
+    "set-task-deps",
+    "--task",
+    parent.id,
+    "--at",
+    "gate",
+    "--add",
+    child.id,
+  ]);
+  f.cli([
+    "set-task-deps",
+    "--task",
+    f.id,
+    "--at",
+    "late",
+    "--add",
+    `${child.id}:child`,
+  ]);
   await f.submit("early");
   await f.submit("early", parent.id);
   await f.submit("child", child.id);
@@ -975,21 +989,25 @@ test("reopening a completed blocking child invalidates both ancestor gates and a
     assert.equal(preconditions.dispatchEpoch, original.get(f.id).dispatchEpoch);
     const result = f.cli(reopen);
     assert.equal(result.status, "active");
-    for (const id of [f.id, parent.id, child.id]) {
+    assert.deepEqual(state().tasks.get(parent.id), original.get(parent.id));
+    for (const id of [f.id, child.id]) {
       const before = original.get(id);
       const after = state().tasks.get(id);
       assert.equal(after.status, "active");
       assert.equal(after.dispatchEpoch, before.dispatchEpoch + 1);
       assert.equal(after.towerRevision, before.towerRevision);
-      const index = id === child.id ? 0 : 1;
+      const index = id === child.id ? 0 : 2;
       const oldGate = before.tower.stages[index];
       const newGate = after.tower.stages[index];
-      assert.ok(oldGate.currentConsensusId);
+      if (id === child.id) assert.ok(oldGate.currentConsensusId);
       assert.equal(newGate.currentConsensusId, null);
       assert.equal(newGate.currentProposalId, null);
       assert.deepEqual(newGate.proposals, oldGate.proposals);
       if (index > 0)
-        assert.deepEqual(after.tower.stages[0], before.tower.stages[0]);
+        assert.deepEqual(
+          after.tower.stages.slice(0, index),
+          before.tower.stages.slice(0, index),
+        );
     }
     assert.deepEqual(
       f.status().parallelizable.map(({ taskId }) => taskId),

@@ -33,6 +33,7 @@ import {
   readRepeatableOptions,
   handleCliError,
   importPreset,
+  migrateDependencies,
   initProject,
   insertStage,
   inspectRunner,
@@ -75,6 +76,8 @@ import {
   setRunnerConcurrency,
   setStageApprovers,
   setTaskDeps,
+  taskWaitView,
+  validateWaitFlags,
   setTaskPriority,
   setTower,
   setWorkspace,
@@ -91,7 +94,11 @@ import {
 import { runRunnerCli, RUNNER_CONCURRENCY_HELP } from "./runner.mjs";
 import { runServeCli } from "./serve.mjs";
 import { getStageRecoveryOptions } from "./stage-recovery.mjs";
-import { statusTaskView } from "./status-view.mjs";
+import {
+  cliGateScope,
+  formatWaitTask,
+  statusTaskView,
+} from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -165,14 +172,15 @@ Master Commands:
       delete (match). Match must occur exactly once; append does not create a file.
 
   Tasks & Workspace:
-    create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+    create-task         --title <text> [--kind <k>] [--description <file|->]
                         [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
-                        [--activate] [--reopen-parent] [--tags <tag>]...
+                        [--activate] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
-    set-task-deps       --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
+    set-task-deps       --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
+    migrate-dependencies (--dry-run | --expected-seq <seq>) [--json]
     set-task-priority   --task <id> --priority <level> [--json]  (Master only; backlog or active)
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
@@ -200,12 +208,12 @@ Master Commands:
     update-wiki         --from <draftDir> --expected-cid <cid> [--summary <text>]
     For stage rework, use worker prepare-draft; verify the prior proposalId/CID and
     feedback, and make local edits only. Explain any full rewrite in the summary.
-    list-tasks          [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+    list-tasks          [--kind <k>] [--status backlog|active|completed|closed] [--blocked] [--incomplete]
                         [--priority <level>]
                         [--workspace <path>] [--tag <tag>] [--json]
     list-tags           [--json]
     show-task           --task <id>
-    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--json]
+    show-status         [--adapter <harness>] [--workspace <path>] [--tag <tag>] [--priority <level>] [--blocked] [--json]
     runner-status       [--json]
 
   任务优先级：
@@ -428,7 +436,7 @@ function formatSoulHuman(payload) {
   return lines.join("\n");
 }
 
-function formatTaskSummary(task) {
+function formatTaskSummary(task, state, gateScope) {
   return {
     id: task.id,
     title: task.title,
@@ -436,11 +444,9 @@ function formatTaskSummary(task) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    status: task.status,
+    ...taskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
-    parentId: task.parentId,
     blocksParent: task.blocksParent,
-    dependsOn: task.dependsOn,
     relatedTo: task.relatedTo,
     workspace: task.workspace,
     workspaceRevision: task.workspaceRevision,
@@ -522,9 +528,16 @@ function validateSetTaskDepsOptions(flags, args) {
     throw new Error("set-task-deps does not accept positional arguments.");
   for (const key of Object.keys(flags)) {
     if (
-      !["task", "add", "remove", "clear", "ledger", "project", "json"].includes(
-        key,
-      )
+      ![
+        "task",
+        "at",
+        "add",
+        "remove",
+        "clear",
+        "ledger",
+        "project",
+        "json",
+      ].includes(key)
     ) {
       throw new Error(`set-task-deps does not accept --${key}.`);
     }
@@ -540,6 +553,7 @@ function validateSetTaskDepsOptions(flags, args) {
   }
   return {
     taskId,
+    at: getStrictOptionalString(flags, "at") ?? null,
     add: [flags.add ?? []].flat(),
     remove: [flags.remove ?? []].flat(),
     clear: getStrictBoolFlag(flags, "clear"),
@@ -717,10 +731,10 @@ ${RUNNER_CONCURRENCY_HELP}`);
     rawArgv.length === 2 &&
     ["--help", "-h"].includes(rawArgv[1])
   ) {
-    console.log(`Usage: silvermoon set-task-deps [--project <slug> | --ledger <path>] --task <id> [--add <depId>]... [--remove <depId>]... [--clear] [--json]
-Master only. Repeat --add or --remove for each ID; do not use comma lists.
-Use --clear alone to remove all explicit dependencies. Completed and closed tasks cannot be changed.
-A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
+    console.log(`Usage: silvermoon set-task-deps [--project <slug> | --ledger <path>] --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
+Master only. Repeat --add or --remove for each prerequisite; do not use comma lists.
+Only --at accepts task:stage targets. --clear clears the selected scope only.
+Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the milestone path.`);
     return;
   }
   if (!command || (flags.help && command !== "set-task-deps")) {
@@ -729,6 +743,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
   }
 
   try {
+    validateWaitFlags(flags);
     const lists = readRepeatableOptions("master", command, flags, args);
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
@@ -750,6 +765,38 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
+      case "migrate-dependencies": {
+        if (process.env.SILVERMOON_ROLE || process.env.SILVERMOON_DISPATCH_ID)
+          throw Object.assign(
+            new Error("Only the Master can migrate dependencies."),
+            { code: "FORBIDDEN" },
+          );
+        const allowed = [
+          "ledger",
+          "project",
+          "json",
+          "dry-run",
+          "expected-seq",
+        ];
+        const seq = getStrictOptionalString(flags, "expected-seq");
+        if (
+          args.length ||
+          Object.keys(flags).some((key) => !allowed.includes(key)) ||
+          (seq !== undefined && !isCanonicalTaskId(seq))
+        ) {
+          throw new Error(
+            "Usage: migrate-dependencies (--dry-run | --expected-seq N) [--json]",
+          );
+        }
+        const result = await migrateDependencies({
+          ledgerDir: getLedger(flags),
+          dryRun: getStrictBoolFlag(flags, "dry-run"),
+          expectedSeq: seq === undefined ? undefined : Number(seq),
+        });
+        printOutput(flags, result);
+        if (!result.ok) process.exitCode = 1;
+        break;
+      }
       case "migrate-objects": {
         if (
           args.length ||
@@ -1028,15 +1075,12 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           }),
           tags: lists.tags,
           description: textInputs.description ?? "",
-          parentId: getFlagString(flags, "parent"),
-          blocksParent: !getFlagBool(flags, "no-blocks-parent", false),
           dependsOn: lists["depends-on"],
           relatedTo: lists.related,
           templateId: getFlagString(flags, "template"),
           towerJson: readJsonArg(getFlagString(flags, "tower")),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
           activate: getFlagBool(flags, "activate", false),
-          reopenParent: getFlagBool(flags, "reopen-parent", false),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -1258,10 +1302,19 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
       case "list-tasks": {
         const ledgerDir = getLedger(flags);
         const state = loadLedgerState(ledgerDir);
-        const tasks = selectListedTasks(state.tasks.values(), flags).map(
-          formatTaskSummary,
+        const gateScope = cliGateScope(
+          flags,
+          inspectRunner(ledgerDir, state.runner),
         );
-        printOutput(flags, { ok: true, tasks });
+        const tasks = selectListedTasks(state.tasks.values(), flags)
+          .map((task) => formatTaskSummary(task, state, gateScope))
+          .filter((task) => !flags.blocked || task.blocked);
+        printOutput(
+          flags,
+          { ok: true, tasks },
+          ({ tasks }) =>
+            tasks.map(formatWaitTask).join("\n") || "No matching tasks.",
+        );
         break;
       }
 
@@ -1303,8 +1356,15 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         printOutput(
           flags,
           result,
-          ({ taskId, dependsOn, changed }) =>
-            `Task ${taskId}: ${changed ? "dependencies updated" : "no change"}; dependsOn: [${dependsOn.join(", ")}]`,
+          ({ taskId, dependencies, changed }) =>
+            `Task ${taskId}: ${changed ? "dependencies updated" : "no change"}; ${
+              dependencies
+                .map(
+                  ({ at, taskId, stageId }) =>
+                    `${at ?? "whole task"} waits for ${taskId}${stageId ? `:${stageId}` : ""}`,
+                )
+                .join("; ") || "no dependencies"
+            }.`,
         );
         break;
       }
@@ -1338,7 +1398,14 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         const state = loadLedgerState(ledgerDir);
         const task = state.tasks.get(String(taskId));
         if (!task) throw new Error(`Unknown task "${taskId}".`);
-        printOutput(flags, { ok: true, task: formatTaskSummary(task) });
+        const gateScope = cliGateScope(
+          flags,
+          inspectRunner(ledgerDir, state.runner),
+        );
+        printOutput(flags, {
+          ok: true,
+          task: formatTaskSummary(task, state, gateScope),
+        });
         break;
       }
 
@@ -1347,11 +1414,14 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         const storage = getStorage(flags);
         const ledgerDir = requireLedger(storage);
         const state = loadLedgerState(ledgerDir);
-        const adapter = getFlagString(flags, "adapter");
+        const runner = inspectRunner(ledgerDir, state.runner);
+        const gateScope = cliGateScope(flags, runner);
+        const { adapter, maxRejections } = gateScope;
         const next = await computeNextAction(state, {
           ledgerDir,
           storage,
           adapter,
+          maxRejections,
           skillRoot,
         });
         const roles = [...state.roles.values()]
@@ -1369,27 +1439,43 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
             kind: t.kind,
             priority: t.priority,
             tags: t.tags,
-            status: t.status,
-            parentId: t.parentId,
-            blocksParent: t.blocksParent,
+            ...taskWaitView(state._raw, t, gateScope),
             hasTower: Boolean(t.tower),
-          }));
-        printOutput(flags, {
-          ok: true,
-          project: state.project,
-          latestSeq: state.latestSeq,
-          wiki: state.wiki,
-          runner: inspectRunner(ledgerDir, state.runner),
-          rolesCount: state.roles.size,
-          roles,
-          templatesCount: state.templates.size,
-          tasks,
-          ...statusTaskView(
-            next,
+          }))
+          .filter(
+            (task) =>
+              (!flags.blocked || task.blocked) &&
+              (!flags.status || flags.status === task.status),
+          );
+        printOutput(
+          flags,
+          {
+            ok: true,
+            project: state.project,
+            latestSeq: state.latestSeq,
+            wiki: state.wiki,
+            runner,
+            waitModel: state.waitModel,
+            gateScope,
+            rolesCount: state.roles.size,
+            roles,
+            templatesCount: state.templates.size,
             tasks,
-            Boolean(focus.tag || focus.workspace || focus.priority),
-          ),
-        });
+            ...statusTaskView(
+              next,
+              tasks,
+              Boolean(
+                focus.tag ||
+                focus.workspace ||
+                focus.priority ||
+                flags.blocked ||
+                flags.status,
+              ),
+            ),
+          },
+          ({ tasks, nextAction, gateScope }) =>
+            `${tasks.map(formatWaitTask).join("\n") || "No matching tasks."}\nModel checks: ${gateScope.modelChecks}; max rejections: ${gateScope.maxRejections}${nextAction?.message ? `\n${nextAction.reason ?? nextAction.kind}: ${nextAction.message}` : ""}`,
+        );
         break;
       }
 
@@ -1512,14 +1598,18 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           getFlagString(flags, "adapter") ||
           process.env.SILVERMOON_ADAPTER ||
           null;
-        const maxRejections = getFlagInt(flags, "max-rejections", 3);
         const state = loadLedgerState(ledgerDir);
+        const gateScope = cliGateScope(
+          flags,
+          inspectRunner(ledgerDir, state.runner),
+          adapter,
+        );
         const next = await computeNextAction(state, {
           ledgerDir,
           storage,
-          adapter,
+          adapter: gateScope.adapter,
           skillRoot,
-          maxRejections,
+          maxRejections: gateScope.maxRejections,
         });
         printOutput(flags, { ok: true, ...next });
         break;

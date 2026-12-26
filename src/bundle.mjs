@@ -148,7 +148,7 @@ export function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
 
 export function scaffoldTaskBundle(
   ledgerDir,
-  { id, title, kind, parentId, description },
+  { id, title, kind, description },
 ) {
   const taskDir = join(ledgerDir, "tasks", String(id));
   mkdirSync(taskDir, { recursive: true });
@@ -166,7 +166,6 @@ export function scaffoldTaskBundle(
       `# ${id}: ${title}`,
       "",
       `- **Kind**: ${kind}`,
-      `- **Parent**: ${parentId || "None"}`,
       "",
       description || "See stage deliverables in this task directory.",
       "",
