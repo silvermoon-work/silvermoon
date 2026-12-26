@@ -47,6 +47,7 @@ function eventTarget(raw, type, payload) {
   switch (type) {
     case "task.created":
       return [taskId(String(payload.id)), null];
+    case "task.priority.set":
     case "task.tags.updated":
     case "task.dependencies.updated":
     case "task.tower.set":
