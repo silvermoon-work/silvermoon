@@ -30,6 +30,7 @@ import {
   readEvents,
   reduceEvents,
   rejectStage,
+  resolveObject,
   resolveStorage,
   restoreProject,
   serializeRawState,
@@ -1172,13 +1173,9 @@ test("a real landing conflict waits for Master reopen and fresh review before th
   assert.equal(Number(git("rev-list", "--count", "origin/main")), commitCount);
   const proposals = f.getTask().tower.stages[1].proposals;
   assert.equal(proposals.length, 1);
+  const artifactDir = await resolveObject(f.ledger, proposals[0].artifactCid);
   assert.deepEqual(
-    JSON.parse(
-      readFileSync(
-        join(f.ledger, "objects", proposals[0].artifactCid, "index.md"),
-        "utf8",
-      ),
-    ),
+    JSON.parse(readFileSync(join(artifactDir, "index.md"), "utf8")),
     { verifiedSha: landed, tree: "resolved" },
   );
   assert.equal(f.getTask().status, "completed");
