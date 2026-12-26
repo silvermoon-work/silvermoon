@@ -7,6 +7,7 @@ export function runTests({ coverage = false } = {}) {
       "--import",
       "./test/fixtures/ipab-setup.mjs",
       "--test",
+      "--test-concurrency=4",
       ...(coverage ? ["--experimental-test-coverage"] : []),
       "test/*.test.mjs",
     ],

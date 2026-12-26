@@ -124,7 +124,12 @@ async function runIpab(args, { cid, timeout = 120_000, help = false } = {}) {
       ? "TIMEOUT"
       : failed?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
         ? "OUTPUT_LIMIT"
-        : "INVALID_RESPONSE";
+        : typeof failed?.code === "string" &&
+            /^[A-Z0-9_]{1,40}$/.test(failed.code)
+          ? `PROCESS_${failed.code}`
+          : Number.isInteger(failed?.code)
+            ? `EXIT_${failed.code}`
+            : "INVALID_RESPONSE";
     const reason = decodeError(value) ?? hint;
     throw makeError(
       "IPAB_OPERATION_FAILED",
