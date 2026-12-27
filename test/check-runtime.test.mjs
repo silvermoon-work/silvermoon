@@ -75,6 +75,39 @@ test("real independent worker yields only failed rules in declaration order", as
   });
 });
 
+test("a clean thread exit can arrive before its queued private-port response", async () => {
+  const start = ({ port }) => {
+    const worker = new EventEmitter();
+    worker.threadId = 1;
+    worker.stdout = new PassThrough();
+    worker.stderr = new PassThrough();
+    worker.terminate = async () => 0;
+    port.once("message", () => {
+      worker.emit("online");
+      worker.stdout.end();
+      worker.stderr.end();
+      worker.emit("exit", 0);
+      setImmediate(() => {
+        port.postMessage({
+          json: '"PASS"',
+          pid: process.pid,
+          threadId: worker.threadId,
+          isolated: true,
+        });
+        port.close();
+      });
+    });
+    return worker;
+  };
+  assert.equal(
+    await runCheckThread(plan, input([]), {
+      start,
+      signal: AbortSignal.timeout(3000),
+    }),
+    '"PASS"',
+  );
+});
+
 test("worker faults cannot turn a frame into a verdict", async () => {
   const failure = {
     code: "missing.0",

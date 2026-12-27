@@ -36,8 +36,8 @@ function watchThread(worker, port, signal) {
   const reject = (code) => fail(checkError(code));
   let json;
   let id;
-  let closed = false;
   const exited = new Promise((resolve) => worker.once("exit", resolve));
+  const portClosed = new Promise((resolve) => port.once("close", resolve));
   const drains = [worker.stdout, worker.stderr].map(
     (stream) =>
       new Promise((resolve) => {
@@ -47,9 +47,6 @@ function watchThread(worker, port, signal) {
         stream.resume();
       }),
   );
-  port.once("close", () => {
-    closed = true;
-  });
   port.on("message", (message) => {
     if (
       json !== undefined ||
@@ -79,9 +76,11 @@ function watchThread(worker, port, signal) {
     async respond(send) {
       await Promise.race([failed, send()]);
       const code = await Promise.race([failed, exited]);
+      if (code !== 0) throw checkError("CHECK_THREAD_EXIT");
       await Promise.race([failed, Promise.all(drains)]);
-      if (code !== 0 || json === undefined || !closed)
-        throw checkError("CHECK_THREAD_EXIT");
+      // Worker exit and the final events on a transferred port are independent.
+      await Promise.race([failed, portClosed]);
+      if (json === undefined) throw checkError("CHECK_THREAD_EXIT");
       signal.throwIfAborted();
       return json;
     },
