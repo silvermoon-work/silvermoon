@@ -226,6 +226,7 @@ function boardTask(id) {
     status: "active",
     description: "PRIVATE-TASK-BODY",
     towerSpec: { stages: [boardStage] },
+    dependencies: [],
   };
 }
 
@@ -996,6 +997,70 @@ test("effective task priorities and priority event attribution agree across stat
   );
 });
 
+test("v2 emits a project gate notice when another task closes the prerequisite", async (t) => {
+  const f = fixture(t);
+  const slug = "indirect-wait";
+  const p = await f.project(slug);
+  appendFileSync(
+    p.current,
+    eventRow(2, "task.created", boardTask(1)) +
+      eventRow(3, "task.created", boardTask(2)) +
+      eventRow(4, "task.created", boardTask(3)) +
+      eventRow(5, "task.waits.updated", {
+        taskId: "2",
+        dependencies: [{ at: "design", taskId: "1", stageId: null }],
+      }) +
+      eventRow(6, "task.waits.updated", {
+        taskId: "3",
+        dependencies: [{ at: "design", taskId: "1", stageId: "design" }],
+      }),
+  );
+  const { address } = await localServer(t, f);
+  const status = async () => (await query(address, statusPath(slug))).body;
+  const consumer = (snapshot) => snapshot.tasks.find(({ id }) => id === "2");
+  const client = await stream(t, address);
+  const before = await status();
+  assert.equal(before.waitModel, 2);
+  assert.equal(consumer(before).status, "active");
+  assert.equal(consumer(before).blocked, true);
+  assert.equal(consumer(before).blockers[0].resolution, "auto");
+  assert.deepEqual(before.needUserItems, []);
+  appendFileSync(
+    p.current,
+    eventRow(7, "task.closed", {
+      taskId: "1",
+      resolution: "obsolete",
+      targetTaskId: null,
+      reason: "PRIVATE-CLOSURE",
+    }),
+  );
+  await until(
+    () => payloads(client, "gates").some(({ latestSeq }) => latestSeq === 7),
+    "dependent becomes runnable after another task closes",
+  );
+  assert.deepEqual(
+    payloads(client, "ledger").map(({ event }) => event.taskId),
+    ["1"],
+  );
+  const after = await status();
+  assert.equal(after.latestSeq, 7);
+  assert.equal(consumer(after).status, "active");
+  assert.equal(consumer(after).blocked, false);
+  assert.equal(consumer(after).dependencies[0].satisfied, true);
+  const waitingForStage = after.tasks.find(({ id }) => id === "3");
+  assert.equal(waitingForStage.blocked, true);
+  assert.equal(waitingForStage.blockers[0].resolution, "action");
+  assert.equal(
+    waitingForStage.blockers[0].reasonCode,
+    "closed-without-consensus",
+  );
+  assert.deepEqual(
+    after.needUserItems.map(({ reason, taskId }) => [reason, taskId]),
+    [["dependency", "3"]],
+  );
+  assert.ok(!JSON.stringify(after).includes("PRIVATE-CLOSURE"));
+});
+
 test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging share one event projection", async (t) => {
   const f = fixture(t);
   const p = await f.project("中文");
@@ -1107,6 +1172,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       leaseMs: 60_000,
       adapter: "copilot",
       concurrency: 1,
+      maxRejections: 5,
     }),
   );
   await until(
@@ -1120,6 +1186,8 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.deepEqual(running.gateScope, {
     adapter: "copilot",
     modelChecks: "evaluated",
+    maxRejections: 5,
+    maxRejectionsSource: "runner",
   });
   assert.deepEqual(
     running.needUserItems.map((gate) => gate.reason),

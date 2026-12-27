@@ -68,3 +68,39 @@ export function statusTaskView(next, tasks, focused) {
   }
   return { taskCounts, projectBlocker, nextAction: { ...action, ...scoped } };
 }
+import {
+  getFlagString,
+  getMaxRejectionsFlag,
+  resolveGateScope,
+} from "../lib/core.mjs";
+
+export function cliGateScope(
+  flags,
+  runner,
+  adapter = getFlagString(flags, "adapter"),
+) {
+  return resolveGateScope(adapter, getMaxRejectionsFlag(flags), runner);
+}
+
+export function formatWaitTask(task) {
+  const lines = [
+    `#${task.id} ${task.title} (${task.status}; ${task.priority})${task.blocked ? " [blocked]" : ""}`,
+  ];
+  if (task.tags.length) lines.push(`  Tags: ${task.tags.join(", ")}`);
+  for (const gate of task.gates) {
+    const target = gate.target
+      ? ` -> #${gate.target.taskId}${gate.target.stageId ? `:${gate.target.stageId}` : ""}`
+      : "";
+    lines.push(
+      `  ${gate.at ?? "whole task"}: ${gate.kind}${target} (${gate.resolution})${gate.nextStep ? ` — ${gate.nextStep}` : ""}`,
+    );
+  }
+  for (const edge of task.dependencies.filter(
+    ({ scope }) => scope === "future",
+  )) {
+    lines.push(
+      `  Future gate ${edge.at}: #${edge.taskId}${edge.stageId ? `:${edge.stageId}` : ""} (${edge.satisfied ? "satisfied" : "waiting"})`,
+    );
+  }
+  return lines.join("\n");
+}

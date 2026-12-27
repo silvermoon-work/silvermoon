@@ -58,7 +58,6 @@ const closureTower = (approvers = ["arch"], proposer = "pm") => ({
       deliverable: "work",
       proposer,
       approvers,
-      waitForChildren: true,
     },
   ],
 });
@@ -138,10 +137,8 @@ describe("dependency edit graphs and transaction races", () => {
     const a = await create("Source");
     const b = await create("Direct", { dependsOn: [a.id] });
     const c = await create("Indirect", { dependsOn: [b.id] });
-    const child = await create("Blocking", { parentId: a.id });
+    const child = await create("Prerequisite");
     const nonBlocking = await create("Nonblocking", {
-      parentId: a.id,
-      blocksParent: false,
       relatedTo: [a.id],
     });
     const edit = (taskId, ...args) =>
@@ -158,14 +155,30 @@ describe("dependency edit graphs and transaction races", () => {
       assert.equal(state().latestSeq, before.latestSeq);
       assert.deepEqual(state().tasks, before.tasks);
     };
-    await expectCycle(a.id, ["--add", b.id], [a.id, b.id, a.id]);
+    await expectCycle(
+      a.id,
+      ["--add", b.id],
+      [`${a.id}:I`, `${b.id}:F`, `${b.id}:I`, `${a.id}:F`, `${a.id}:I`],
+    );
     await expectCycle(
       a.id,
       ["--remove", child.id, "--add", c.id],
-      [a.id, c.id, b.id, a.id],
+      [
+        `${a.id}:I`,
+        `${c.id}:F`,
+        `${c.id}:I`,
+        `${b.id}:F`,
+        `${b.id}:I`,
+        `${a.id}:F`,
+        `${a.id}:I`,
+      ],
+    );
+    await expectCycle(
+      child.id,
+      ["--add", a.id],
+      [`${a.id}:I`, `${child.id}:F`, `${child.id}:I`, `${a.id}:F`, `${a.id}:I`],
     );
     assert.equal((await edit(a.id, "--remove", child.id)).status, 0);
-    await expectCycle(child.id, ["--add", a.id], [child.id, a.id, child.id]);
     assert.equal((await edit(nonBlocking.id, "--add", a.id)).status, 0);
 
     const old = await create("Old dependency");
@@ -181,8 +194,11 @@ describe("dependency edit graphs and transaction races", () => {
         .map(({ type, payload }) => ({ type, payload })),
       [
         {
-          type: "task.dependencies.updated",
-          payload: { taskId: a.id, dependsOn: [replacement.id] },
+          type: "task.waits.updated",
+          payload: {
+            taskId: a.id,
+            dependencies: [{ at: null, taskId: replacement.id, stageId: null }],
+          },
         },
       ],
     );
@@ -473,7 +489,8 @@ describe("closure dispatch and transaction boundaries", () => {
     const dispatch = (await next()).parallelizable.find(
       (pkt) => pkt.taskId === live.id,
     );
-    await create("Changes the source epoch", { parentId: live.id });
+    const gate = await create("Changes the source epoch");
+    await setTaskDeps({ ledgerDir, taskId: live.id, add: [gate.id] });
     assertCliCode(
       await cli(
         ["worker", "--as", "pm", "create-task", "--title", "Old epoch"],
@@ -742,7 +759,13 @@ describe("closure dependency and child gates", () => {
         towerJson: closureTower(),
         activate: true,
       });
-      const child = await create("Blocking child", { parentId: parent.id });
+      const child = await create("Stage prerequisite");
+      await setTaskDeps({
+        ledgerDir,
+        taskId: parent.id,
+        at: "work",
+        add: [child.id],
+      });
       const targets = [dependent.id, parent.id];
       const ready = async () =>
         (await next()).parallelizable
@@ -750,10 +773,10 @@ describe("closure dependency and child gates", () => {
           .map((p) => p.taskId);
       assert.deepEqual(await ready(), []);
       await assert.rejects(() => propose(dependent.id), {
-        code: "DEPENDENCIES_INCOMPLETE",
+        code: "DEPENDENCY_UNSATISFIED",
       });
       await assert.rejects(() => propose(parent.id), {
-        code: "CHILDREN_INCOMPLETE",
+        code: "DEPENDENCY_UNSATISFIED",
       });
       for (const { id } of [dep, child]) {
         await closeTask({
@@ -781,7 +804,7 @@ describe("closure dependency and child gates", () => {
     assert.equal(state().tasks.get(main.id).status, "active");
   });
 
-  it("TC-E1–E4: waits for all remaining edges, preserves consensus, stops propagation at closed ancestors and counts terminal tasks separately", async () => {
+  it("TC-E1–E4: waits for remaining edges, preserves consensus, freezes closed consumers and counts terminal tasks separately", async () => {
     const { ledgerDir, create, next, state } =
       await closureFixture("multi-gates");
     assert.equal((await next()).reason, "no-tasks");
@@ -809,15 +832,19 @@ describe("closure dependency and child gates", () => {
       towerJson: twoStages,
       activate: true,
     });
-    const c1 = await create("Blocking child one", { parentId: parent.id });
-    const c2 = await create("Blocking child two", {
-      parentId: parent.id,
+    const c1 = await create("Prerequisite one");
+    const c2 = await create("Prerequisite two", {
       towerJson: closureTower(),
       activate: true,
     });
     const nonBlocking = await create("Non-blocking child", {
-      parentId: parent.id,
-      blocksParent: false,
+      relatedTo: [parent.id],
+    });
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "work",
+      add: [c1.id, c2.id],
     });
     const fromDir = makeDraft(
       join(tmpRoot, "close-multi-gates-draft"),
@@ -839,16 +866,13 @@ describe("closure dependency and child gates", () => {
     await close(nonBlocking.id);
     assert.equal(state().tasks.get(parent.id).dispatchEpoch, epoch);
     await close(c1.id);
-    assert.equal(state().tasks.get(parent.id).dispatchEpoch, epoch + 1);
-    await assert.rejects(() => propose(parent.id, "prep", prepDispatch), {
-      code: "STALE_DISPATCH",
-    });
-    await propose(parent.id, "prep");
+    assert.equal(state().tasks.get(parent.id).dispatchEpoch, epoch);
+    await propose(parent.id, "prep", prepDispatch);
     const prep = state().tasks.get(parent.id).tower.stages[0];
     assert.ok(prep.currentConsensusId);
     assert.equal(await ready(parent.id), false);
     await assert.rejects(() => propose(parent.id), {
-      code: "CHILDREN_INCOMPLETE",
+      code: "DEPENDENCY_UNSATISFIED",
     });
     await close(c2.id);
     assert.equal(await ready(parent.id), true);
@@ -862,7 +886,7 @@ describe("closure dependency and child gates", () => {
     await close(dep1.id, `duplicate-to:${main.id}`);
     assert.equal(await ready(dependent.id), false);
     await assert.rejects(() => propose(dependent.id), {
-      code: "DEPENDENCIES_INCOMPLETE",
+      code: "DEPENDENCY_UNSATISFIED",
     });
     await close(dep2.id, "wont-fix");
     assert.equal(await ready(dependent.id), true);
@@ -875,11 +899,16 @@ describe("closure dependency and child gates", () => {
       activate: true,
     });
     const liveChild = await create("Still scheduled", {
-      parentId: ancestor.id,
       towerJson: closureTower([]),
       activate: true,
     });
-    const waiting = await create("Still backlog", { parentId: ancestor.id });
+    const waiting = await create("Still backlog");
+    await setTaskDeps({
+      ledgerDir,
+      taskId: ancestor.id,
+      at: "work",
+      add: [liveChild.id, waiting.id],
+    });
     const before = state();
     await close(ancestor.id);
     const frozen = state().tasks.get(ancestor.id);
@@ -904,7 +933,7 @@ describe("closure dependency and child gates", () => {
   });
 });
 
-describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor Propagation", () => {
+describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, and Dependency Cycles", () => {
   it("handles 8 concurrent child processes calling transact() with zero sequence collisions", async () => {
     const ledgerDir = join(tmpRoot, "ledger-mp");
     await initProject({ ledgerDir, slug: "mp-test", goal: "concurrency" });
@@ -987,7 +1016,7 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
     );
   });
 
-  it("rejects joint cycles across dependsOn + blocksParent and enforces waitForChildren + ancestor dispatchEpoch propagation", async () => {
+  it("rejects mixed-scope cycles and leaves already-passed gates intact when a producer reopens", async () => {
     const ledgerDir = join(tmpRoot, "ledger-deadlock");
     await initProject({ ledgerDir, slug: "deadlock", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -1013,12 +1042,10 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
           deliverable: "02-accept",
           proposer: "pm",
           approvers: ["arch"],
-          waitForChildren: true,
         },
       ],
     };
 
-    // Grandparent -> Parent -> Child
     const gp = await createTask({
       ledgerDir,
       title: "Grandparent",
@@ -1028,37 +1055,17 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
     const parent = await createTask({
       ledgerDir,
       title: "Parent",
-      parentId: gp.id,
-      blocksParent: true,
       towerJson: twoStageTower,
       activate: true,
     });
 
-    // Joint cycle: child blocks parent (parent -> child) AND child dependsOn grandparent (child -> gp -> parent -> child)!
-    await assert.rejects(
-      () =>
-        createTask({
-          ledgerDir,
-          title: "Cyclic Child",
-          parentId: parent.id,
-          blocksParent: true,
-          dependsOn: [gp.id],
-          towerJson: {
-            stages: [
-              {
-                id: "only",
-                label: "Only",
-                deliverable: "01-only",
-                proposer: "pm",
-                approvers: [],
-              },
-            ],
-          },
-        }),
-      (err) => err.code === "DEPENDENCY_CYCLE",
-    );
+    await setTaskDeps({
+      ledgerDir,
+      taskId: gp.id,
+      at: "accept",
+      add: [parent.id],
+    });
 
-    // Record dispatchEpoch of GP and Parent BEFORE adding a blocking child (neither has a proposal on gate yet!)
     let st = loadLedgerState(ledgerDir);
     const gpEpoch0 = st.tasks.get(gp.id).dispatchEpoch;
     const parentEpoch0 = st.tasks.get(parent.id).dispatchEpoch;
@@ -1067,12 +1074,9 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
       null,
     );
 
-    // Create blocking child in BACKLOG
     const child = await createTask({
       ledgerDir,
       title: "Child in Backlog",
-      parentId: parent.id,
-      blocksParent: true,
       towerJson: {
         stages: [
           {
@@ -1087,12 +1091,21 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
       activate: false,
     });
 
-    // Even with currentProposalId === null on gate, both Parent and Grandparent MUST have incremented dispatchEpoch!
-    st = loadLedgerState(ledgerDir);
-    assert.equal(st.tasks.get(parent.id).dispatchEpoch, parentEpoch0 + 1);
-    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpoch0 + 1);
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "accept",
+      add: [child.id],
+    });
+    await assert.rejects(
+      setTaskDeps({ ledgerDir, taskId: child.id, add: [gp.id] }),
+      { code: "DEPENDENCY_CYCLE" },
+    );
 
-    // Complete Parent's first stage so Parent reaches waitForChildren gate "accept"
+    st = loadLedgerState(ledgerDir);
+    assert.equal(st.tasks.get(parent.id).dispatchEpoch, parentEpoch0);
+    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpoch0);
+
     await proposeStage({
       ledgerDir,
       role: "pm",
@@ -1101,7 +1114,6 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
       fromDir: makeDraft(join(tmpRoot, "pw"), "work"),
     });
 
-    // Attempting to propose gated stage "accept" while blocking child is incomplete MUST fail with CHILDREN_INCOMPLETE
     await assert.rejects(
       () =>
         proposeStage({
@@ -1111,23 +1123,22 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
           stageId: "accept",
           fromDir: makeDraft(join(tmpRoot, "pa"), "accept"),
         }),
-      (err) => err.code === "CHILDREN_INCOMPLETE",
+      { code: "DEPENDENCY_UNSATISFIED" },
     );
 
-    // computeNextAction MUST report need-user with reason "child-awaiting-activation"
     st = loadLedgerState(ledgerDir);
     const next = await computeNextAction(st, {
       ledgerDir,
       adapter: "copilot",
       skillRoot,
     });
-    const awaiting = next.needUserItems.find(
-      (i) => i.reason === "child-awaiting-activation",
+    assert.ok(!next.needUserItems.some(({ taskId }) => taskId === parent.id));
+    assert.equal(
+      next.dependencyBlocks.find(({ taskId }) => taskId === parent.id)
+        .dependencies[0].taskId,
+      child.id,
     );
-    assert.ok(awaiting, "Expected child-awaiting-activation need-user item");
-    assert.deepEqual(awaiting.backlogChildIds, [child.id]);
 
-    // Activate & complete child -> must increment Parent & Grandparent dispatchEpoch again!
     await activateTask({ ledgerDir, taskId: child.id });
     const gpEpochBeforeComplete = loadLedgerState(ledgerDir).tasks.get(
       gp.id,
@@ -1147,9 +1158,9 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
     assert.equal(st.tasks.get(child.id).status, "completed");
     assert.equal(
       st.tasks.get(parent.id).dispatchEpoch,
-      parentEpochBeforeComplete + 1,
+      parentEpochBeforeComplete,
     );
-    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpochBeforeComplete + 1);
+    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpochBeforeComplete);
 
     // Now Parent's gate stage can be proposed & approved -> Parent completes
     const pAcc = await proposeStage({
@@ -1172,7 +1183,6 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
       "completed",
     );
 
-    // Reopen completed blocking child -> MUST irreversibly invalidate Parent's gate, return Parent to active, AND increment both Parent & GP dispatchEpoch!
     const gpEpochBeforeReopen = loadLedgerState(ledgerDir).tasks.get(
       gp.id,
     ).dispatchEpoch;
@@ -1188,20 +1198,17 @@ describe("Phase 4.3 — Multi-Process Concurrency, Wiki CAS, Deadlock & Ancestor
     });
     st = loadLedgerState(ledgerDir);
     assert.equal(st.tasks.get(child.id).status, "active");
-    assert.equal(st.tasks.get(parent.id).status, "active");
+    assert.equal(st.tasks.get(parent.id).status, "completed");
     assert.equal(
       st.tasks.get(parent.id).tower.stages[1].currentProposalId,
-      null,
+      pAcc.proposalId,
     );
-    assert.equal(
-      st.tasks.get(parent.id).tower.stages[1].currentConsensusId,
-      null,
-    );
+    assert.ok(st.tasks.get(parent.id).tower.stages[1].currentConsensusId);
     assert.equal(
       st.tasks.get(parent.id).dispatchEpoch,
-      parentEpochBeforeReopen + 1,
+      parentEpochBeforeReopen,
     );
-    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpochBeforeReopen + 1);
+    assert.equal(st.tasks.get(gp.id).dispatchEpoch, gpEpochBeforeReopen);
   });
 
   it("enforces single Runner lease (.runner.lock)", async () => {

@@ -142,6 +142,13 @@ Preserve `backticks`, $var, and multiline **Markdown**.
   prompt visibility. Workers cannot run Master-only `retire-directive` or
   `close-task`; closed tasks are not re-dispatched.
 
+  A new dependency on the current action or an invalidated prerequisite also
+  makes the dispatch stale. Do not clean up the draft, submit manually, or
+  report an automatic wait as a manual block. After redispatch, prepare a fresh
+  draft and copy only the useful deliverable files from the old draft after
+  checking current inputs and feedback. A future stage's new wait does not
+  interrupt current work. Use tags for grouping; `--related` is navigation only.
+
   If your current proposal or review cannot continue without outside
   intervention, report it from the live dispatch:
 
@@ -174,8 +181,8 @@ silvermoon worker --as dev --ledger ledger create-task --title "Update docs" --t
   record independent reproducible defects that will not be fixed in the current
   task via
   `worker create-task --title "<title>" --kind bug --related <id> --description <file|->`.
-  Use `--related` (not a blocking parent or dependency edge) for these
-  follow-ups. Worker-created tasks always enter `backlog`.
+  Use `--related` (not a dependency edge) for these follow-ups. Worker-created
+  tasks always enter `backlog`.
 
 ## 8. Role-Specific Skills (Read on Demand)
 

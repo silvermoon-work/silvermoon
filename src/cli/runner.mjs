@@ -13,6 +13,7 @@ import {
   executeComparisons,
   formatDoctorHuman,
   getFlagInt,
+  getMaxRejectionsFlag,
   getFlagString,
   getLedgerLockPath,
   getLatestSeq,
@@ -167,7 +168,7 @@ export async function runRunnerCli(
       getFlagString(flags, "adapter") || process.env.SILVERMOON_ADAPTER || "";
 
     const maxSteps = Math.max(1, getFlagInt(flags, "max-steps", 50));
-    const maxRejections = Math.max(1, getFlagInt(flags, "max-rejections", 3));
+    const maxRejections = getMaxRejectionsFlag(flags) ?? 3;
     const watchMode = Boolean(flags.watch);
     const dryRun = Boolean(flags["dry-run"]);
     const once = flags["if-not-running"] === true;
@@ -219,6 +220,17 @@ export async function runRunnerCli(
     }
     const ledgerDir = requireLedger(storage);
     assertLedgerInitialized(ledgerDir);
+    const assertWaitModel = (state) => {
+      if (state.waitModel !== 2) {
+        throw Object.assign(
+          new Error(
+            "This ledger uses legacy waits. Stop writers and run migrate-dependencies --dry-run first.",
+          ),
+          { code: "WAIT_MIGRATION_REQUIRED" },
+        );
+      }
+    };
+    assertWaitModel(loadLedgerState(ledgerDir));
     const adapterInfo = resolveAdapter(adapterId, {
       skillRoot,
       userConfig: storage.config,
@@ -283,7 +295,7 @@ export async function runRunnerCli(
         };
         const completed = [];
         const failureKey = (pkt) =>
-          `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`;
+          `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}:${pkt.dispatchEpoch}`;
         const publish = () =>
           publishRunnerMetrics({
             concurrency: target,
@@ -506,6 +518,7 @@ export async function runRunnerCli(
                 if (
                   !task ||
                   task.status !== "active" ||
+                  task.dispatchEpoch !== pkt.dispatchEpoch ||
                   task.workspaceRevision !== pkt.workspaceRevision ||
                   (pkt.objectPathsExpireAt &&
                     Date.parse(pkt.objectPathsExpireAt) <= Date.now())
@@ -633,13 +646,16 @@ export async function runRunnerCli(
         onContention: once ? () => observeContendedRunner(observe) : undefined,
         renewIntervalMs: 5_000,
         runnerInfo: () => {
-          const setting = loadLedgerState(ledgerDir).runner.concurrencySetting;
+          const state = loadLedgerState(ledgerDir);
+          assertWaitModel(state);
+          const setting = state.runner.concurrencySetting;
           seenSettingSeq = setting?.seq ?? 0;
           target = explicitConcurrency ?? setting?.value ?? 3;
           return {
             adapter: adapterInfo.id,
             concurrency: target,
             activeWorkers: 0,
+            maxRejections,
           };
         },
       },

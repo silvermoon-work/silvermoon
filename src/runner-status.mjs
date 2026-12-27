@@ -109,7 +109,9 @@ function readRunnerLock(lockPath, readLockBytes) {
     (!Object.hasOwn(meta, "concurrency") ||
       (Number.isSafeInteger(meta.concurrency) && meta.concurrency > 0)) &&
     (!Object.hasOwn(meta, "activeWorkers") ||
-      (Number.isSafeInteger(meta.activeWorkers) && meta.activeWorkers >= 0))
+      (Number.isSafeInteger(meta.activeWorkers) && meta.activeWorkers >= 0)) &&
+    (!Object.hasOwn(meta, "maxRejections") ||
+      (Number.isSafeInteger(meta.maxRejections) && meta.maxRejections >= 1))
   ) {
     return { meta };
   }
@@ -235,6 +237,9 @@ function observeRunner(
         startedAt,
         uptimeMs: Math.max(0, (now ?? Date.now()) - Date.parse(startedAt)),
         adapter: current.adapter ?? null,
+        ...(current.maxRejections === undefined
+          ? {}
+          : { maxRejections: current.maxRejections }),
         concurrency: current.adapter ? (current.concurrency ?? null) : null,
         activeWorkers:
           current.adapter && current.concurrency
