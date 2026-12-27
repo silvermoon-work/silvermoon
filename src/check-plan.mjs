@@ -59,6 +59,10 @@ export const factSchema = {
   ),
 };
 
+const MISSING_FILE = "Required file is missing.";
+const DIRTY_WORKTREE =
+  "Worktree is dirty or HEAD does not match the candidate.";
+const MISSING_CANDIDATE = "Target branch does not contain the candidate.";
 const predicates = new Map([
   [
     "fileExists@1",
@@ -68,12 +72,13 @@ const predicates = new Map([
         files: { type: "array", items: string(240), maxItems: 1024 },
       }),
       facts: { files: "proposalFiles" },
+      reason: MISSING_FILE,
       async predicate({ path, files }) {
         if (!checkPath(path) || !files.every(checkPath))
           throw checkError("CHECK_PATH_INVALID");
         return files.includes(path)
           ? { pass: true }
-          : { pass: false, reason: "Required file is missing." };
+          : { pass: false, reason: MISSING_FILE };
       },
       evidence: ({ path }) => ({ path }),
       evidenceValid: (value) => shape(value, ["path"]) && checkPath(value.path),
@@ -90,6 +95,7 @@ const predicates = new Map([
         ["snapshot"],
       ),
       facts: { snapshot: "worktree" },
+      reason: DIRTY_WORKTREE,
       async predicate({ snapshot, candidate = snapshot.candidate }) {
         if (!sha(candidate) || !sha(snapshot.head))
           throw checkError("CHECK_SHA_INVALID");
@@ -97,7 +103,7 @@ const predicates = new Map([
           ? { pass: true }
           : {
               pass: false,
-              reason: "Worktree is dirty or HEAD does not match the candidate.",
+              reason: DIRTY_WORKTREE,
             };
       },
       evidence: ({ candidate, snapshot }) => ({
@@ -127,6 +133,7 @@ const predicates = new Map([
         ["history"],
       ),
       facts: { history: "targetHistory" },
+      reason: MISSING_CANDIDATE,
       async predicate({ candidate, history }) {
         if (
           !sha(history.candidate) ||
@@ -138,7 +145,7 @@ const predicates = new Map([
           ? { pass: true }
           : {
               pass: false,
-              reason: "Target branch does not contain the candidate.",
+              reason: MISSING_CANDIDATE,
             };
       },
       evidence: ({ history }) => ({
@@ -309,7 +316,7 @@ export function validateCheckResult(check, result) {
     if (index <= last) throw checkError("CHECK_RESPONSE_INVALID");
     const { rule, entry } = check.rules[index];
     if (
-      !bounded(failure.reason, 256) ||
+      failure.reason !== entry.reason ||
       !entry.evidenceValid(failure.evidence) ||
       rule.instructions !== failure.instructions
     )

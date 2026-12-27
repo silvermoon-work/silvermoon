@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { test } from "node:test";
 import { canonicalJson, parseCheckJson } from "../src/check-json.mjs";
@@ -68,11 +69,33 @@ test("real independent worker yields only failed rules in declaration order", as
 });
 
 test("worker faults cannot turn a frame into a verdict", async () => {
+  const failure = {
+    code: "missing.0",
+    reason: "Required file is missing.",
+    evidence: { path: "index.md" },
+    instructions: "Include index.md.",
+  };
   for (const [payload, code] of [
     ['send("not JSON");', "CHECK_JSON_INVALID"],
     ['send(\'"PASS"\'); console.log("unexpected");', "CHECK_THREAD_OUTPUT"],
+    ['console.error("unexpected");', "CHECK_THREAD_OUTPUT"],
+    ["", "CHECK_THREAD_EXIT"],
+    ["send('\"PASS\"'); send('\"PASS\"');", "CHECK_THREAD_FRAME"],
+    ["Promise.reject(new Error('fixture crash'));", "CHECK_THREAD_CRASH"],
     ["process.exitCode = 7;", "CHECK_THREAD_EXIT"],
     ["send('\"PASS\"'); process.exitCode = 7;", "CHECK_THREAD_EXIT"],
+    ['send("x".repeat(257 * 1024));', "CHECK_THREAD_FRAME"],
+    ...[
+      [],
+      [failure, failure],
+      [{ ...failure, code: "unexpected" }],
+      [{ ...failure, reason: "Bearer synthetic-probe-token" }],
+      [{ ...failure, reason: "-----BEGIN PRIVATE KEY-----" }],
+      [{ ...failure, evidence: { path: "/synthetic/private" } }],
+    ].map((rules) => [
+      `send(${JSON.stringify(JSON.stringify({ rules }))});`,
+      "CHECK_RESPONSE_INVALID",
+    ]),
   ]) {
     const start = (data, transferList) =>
       new Worker(
@@ -99,6 +122,10 @@ test("worker faults cannot turn a frame into a verdict", async () => {
 test("cancellation waits for termination instead of accepting late PASS", async () => {
   const abort = new AbortController();
   let worker;
+  let sent;
+  const didSend = new Promise((resolve) => {
+    sent = resolve;
+  });
   const start = (data, transferList) => {
     worker = new Worker(
       `
@@ -117,21 +144,59 @@ test("cancellation waits for termination instead of accepting late PASS", async 
     );
     return worker;
   };
+  const running = runCheckThread(plan, input([]), {
+    start,
+    signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
+    async beforeSend() {
+      await once(worker, "online");
+      sent();
+    },
+  });
+  const rejection = assert.rejects(running, /probe timeout/);
+  await Promise.race([
+    didSend,
+    rejection.then(() =>
+      assert.fail("Worker aborted before the frame was sent"),
+    ),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
   const startTime = performance.now();
-  const deadline = setTimeout(
-    () => abort.abort(new Error("probe timeout")),
-    100,
-  );
-  try {
-    await assert.rejects(
-      runCheckThread(plan, input([]), { start, signal: abort.signal }),
-      /probe timeout/,
+  abort.abort(new Error("probe timeout"));
+  await rejection;
+  assert.equal(worker.threadId, -1);
+  assert.ok(performance.now() - startTime < 5000);
+});
+
+test("an isolated worker exceeding its heap budget yields no verdict", async () => {
+  let worker;
+  const start = (data, transferList) => {
+    worker = new Worker(
+      `
+      const {workerData:{port}} = require("node:worker_threads");
+      port.on("message", () => {
+        const retained = [];
+        while (true) retained.push(new Array(250_000).fill(retained));
+      });
+      `,
+      {
+        workerData: data,
+        transferList,
+        eval: true,
+        stdout: true,
+        stderr: true,
+        resourceLimits: { maxOldGenerationSizeMb: 16 },
+      },
     );
-    assert.equal(worker.threadId, -1);
-    assert.ok(performance.now() - startTime < 5000);
-  } finally {
-    clearTimeout(deadline);
-  }
+    return worker;
+  };
+  await assert.rejects(
+    runCheckThread(plan, input([]), {
+      start,
+      signal: AbortSignal.timeout(5000),
+    }),
+    { code: "CHECK_THREAD_CRASH" },
+  );
+  assert.equal(worker.threadId, -1);
 });
 
 test("page boundary keeps exact request subject and rejects revision/epoch drift after continuation", async () => {

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { sampleCheckFacts } from "../src/check-facts.mjs";
 import { runCheckThread } from "../src/check-execution.mjs";
 
@@ -29,6 +30,7 @@ test("landing facts use the explicitly allowed remote and branch, not local or o
   const directory = join(root, "work");
   const a = join(root, "remote-a");
   const b = join(root, "remote-b");
+  const shallow = join(root, "shallow");
   const git = (...args) =>
     execFileSync("git", args, {
       cwd: directory,
@@ -61,11 +63,25 @@ test("landing facts use the explicitly allowed remote and branch, not local or o
     commit("candidate");
     git("push", b, "HEAD:refs/heads/primary");
     const sha = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/primary", sha);
+    git(
+      "clone",
+      "--bare",
+      "--depth=1",
+      "--branch=primary",
+      pathToFileURL(b).href,
+      shallow,
+    );
     const proof = join(root, "implementation");
     await mkdir(proof);
     await writeFile(join(proof, "candidate.json"), JSON.stringify({ sha }));
     const plan = await planFor("landing");
-    const snapshot = () => git("show-ref");
+    const snapshot = () => [
+      git("rev-parse", "HEAD"),
+      git("show-ref"),
+      git("--git-dir", a, "show-ref"),
+      git("--git-dir", b, "show-ref"),
+    ];
     const before = snapshot();
     const verdict = async (
       remote,
@@ -84,11 +100,27 @@ test("landing facts use the explicitly allowed remote and branch, not local or o
     };
     assert.equal((await verdict(a)).rules[0].code, "landing.notContained");
     assert.equal(await verdict(b), "PASS");
+    // A draft's landing claim is not the candidate bound by upstream consensus.
+    await writeFile(
+      join(proof, "landing.json"),
+      JSON.stringify({
+        landedSha: git("--git-dir", a, "rev-parse", "refs/heads/primary"),
+      }),
+    );
+    assert.equal((await verdict(a)).rules[0].code, "landing.notContained");
     await assert.rejects(verdict(a, "unknown"));
+    await assert.rejects(
+      verdict(join(root, "missing"), "primary", [join(root, "missing")]),
+    );
+    await assert.rejects(verdict(shallow, "primary", [shallow]));
+    const unsafe = "https://synthetic:user@example.invalid/repo";
+    await assert.rejects(verdict(unsafe, "primary", [unsafe]), {
+      code: "CHECK_FACT_TARGET",
+    });
     await assert.rejects(verdict(b, "primary", [a]), {
       code: "CHECK_FACT_TARGET",
     });
-    assert.equal(snapshot(), before);
+    assert.deepEqual(snapshot(), before);
     assert.equal(git("status", "--porcelain"), "");
     const implementation = await planFor("implementation");
     const checkWorktree = async () =>

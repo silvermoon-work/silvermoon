@@ -195,6 +195,71 @@ test("concurrent live Check appends return the same receipt without repeating th
   assert.equal(effectiveChecks(task, 1).length, 1);
 });
 
+test("preset business parameters are validated at task creation and first activation", async (t) => {
+  const ledgerDir = await mkdtemp(join(tmpdir(), "sm-check-preset-"));
+  t.after(() => rm(ledgerDir, { recursive: true, force: true }));
+  await initProject({
+    ledgerDir,
+    slug: "preset-params",
+    goal: "Frozen targets",
+  });
+  await importPreset({
+    ledgerDir,
+    presetRef: "software-dev",
+    skillRoot: join(import.meta.dirname, ".."),
+  });
+  const task = (id) => loadLedgerState(ledgerDir).tasks.get(id);
+  const params = {
+    repo: "https://example.invalid/fixture",
+    primaryBranch: "release",
+  };
+  const template = { ledgerDir, templateId: "gated-development" };
+  const workspace = { mode: "none" };
+  for (const invalid of [
+    undefined,
+    { repo: params.repo },
+    { ...params, primaryBranch: 1 },
+    { ...params, other: true },
+  ])
+    await assert.rejects(
+      createTask({
+        ...template,
+        title: "Invalid development target",
+        workspace,
+        params: invalid,
+      }),
+      { code: "CHECK_PARAMS_INVALID" },
+    );
+  await assert.rejects(createTask({ ledgerDir, title: "Unbound", params }), {
+    code: "CHECK_PARAMS_WITHOUT_TOWER",
+  });
+  const { id: dev } = await createTask({
+    ledgerDir,
+    title: "Development backlog",
+  });
+  await assert.rejects(activateTask({ ...template, taskId: dev, workspace }), {
+    code: "CHECK_PARAMS_INVALID",
+  });
+  assert.equal(task(dev).status, "backlog");
+  await activateTask({ ...template, taskId: dev, workspace, params });
+  assert.deepEqual(task(dev).params, params);
+  assert.equal(task(dev).status, "active");
+  assert.equal(
+    task(dev).tower.stages.find(({ stageId }) => stageId === "landing").checks
+      .length,
+    1,
+  );
+
+  const { id: research } = await createTask({
+    ledgerDir,
+    title: "Research",
+    templateId: "research",
+    activate: true,
+  });
+  assert.deepEqual(task(research).params, {});
+  assert.equal(task(research).status, "active");
+});
+
 test("bound parameters survive compatible tower replacement and workspace rebind", async (t) => {
   const ledgerDir = await mkdtemp(join(tmpdir(), "sm-check-parameters-"));
   t.after(() => rm(ledgerDir, { recursive: true, force: true }));

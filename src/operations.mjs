@@ -28,6 +28,7 @@ import {
   authorizeCheckRelease,
   checkRuntime,
   evaluateCheckInstance,
+  recheckCheckResults,
 } from "./check-lifecycle.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
@@ -2915,6 +2916,7 @@ export async function preflightStageChecks({
           projectSlug: state.project.slug,
         });
         const failed = [];
+        const results = [];
         const signal = AbortSignal.timeout(120_000);
         const instances = effectiveChecks(task, idx);
         const runtime = instances.length ? checkRuntime() : null;
@@ -2931,9 +2933,12 @@ export async function preflightStageChecks({
             cwd: workspace.cwd,
             signal,
           });
+          results.push(result);
           if (result.decision === "FAIL")
             failed.push({ key: instance.key, rules: result.rules });
         }
+        if (results.length > 1)
+          await recheckCheckResults(runtime, results, signal);
         const latest = loadLedgerState(ledgerDir);
         assertActiveDispatch(ledgerDir, latest, pre.taskId, pre);
         assertCurrentWorkerDispatch(latest, pre);

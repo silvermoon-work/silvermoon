@@ -236,7 +236,7 @@ async function readResults(ledgerDir, task, stage, proposal, signal) {
   return results;
 }
 
-async function authorizeResults(runtime, results, signal) {
+export async function recheckCheckResults(runtime, results, signal) {
   const trusted = results.filter(({ trust }) => trust);
   if (new Set(trusted.map(({ trust }) => trust.revision)).size > 1)
     throw checkError("CHECK_TRUST_DRIFT");
@@ -313,6 +313,27 @@ export async function runCheckJob(ledgerDir, packet, owner) {
       const directory = await resolveObject(ledgerDir, proposal.artifactCid, {
         fresh: true,
       });
+      const baselines = new Map();
+      let revision;
+      let authorizationLost = false;
+      const observe = async (cid, signal) => {
+        const baseline = baselines.get(cid);
+        try {
+          const trust = await runtime.observe(cid, signal);
+          if (
+            (revision !== undefined && trust.revision !== revision) ||
+            (baseline !== undefined && checkDigest(trust) !== baseline)
+          )
+            throw checkError("CHECK_TRUST_DRIFT");
+          revision = trust.revision;
+          baselines.set(cid, checkDigest(trust));
+          return trust;
+        } catch (error) {
+          if (baseline !== undefined || error.code !== "CHECK_TRUST_DENIED")
+            authorizationLost = true;
+          throw error;
+        }
+      };
       for (const [ordinal, instance] of proposal.gatePlan.checks.entries()) {
         evaluatingKey = instance.key;
         const checkSignal = AbortSignal.any([
@@ -323,7 +344,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
         try {
           result = await evaluateCheckInstance({
             ledgerDir,
-            runtime,
+            runtime: { ...runtime, observe },
             instance,
             task,
             stageId: stage.stageId,
@@ -364,7 +385,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
             ...result,
           });
           if (result.trust)
-            await recheckTrust(runtime.observe, result.trust, checkSignal);
+            await recheckTrust(observe, result.trust, checkSignal);
           await record(
             resultCid,
             result.trust ? performance.now() + 2000 : Infinity,
@@ -381,6 +402,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
           reason = result.code;
           failedKey = instance.key;
         }
+        if (authorizationLost) throw checkError(result.code);
       }
       evaluatingKey = undefined;
     }
@@ -392,7 +414,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
       latest.proposal,
       signal,
     );
-    await authorizeResults(runtime, verified, signal);
+    await recheckCheckResults(runtime, verified, signal);
     const decision =
       reason || verified.some(({ decision }) => decision === "ERROR")
         ? "ERROR"
@@ -459,7 +481,7 @@ export async function authorizeCheckRelease(ledgerDir, packet) {
       proposal,
       signal,
     );
-    await authorizeResults(checkRuntime(), results, signal);
+    await recheckCheckResults(checkRuntime(), results, signal);
     return {
       finishedSeq: proposal.check.finishedSeq,
       dispatchEpoch: initial.task.dispatchEpoch,
