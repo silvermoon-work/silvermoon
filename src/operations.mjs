@@ -1907,6 +1907,8 @@ function taskStagesToSpec(task) {
     skipped: s.skipped,
     propose: s.propose,
     review: s.review,
+    checks: s.checks,
+    checkSlots: s.checkSlots,
   }));
 }
 

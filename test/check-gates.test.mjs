@@ -76,7 +76,7 @@ test("combined parameter validation enforces cross-field constraints", () => {
   );
 });
 
-test("concurrent live Check appends return the same receipt without repeating the ledger action", async (t) => {
+test("live Check appends deduplicate receipts and preserve referenced slots through correction", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "sm-check-append-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const ledgerDir = join(root, "ledger");
@@ -106,11 +106,17 @@ test("concurrent live Check appends return the same receipt without repeating th
     packet.cliPath, "worker", "--as", packet.role, "--ledger", packet.ledgerDir,
     ...args, "--task", packet.taskId, "--stage", packet.stageId, "--json",
   ];
-  const worker = (...args) => spawnSync(process.execPath, workerArgs(...args), { encoding: "utf8" });
+  const worker = (...args) => spawnSync(process.execPath, workerArgs(...args), {
+    encoding: "utf8", input: "Challenge the appended landing check.",
+  });
   const result = (run) => {
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   };
+  if (packet.stageId === "later") {
+    result(worker("block-stage", "--check", "source:dev:worktree:check", "--reason=-"));
+    process.exit(0);
+  }
   if (packet.role === "arch") {
     const declaration = ${JSON.stringify(join(root, "review-checks.json"))};
     const item = { target: "later", slot: "review", key: "check", args: {} };
@@ -168,6 +174,7 @@ test("concurrent live Check appends return the same receipt without repeating th
     cid: "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
     bind: {},
   };
+  const staticCheck = { key: "static", cid: reviewSlot.cid, bind: {} };
   const { id } = await createTask({
     ledgerDir,
     title: "Append",
@@ -179,6 +186,7 @@ test("concurrent live Check appends return the same receipt without repeating th
           id: "later",
           proposer: "dev",
           approvers: [],
+          checks: [staticCheck],
           checkSlots: [proposerSlot, reviewSlot],
         },
       ],
@@ -210,6 +218,8 @@ test("concurrent live Check appends return the same receipt without repeating th
       },
     );
   const current = () => loadLedgerState(ledgerDir).tasks.get(id);
+  const additions = (task) =>
+    effectiveChecks(task, 1).filter(({ source }) => source);
   const updateSlots = (checkSlots) =>
     updateStage({
       ledgerDir,
@@ -229,12 +239,12 @@ test("concurrent live Check appends return the same receipt without repeating th
     bind: { ...proposerSlot.bind, branch: { const: "release" } },
   };
   await run();
-  assert.equal(effectiveChecks(current(), 1).length, 0);
+  assert.equal(additions(current()).length, 0);
   await assertFenced([reviewSlot]);
   await assertFenced([rebound, reviewSlot]);
   await run();
   assert.equal(current().tower.stages[0].currentConsensusId, null);
-  assert.equal(effectiveChecks(current(), 1).length, 0);
+  assert.equal(additions(current()).length, 0);
   await assertFenced([proposerSlot]);
   await run();
   const task = current();
@@ -245,7 +255,7 @@ test("concurrent live Check appends return the same receipt without repeating th
   assert.equal(source.reviews.length, 2);
   assert.equal(source.currentConsensusId, source.reviews[1].seq);
   assert.deepEqual(
-    effectiveChecks(task, 1).map(({ source }) => [
+    additions(task).map(({ source }) => [
       source.role,
       source.proposalId,
       source.seq,
@@ -255,6 +265,49 @@ test("concurrent live Check appends return the same receipt without repeating th
       ["arch", receipt.proposalId, source.reviews[0].seq],
     ],
   );
+  await run();
+  const blocked = current();
+  const [challenged, other] = additions(blocked);
+  assert.equal(blocked.stageBlock.kind, "challenged");
+  assert.equal(blocked.stageBlock.checkKey, challenged.key);
+  const correction = {
+    blockSeq: blocked.stageBlock.seq,
+    gateDigest: proposalGatePlan(blocked, 1).gateDigest,
+    key: challenged.key,
+    sourceSeq: challenged.source.seq,
+    remove: true,
+    reason: "Discard the challenged landing Check.",
+  };
+  const correct = (checkCorrection) =>
+    updateStage({
+      ledgerDir,
+      taskId: id,
+      stageId: "later",
+      patch: { checkCorrection },
+    });
+  const before = getLatestSeq(ledgerDir);
+  for (const stale of [
+    { blockSeq: correction.blockSeq - 1 },
+    { gateDigest: "0".repeat(64) },
+    { sourceSeq: other.source.seq },
+  ]) {
+    await assert.rejects(correct({ ...correction, ...stale }), {
+      code: "CHECK_CORRECTION_CONFLICT",
+    });
+    assert.equal(getLatestSeq(ledgerDir), before);
+  }
+  await correct(correction);
+  const corrected = current();
+  const [upstream, target] = corrected.tower.stages;
+  assert.equal(corrected.stageBlock, undefined);
+  assert.equal(upstream.currentConsensusId, source.currentConsensusId);
+  assert.equal(
+    target.contractRevision,
+    blocked.tower.stages[1].contractRevision + 1,
+  );
+  assert.deepEqual(target.checks, [staticCheck]);
+  assert.deepEqual(target.checkSlots, [proposerSlot, reviewSlot]);
+  assert.deepEqual(additions(corrected), [other]);
   await reopenStage({
     ledgerDir,
     taskId: id,
