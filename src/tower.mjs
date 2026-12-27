@@ -378,15 +378,22 @@ function clearDispatchBlock(task, matches = () => true) {
   }
 }
 
-function invalidateStagesFrom(task, startIndex) {
+function invalidateStagesFrom(task, startIndex, { advanceEpoch = true } = {}) {
   if (!task?.tower?.stages) return;
+  let invalidatedCheck = false;
   for (let i = startIndex; i < task.tower.stages.length; i += 1) {
     const s = task.tower.stages[i];
+    invalidatedCheck ||= s.proposals.some(
+      (proposal) =>
+        proposal.proposalId === s.currentProposalId && proposal.gatePlan,
+    );
     clearDispatchBlock(task, (id) => id === s.stageId);
     s.currentProposalId = null;
     s.currentConsensusId = null;
     s.consensusPolicyRevision = null;
   }
+  if (advanceEpoch && invalidatedCheck)
+    task.dispatchEpoch = nextDispatchEpoch(task);
 }
 
 export function currentStageIndex(task) {
@@ -647,7 +654,7 @@ function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
     if (invalidateGate && parent.tower) {
       const gateIdx = getEffectiveWaitStageIndex(parent);
       if (gateIdx >= 0) {
-        invalidateStagesFrom(parent, gateIdx);
+        invalidateStagesFrom(parent, gateIdx, { advanceEpoch: false });
       }
       if (parent.status === "completed") {
         parent.status = "active";
@@ -1401,7 +1408,7 @@ export function applyEventToRawState(rawState, ev) {
           nextDispatchEpoch(parent);
       }
       task.dispatchEpoch = nextDispatchEpoch(task);
-      invalidateStagesFrom(task, index);
+      invalidateStagesFrom(task, index, { advanceEpoch: false });
       task.latestReopen = {
         stageId: p.stageId,
         reason: p.reason,

@@ -509,6 +509,35 @@ test("checked proposals cannot be approved early or auto-consense on submission"
   assert.throws(review.state, { code: "CHECK_GATE_PENDING" });
 });
 
+test("replacing a gated policy advances its dispatch epoch without removing the prior vote or result", () => {
+  const { event, task, checks, proposalId } = ledger(["arch", "pm"]);
+  event("check.started", { ...checks, owner: "runner" });
+  const recorded = event("check.recorded", {
+    ...checks,
+    key: "check",
+    cid,
+    ordinal: 0,
+    resultCid,
+    decision: "PASS",
+    trustDigest: "a".repeat(64),
+  });
+  event("check.finished", { ...checks, decision: "PASS", results: [recorded] });
+  event("stage.approved", { taskId, stageId, proposalId, approver: "arch" });
+  const before = task();
+  event("task.stage.updated", {
+    taskId,
+    stageId,
+    stage: { checks: [{ key: "replacement", cid, bind: {} }] },
+  });
+  const after = task();
+  const [stage] = after.tower.stages;
+  assert.equal(after.dispatchEpoch, before.dispatchEpoch + 1);
+  assert.equal(stage.currentProposalId, null);
+  assert.equal(stage.currentConsensusId, null);
+  assert.equal(stage.reviews[0].proposalId, proposalId);
+  assert.equal(stage.proposals[0].check.results[0].resultCid, resultCid);
+});
+
 test("only complete formal results establish gate consensus; archive records both objects", () => {
   const { event, state, task, events, checks } = ledger();
   event("check.started", { ...checks, owner: "runner" });
