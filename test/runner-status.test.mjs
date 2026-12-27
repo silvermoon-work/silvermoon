@@ -537,6 +537,7 @@ for (const replaced of [true, false]) {
     const f = fixture(t);
     const before = makeBytes(record);
     const foreign = makeBytes({ ...record, ownerToken: "foreign-owner" });
+    mkdirSync(f.ledger);
     writeFileSync(f.lock, before);
     const rename = fs.renameSync;
     let attempts = 0;
