@@ -75,38 +75,51 @@ test("real independent worker yields only failed rules in declaration order", as
   });
 });
 
-test("a clean thread exit can arrive before its queued private-port response", async () => {
-  const start = ({ port }) => {
-    const worker = new EventEmitter();
-    worker.threadId = 1;
-    worker.stdout = new PassThrough();
-    worker.stderr = new PassThrough();
-    worker.terminate = async () => 0;
-    port.once("message", () => {
-      worker.emit("online");
-      worker.stdout.end();
-      worker.stderr.end();
-      worker.emit("exit", 0);
-      setImmediate(() => {
+for (const order of ["exit before response", "response before online"]) {
+  test(`private-port frames retain the Worker identity: ${order}`, async () => {
+    const threadId = 1;
+    const start = ({ port }) => {
+      const worker = new EventEmitter();
+      worker.threadId = threadId;
+      worker.stdout = new PassThrough();
+      worker.stderr = new PassThrough();
+      worker.terminate = async () => 0;
+      const exit = () => {
+        worker.stdout.end();
+        worker.stderr.end();
+        worker.threadId = -1;
+        worker.emit("exit", 0);
+      };
+      const send = () => {
         port.postMessage({
           json: '"PASS"',
           pid: process.pid,
-          threadId: worker.threadId,
+          threadId,
           isolated: true,
         });
         port.close();
+      };
+      port.once("message", () => {
+        if (order === "exit before response") {
+          worker.emit("online");
+          exit();
+          setImmediate(send);
+        } else {
+          send();
+          exit();
+        }
       });
-    });
-    return worker;
-  };
-  assert.equal(
-    await runCheckThread(plan, input([]), {
-      start,
-      signal: AbortSignal.timeout(3000),
-    }),
-    '"PASS"',
-  );
-});
+      return worker;
+    };
+    assert.equal(
+      await runCheckThread(plan, input([]), {
+        start,
+        signal: AbortSignal.timeout(3000),
+      }),
+      '"PASS"',
+    );
+  });
+}
 
 test("worker faults cannot turn a frame into a verdict", async () => {
   const failure = {

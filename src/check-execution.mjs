@@ -35,7 +35,8 @@ function watchThread(worker, port, signal) {
   void failed.catch(() => {});
   const reject = (code) => fail(checkError(code));
   let json;
-  let id;
+  // The private port can deliver before "online" or after threadId is cleared.
+  const id = worker.threadId;
   const exited = new Promise((resolve) => worker.once("exit", resolve));
   const portClosed = new Promise((resolve) => port.once("close", resolve));
   const drains = [worker.stdout, worker.stderr].map(
@@ -64,9 +65,6 @@ function watchThread(worker, port, signal) {
     json = message.json;
   });
   port.once("messageerror", () => reject("CHECK_THREAD_FRAME"));
-  worker.once("online", () => {
-    id = worker.threadId;
-  });
   worker.once("error", () => reject("CHECK_THREAD_CRASH"));
   worker.once("message", () => reject("CHECK_THREAD_FRAME"));
   const abort = () => fail(signal.reason);

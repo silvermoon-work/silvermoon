@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -542,7 +543,23 @@ test("TC-B4-01 / TC-B5-01: formal activation is independent; explicit preset cha
   }
   const at = (ledgerDir, command, flags, options) =>
     json([command, "--ledger", ledgerDir, ...flags], undefined, options);
-  at(ledger, "import-preset", ["--preset", "software-dev"]);
+  const rolesPreset = join(dir, "fixture-roles");
+  mkdirSync(rolesPreset);
+  writeFileSync(
+    join(rolesPreset, "pack.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "fixture-roles",
+      title: "Fixture roles",
+      roles: ["pm", "arch", "dev", "qa"],
+    }),
+  );
+  cpSync(
+    join(root, "presets", "software-dev", "roles"),
+    join(rolesPreset, "roles"),
+    { recursive: true },
+  );
+  at(ledger, "import-preset", ["--preset", rolesPreset]);
   const fixtureTemplate = JSON.parse(
     readFileSync(
       join(
