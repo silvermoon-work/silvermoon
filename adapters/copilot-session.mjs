@@ -154,7 +154,14 @@ export function copilotSessionEvents(pkt, prompt, emit) {
         throw error;
       }
       const data = event?.data;
-      if (event?.type === "user.message") {
+      if (
+        !event ||
+        [event, data].some(
+          (obj) => obj?.agentId || obj?.parentToolCallId || obj?.toolCallId,
+        )
+      )
+        return;
+      if (event.type === "user.message") {
         // The native root message can carry parentAgentTaskId. Its exact
         // prompt contains this dispatch ID, so historical messages cannot match.
         if (sessionEvent && !invalid && typeof data?.turnId === "string") {
@@ -163,17 +170,7 @@ export function copilotSessionEvents(pkt, prompt, emit) {
         }
         return;
       }
-      if (
-        !event ||
-        [event, data].some(
-          (obj) =>
-            obj?.parentAgentTaskId ||
-            obj?.agentId ||
-            obj?.parentToolCallId ||
-            obj?.toolCallId,
-        )
-      )
-        return;
+      if (event.parentAgentTaskId || data?.parentAgentTaskId) return;
       if (event.type === "session.start" || event.type === "session.resume") {
         if (
           sessionEvent ||

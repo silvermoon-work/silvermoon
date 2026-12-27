@@ -275,6 +275,12 @@ test("native Copilot session and first output require the current turn, not hist
     parentAgentTaskId: "native-root-task",
   });
   feed("model.call_start", { turnId: "now" });
+  feed("user.message", {
+    agentId: "child",
+    parentToolCallId: "tool",
+    turnId: "child",
+    content: "nested",
+  });
   feed("assistant.message_start", { messageId: "assistant" });
   feed("assistant.message_delta", {
     deltaContent: "tool echo",
@@ -286,6 +292,12 @@ test("native Copilot session and first output require the current turn, not hist
     deltaContent: "now",
     messageId: "assistant",
   });
+  assert.deepEqual(frames, [{ kind: "first-output" }]);
+  feed(
+    "user.message",
+    { turnId: "tool-turn", content: "nested tool message" },
+    { toolCallId: "nested" },
+  );
   feed("result", undefined, { sessionId: id });
   stream.close();
   assert.deepEqual(frames, [
