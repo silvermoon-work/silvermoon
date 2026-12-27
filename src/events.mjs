@@ -695,22 +695,22 @@ export async function withExclusiveLock(
     if (!metadataPublished) return;
     try {
       checkOwner();
-      const ref = randomUUID();
-      atomicWriteSync(executionsPath, encodeExecutions(ref, items), {
-        mode: 0o600,
-      });
+      try {
+        const ref = randomUUID();
+        atomicWriteSync(executionsPath, encodeExecutions(ref, items), {
+          mode: 0o600,
+        });
+        executionRef = ref;
+      } catch (error) {
+        warnRunnerLock(phase, error);
+      }
       checkOwner();
-      executionRef = ref;
       writeMeta(new Date().toISOString());
     } catch (error) {
+      // A replaced sidecar already invalidates the old reference. Do not retry
+      // the same failed lock write synchronously; the next renewal can recover.
+      warnRunnerLock(executionRef ? phase : "execution withdrawal", error);
       executionRef = undefined;
-      warnRunnerLock(phase, error);
-      try {
-        checkOwner();
-        writeMeta(new Date().toISOString());
-      } catch (withdrawalError) {
-        warnRunnerLock("execution withdrawal", withdrawalError);
-      }
     }
   };
   if (runnerInfo) publishExecutions([]);
@@ -718,7 +718,7 @@ export async function withExclusiveLock(
   let renewTimer = null;
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
-      if (runnerInfo && !executionRef) {
+      if (runnerInfo && metadataPublished && !executionRef) {
         publishExecutions(desiredExecutions, "renewal");
         return;
       }

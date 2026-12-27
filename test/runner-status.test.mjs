@@ -1408,9 +1408,11 @@ test("Built Runner crash revokes execution; a new Runner starts empty", async (t
       return clock();
     };
     await readUntil((text) => text.includes(": ready\n\n"));
-    const exited = once(runner.child, "exit").then(clock);
+    const exited = once(runner.child, "exit");
+    // Begin at the kill request, which precedes observable PID disappearance.
+    const t0 = clock();
     runner.child.kill("SIGKILL");
-    const t0 = await exited;
+    await exited;
     const timeout = setTimeout(() => abort.abort(), 5000);
     let clientReceived;
     try {
