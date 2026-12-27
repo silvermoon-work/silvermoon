@@ -2931,7 +2931,7 @@ export async function preflightStageChecks({
             artifactCid: cid,
             directory,
             cwd: workspace.cwd,
-            signal,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
           });
           results.push(result);
           if (result.decision === "FAIL")

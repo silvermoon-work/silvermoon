@@ -54,7 +54,7 @@ export async function evaluateCheckInstance({
   cwd,
   signal,
 }) {
-  const plan = await loadCheckBundle(instance.cid);
+  const plan = await loadCheckBundle(instance.cid, { signal });
   const parameter = resolveCheckParameters(
     instance,
     plan.parameter.schema,
@@ -90,7 +90,7 @@ export async function evaluateCheckInstance({
           upstreamDirectory = await resolveObject(
             ledgerDir,
             proposal.artifactCid,
-            { fresh: true },
+            { fresh: true, signal },
           );
         }
       }
@@ -184,7 +184,7 @@ function identity(task, stage, proposal, attemptId) {
   };
 }
 
-async function storeResult(ledgerDir, value) {
+async function storeResult(ledgerDir, value, signal) {
   const draft = await mkdtemp(join(tmpdir(), "silvermoon-check-result-"));
   try {
     writeBundleManifest(draft, {
@@ -193,7 +193,7 @@ async function storeResult(ledgerDir, value) {
       contentType: "application/json",
     });
     await writeFile(join(draft, "result.json"), canonicalJson(value));
-    return (await storeObject(ledgerDir, draft)).cid;
+    return (await storeObject(ledgerDir, draft, { signal })).cid;
   } finally {
     await rm(draft, { recursive: true, force: true });
   }
@@ -205,10 +205,11 @@ async function readResults(ledgerDir, task, stage, proposal, signal) {
   const results = [];
   for (const recorded of check.results) {
     signal.throwIfAborted();
-    await verifyIpabRetention(recorded.resultCid);
+    await verifyIpabRetention(recorded.resultCid, { signal });
     const instance = gatePlan.checks[recorded.ordinal];
     const directory = await resolveObject(ledgerDir, recorded.resultCid, {
       fresh: true,
+      signal,
     });
     const record = parseCheckJson(
       readRegularFile(join(directory, "result.json"), { limit: 1024 * 1024 }),
@@ -312,6 +313,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
     if (!previous) {
       const directory = await resolveObject(ledgerDir, proposal.artifactCid, {
         fresh: true,
+        signal,
       });
       const baselines = new Map();
       let revision;
@@ -380,10 +382,11 @@ export async function runCheckJob(ledgerDir, packet, owner) {
             deadline,
           );
         try {
-          const resultCid = await storeResult(ledgerDir, {
-            ...envelope,
-            ...result,
-          });
+          const resultCid = await storeResult(
+            ledgerDir,
+            { ...envelope, ...result },
+            result.trust ? checkSignal : signal,
+          );
           if (result.trust)
             await recheckTrust(observe, result.trust, checkSignal);
           await record(
@@ -395,7 +398,7 @@ export async function runCheckJob(ledgerDir, packet, owner) {
           if (result.decision === "ERROR") throw error;
           result = { decision: "ERROR", code: safeCode(error) };
           await record(
-            await storeResult(ledgerDir, { ...envelope, ...result }),
+            await storeResult(ledgerDir, { ...envelope, ...result }, signal),
           );
         }
         if (result.decision === "ERROR" && reason === null) {

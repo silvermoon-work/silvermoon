@@ -87,6 +87,7 @@ async function runIpab(
     invocation = ipabInvocation(),
   } = {},
 ) {
+  signal?.throwIfAborted();
   const { command, prefix } = invocation;
   const operation = args.slice(0, 2).join(" ");
   const env = Object.fromEntries(
@@ -98,8 +99,9 @@ async function runIpab(
   );
   let stdout;
   let failed;
+  let closed;
   try {
-    ({ stdout } = await execute(
+    const pending = execute(
       command,
       [...prefix, ...args, help ? "--help" : "--json"],
       {
@@ -109,10 +111,15 @@ async function runIpab(
         shell: false,
         timeout,
         signal,
+        ...(signal ? { killSignal: "SIGKILL" } : {}),
         maxBuffer: 4 * 1024 * 1024,
       },
-    ));
+    );
+    if (signal)
+      closed = new Promise((resolve) => pending.child.once("close", resolve));
+    ({ stdout } = await pending);
   } catch (error) {
+    if (signal?.aborted) await closed;
     signal?.throwIfAborted();
     failed = error;
     stdout = error.stdout;
@@ -252,7 +259,7 @@ export async function verifyObjectTree(dir, cid) {
     );
 }
 
-export async function checkoutIpabObject(cid, destination) {
+export async function checkoutIpabObject(cid, destination, { signal } = {}) {
   assertObjectCid(cid);
   if (lstatSync(destination, { throwIfNoEntry: false }))
     throw makeError(
@@ -263,6 +270,7 @@ export async function checkoutIpabObject(cid, destination) {
   try {
     result = await runIpab(["fs", "get", `ipfs://${cid}`, "-o", destination], {
       cid,
+      signal,
     });
   } catch (error) {
     if (
@@ -283,13 +291,14 @@ export async function checkoutIpabObject(cid, destination) {
       `IPAB returned an unexpected object for ${cid}.`,
     );
   await verifyObjectTree(destination, cid);
+  signal?.throwIfAborted();
 }
 
-export async function inspectIpabRetention(cid) {
+export async function inspectIpabRetention(cid, { signal } = {}) {
   const path = binding(cid);
   let stat;
   try {
-    stat = await runIpab(["fs", "stat", path], { cid });
+    stat = await runIpab(["fs", "stat", path], { cid, signal });
   } catch (error) {
     if (error.details?.reason === "NOT_FOUND") return { status: "unbound" };
     throw error;
@@ -301,8 +310,8 @@ export async function inspectIpabRetention(cid) {
     : { status: "conflict", actualCid: stat.cid };
 }
 
-export async function verifyIpabRetention(cid) {
-  const { status } = await inspectIpabRetention(cid);
+export async function verifyIpabRetention(cid, { signal } = {}) {
+  const { status } = await inspectIpabRetention(cid, { signal });
   if (status === "unbound")
     throw makeError(
       "IPAB_BINDING_MISSING",
@@ -315,7 +324,7 @@ export async function verifyIpabRetention(cid) {
     );
   const staging = await mkdtemp(join(tmpdir(), "silvermoon-ipab-"));
   try {
-    await checkoutIpabObject(cid, join(staging, "tree"));
+    await checkoutIpabObject(cid, join(staging, "tree"), { signal });
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
@@ -323,8 +332,9 @@ export async function verifyIpabRetention(cid) {
 
 export async function persistIpabObject(
   dir,
-  { expectedCid, bundle = true } = {},
+  { expectedCid, bundle = true, signal } = {},
 ) {
+  signal?.throwIfAborted();
   inspectObjectTree(dir, { strict: true });
   const cid = await computeDirectoryCid(dir);
   if (expectedCid && cid !== expectedCid)
@@ -334,7 +344,7 @@ export async function persistIpabObject(
     );
   const path = binding(cid);
   if (bundle) {
-    const receipt = await runIpab(["bundle", "import", dir], { cid });
+    const receipt = await runIpab(["bundle", "import", dir], { cid, signal });
     if (receipt.kind !== "bundle-import" || receipt.cid !== cid)
       throw makeError(
         "IPAB_IMPORT_INVALID",
@@ -344,7 +354,10 @@ export async function persistIpabObject(
   let receipt;
   let bindFailure;
   try {
-    receipt = await runIpab(["fs", "set", path, bundle ? cid : dir], { cid });
+    receipt = await runIpab(["fs", "set", path, bundle ? cid : dir], {
+      cid,
+      signal,
+    });
   } catch (error) {
     if (error.code !== "IPAB_OPERATION_FAILED") throw error;
     bindFailure = error;
@@ -355,7 +368,7 @@ export async function persistIpabObject(
       `IPAB returned an unexpected binding for ${cid}.`,
     );
   try {
-    await verifyIpabRetention(cid);
+    await verifyIpabRetention(cid, { signal });
   } catch (error) {
     if (bindFailure && error.code === "IPAB_BINDING_MISSING") throw bindFailure;
     throw error;

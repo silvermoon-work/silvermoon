@@ -18,11 +18,13 @@ try {
     readRegularFile(process.env.SILVERMOON_CHECK_TRUST_ROOT, { limit: 4096 }),
     4096,
   );
-  const plan = await loadCheckBundle(cid);
+  const signal = AbortSignal.timeout(30_000);
+  const plan = await loadCheckBundle(cid, { signal });
   const reader = localIpabTrustReader();
   const { response } = await executeAuthorizedCheck({
     cid,
     plan,
+    signal,
     observe: createTrustObserver(reader, rootKey),
     async sample({ signal }) {
       const chunks = [];
@@ -49,7 +51,9 @@ try {
     typeof error.code === "string" &&
     /^CHECK_[A-Z0-9_]{1,80}$/u.test(error.code)
       ? error.code
-      : "CHECK_ERROR";
+      : error.name === "TimeoutError"
+        ? "CHECK_TIMEOUT"
+        : "CHECK_ERROR";
   process.stderr.write(`${code}\n`);
   process.exitCode = 1;
 }

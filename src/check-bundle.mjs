@@ -67,14 +67,16 @@ export async function readCheckBundle(directory, cid) {
   return plan;
 }
 
-export async function loadCheckBundle(cid) {
-  if ((await inspectIpabRetention(cid)).status !== "bound")
+export async function loadCheckBundle(cid, { signal } = {}) {
+  if ((await inspectIpabRetention(cid, { signal })).status !== "bound")
     throw checkError("CHECK_BUNDLE_RETENTION");
   const staging = await mkdtemp(join(tmpdir(), "silvermoon-check-"));
   try {
     const directory = join(staging, "tree");
-    await checkoutIpabObject(cid, directory);
-    return await readCheckBundle(directory, cid);
+    await checkoutIpabObject(cid, directory, { signal });
+    const plan = await readCheckBundle(directory, cid);
+    signal?.throwIfAborted();
+    return plan;
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

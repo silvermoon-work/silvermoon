@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
@@ -14,6 +14,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { loadCheckBundle } from "../../src/check-bundle.mjs";
 import { collectProposalFiles } from "../../src/check-facts.mjs";
@@ -39,14 +40,22 @@ import {
   proposeStage,
   reopenStage,
   setRoleModel,
+  setWorkspace,
 } from "../../src/operations.mjs";
-import { loadLedgerState, readEventsAfter } from "../../src/events.mjs";
+import {
+  getLedgerLockPath,
+  loadLedgerState,
+  readEventsAfter,
+  withExclusiveLock,
+} from "../../src/events.mjs";
 import { resolveObject } from "../../src/objects.mjs";
 import { deriveStageStatus } from "../../src/tower.mjs";
 
 const entry = process.argv[2];
 if (!entry || !isAbsolute(entry))
   throw new Error("Pass the absolute IPAB entry.");
+const supplementalOnly = process.argv.includes("--supplemental-only");
+const reviewOnly = process.argv.includes("--review-only");
 const root = await mkdtemp(join(tmpdir(), "silvermoon-isolated-check-"));
 let state = join(root, "state");
 process.env.IPAB_STATE_DIR = state;
@@ -229,8 +238,35 @@ async function runRealTower(cid) {
   const launchMarker = join(root, "review-launched");
   const revokeMarker = join(root, "revoke-in-review");
   const preflightMarker = join(root, "preflight-passed");
+  const reviewEvidence = join(root, "review-evidence.json");
   await mkdir(home);
   await mkdir(draft);
+  const makeRepository = async (name, branch) => {
+    const cwd = join(root, name);
+    await mkdir(cwd);
+    const git = (...args) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+    git("init", "-b", branch);
+    git("remote", "add", "origin", join(root, `${name}-origin`));
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=check@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=.git/no-hooks",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fixture commit",
+    );
+    const checkout = join(root, `${name}-worktree`);
+    git("worktree", "add", "-b", `${branch}-task`, checkout);
+    return { cwd, checkout };
+  };
+  const original = await makeRepository("original-repo", "original-base");
   const adapter = join(root, "fixture-adapter.mjs");
   await writeFile(
     adapter,
@@ -261,6 +297,12 @@ if (SILVERMOON_ACTION === "propose" && SILVERMOON_ROLE === "dev") {
 }
 if (SILVERMOON_ACTION !== "review" || SILVERMOON_ROLE !== "arch")
   throw new Error("Unexpected dispatch");
+const task = call("show-task").task;
+const stage = task.stages.find(({ stageId }) => stageId === SILVERMOON_STAGE_ID);
+const reviewed = stage.proposals.find(({ proposalId }) => proposalId === stage.currentProposalId);
+assert.equal(reviewed.check.decision, "PASS");
+assert.equal(reviewed.gatePlan.checks[0].source, null);
+writeFileSync(${JSON.stringify(reviewEvidence)}, JSON.stringify(reviewed));
 writeFileSync(${JSON.stringify(launchMarker)}, SILVERMOON_STAGE_ID);
 const revoke = existsSync(${JSON.stringify(revokeMarker)});
 if (revoke)
@@ -311,13 +353,24 @@ if (approval.status === null || (approval.status === 0) === revoke)
     ledgerDir,
     title: "Gated check",
     activate: true,
-    params: { channel: "fixture" },
+    workspace: {
+      mode: "git-worktree",
+      path: original.cwd,
+      baseRef: "original-base",
+    },
+    params: {
+      repo: "https://example.invalid/frozen",
+      primaryBranch: "release",
+    },
     towerJson: {
       parametersSchema: {
         type: "object",
         additionalProperties: false,
-        required: ["channel"],
-        properties: { channel: { type: "string" } },
+        required: ["repo", "primaryBranch"],
+        properties: {
+          repo: { type: "string" },
+          primaryBranch: { type: "string" },
+        },
       },
       stages: [
         {
@@ -446,18 +499,34 @@ if (approval.status === null || (approval.status === 0) === revoke)
     ({ proposalId }) => proposalId === third.proposalId,
   ).check.results[0].resultCid;
   const resultBefore = await inspect(third.proposalId, "PASS");
+  const reviewed = JSON.parse(await readFile(reviewEvidence, "utf8"));
+  assert.equal(reviewed.proposalId, third.proposalId);
+  assert.equal(reviewed.gatePlan.gateDigest, resultBefore.identity.gateDigest);
+  assert.equal(
+    reviewed.contractRevision,
+    resultBefore.identity.contractRevision,
+  );
+  assert.equal(reviewed.gatePlan.checks[0].cid, cid);
+  assert.equal(reviewed.check.results[0].resultCid, resultCid);
+  assert.equal(
+    reviewed.check.results[0].trustDigest,
+    checkDigest(resultBefore.trust),
+  );
   await rm(launchMarker);
-  await proveFormalTrustRaces({
-    adapter: "fixture",
-    cid,
-    env,
-    root,
-    repo,
-    draft,
-    home,
-    launchMarker,
-    silvermoon,
-  });
+  if (!reviewOnly) {
+    await proveFormalTrustRaces({
+      adapter: "fixture",
+      cid,
+      env,
+      root,
+      repo,
+      draft,
+      home,
+      launchMarker,
+      silvermoon,
+    });
+    await proveFormalInputErrors({ cid, env, home, repo, root });
+  }
   const archive = join(root, "check-fixture.tar.gz");
   await silvermoon(
     "archive-project",
@@ -474,6 +543,9 @@ if (approval.status === null || (approval.status === 0) === revoke)
   ({ trustRoot: publicRoot } = await cli("trust", "init"));
   await startHost();
   await cli("trust", "enroll");
+  const restoredHome = join(root, "restored-home");
+  await mkdir(restoredHome);
+  env.SILVERMOON_HOME = restoredHome;
   env.SILVERMOON_CHECK_TRUST_ROOT = publicRoot;
   await silvermoon(
     "restore-project",
@@ -482,12 +554,45 @@ if (approval.status === null || (approval.status === 0) === revoke)
     "--slug",
     "restored-fixture",
   );
-  const restoredDir = join(home, "projects", "restored-fixture");
+  const restoredDir = join(restoredHome, "projects", "restored-fixture");
   const restored = loadLedgerState(restoredDir).tasks.get(taskId);
   assert.deepEqual(restored.params, before.params);
   assert.equal(restored.paramsDigest, before.paramsDigest);
   assert.deepEqual(restored.tower, before.tower);
   assert.equal(deriveStageStatus(restored, 0), "approved");
+  const replacement = await makeRepository(
+    "replacement-repo",
+    "replacement-base",
+  );
+  assert.notEqual(replacement.checkout, original.checkout);
+  await setWorkspace({
+    ledgerDir: restoredDir,
+    taskId,
+    workspace: {
+      mode: "git-worktree",
+      path: replacement.cwd,
+      baseRef: "replacement-base",
+    },
+  });
+  const rebound = loadLedgerState(restoredDir).tasks.get(taskId);
+  assert.equal(rebound.workspaceRevision, restored.workspaceRevision + 1);
+  assert.equal(rebound.towerRevision, restored.towerRevision);
+  assert.deepEqual(rebound.params, restored.params);
+  assert.equal(rebound.paramsDigest, restored.paramsDigest);
+  const restoredView = await silvermoon(
+    "worker",
+    "--as",
+    "arch",
+    "--ledger",
+    restoredDir,
+    "show-task",
+    "--task",
+    taskId,
+  );
+  const historical = restoredView.task.stages[0].proposals.find(
+    ({ proposalId }) => proposalId === third.proposalId,
+  );
+  assert.deepEqual(historical, reviewed);
   const restoredResult = await resolveObject(restoredDir, resultCid, {
     fresh: true,
   });
@@ -498,7 +603,343 @@ if (approval.status === null || (approval.status === 0) === revoke)
   assert.equal((await localIpabTrustReader().evaluate(cid)).trusted, false);
   await loadCheckBundle(cid);
   console.log(
-    "Archive restored frozen parameters and Check/Result history into a fresh Store without transferring Trust.",
+    "Reviewer resolved proposal, Check version, static provenance, Result CID and Trust digest; a fresh Home/Store and different Git workspace/origin/baseRef preserved them and the frozen business parameters without transferring Trust.",
+  );
+}
+
+async function proveFormalInputErrors({ cid, env, home, repo, root }) {
+  const ledgerDir = join(home, "projects", "formal-inputs");
+  await initProject({ ledgerDir, slug: "formal-inputs", goal: "Check inputs" });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot: repo });
+  const cliPath = join(repo, "bin", "silvermoon.mjs");
+  const marker = join(root, "check-thread-starts.txt");
+  const observer = join(root, "thread-observer.mjs");
+  const adapter = join(root, "preflight-adapter.mjs");
+  await writeFile(
+    adapter,
+    `
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const { SILVERMOON_ROLE, SILVERMOON_TASK_ID, SILVERMOON_STAGE_ID } = process.env;
+const call = (...args) => spawnSync(process.execPath, [
+  ${JSON.stringify(cliPath)}, "worker", "--as", SILVERMOON_ROLE, ...args,
+  "--task", SILVERMOON_TASK_ID, "--stage", SILVERMOON_STAGE_ID, "--json",
+], { encoding: "utf8", windowsHide: true });
+const draft = call("prepare-draft");
+assert.equal(draft.status, 0, draft.stderr);
+const { deliverableDir } = JSON.parse(draft.stdout);
+writeFileSync(join(deliverableDir, "index.md"), "Candidate.");
+const rejected = call("run-check", "--from", deliverableDir);
+assert.equal(rejected.status, 1);
+assert.match(rejected.stderr + rejected.stdout, /CHECK_PARAMS_INVALID/u);
+const submission = call("propose-stage", "--from", deliverableDir);
+assert.equal(submission.status, 0, submission.stderr);
+`,
+  );
+  const config = join(home, "config.json");
+  const configuration = JSON.parse(await readFile(config, "utf8"));
+  configuration.adapters.preflight = {
+    executable: process.execPath,
+    args: [adapter],
+  };
+  await writeFile(config, JSON.stringify(configuration));
+  await setRoleModel({
+    ledgerDir,
+    harness: "preflight",
+    role: "dev",
+    model: "test",
+  });
+  await writeFile(
+    observer,
+    `
+import { appendFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+const threads = createRequire(import.meta.url)("node:worker_threads");
+threads.Worker = class extends threads.Worker {
+  constructor(filename, options) {
+    super(filename, options);
+    if (String(filename).endsWith("/lib/check-worker.mjs"))
+      appendFileSync(${JSON.stringify(marker)}, "check started\\n");
+  }
+};
+syncBuiltinESMExports();
+`,
+  );
+  const instrumented = {
+    ...env,
+    NODE_OPTIONS: `--import=${pathToFileURL(observer).href}`,
+  };
+  const call = (...args) =>
+    execute(
+      process.execPath,
+      [cliPath, ...args, "--ledger", ledgerDir, "--json"],
+      {
+        env: instrumented,
+        timeout: 160_000,
+        windowsHide: true,
+      },
+    );
+  const manifest = (directory, title) =>
+    writeBundleManifest(directory, {
+      title,
+      entry: "check.json",
+      contentType: "application/json",
+    });
+  const constraints = join(root, "constraint-check");
+  manifest(constraints, "Assembled inputs");
+  const plan = await loadCheckBundle(cid);
+  const string = { type: "string" };
+  const parametersSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["branch"],
+    properties: { branch: string },
+  };
+  await writeFile(
+    join(constraints, "check.json"),
+    JSON.stringify({
+      ...plan,
+      parameter: {
+        schema: {
+          ...parametersSchema,
+          properties: {
+            branch: string,
+            stage: string,
+            release: string,
+            confirmation: string,
+          },
+          dependentRequired: { release: ["confirmation"] },
+        },
+      },
+    }),
+  );
+  const constraintCid = await persistIpabObject(constraints);
+  await cli("trust", "approve", constraintCid);
+  const draft = join(root, "formal-input-draft");
+  await mkdir(draft);
+  await writeFile(join(draft, "index.md"), "Candidate.");
+  const work = (checks, id = "work") => ({
+    id,
+    proposer: "dev",
+    approvers: [],
+    checks,
+  });
+  const create = async (definitions) =>
+    (
+      await createTask({
+        ledgerDir,
+        title: "Formal Check inputs",
+        activate: true,
+        params: { branch: "release" },
+        towerJson: { parametersSchema, stages: definitions },
+      })
+    ).id;
+  const submit = (taskId, stageId) =>
+    proposeStage({ ledgerDir, taskId, stageId, role: "dev", fromDir: draft });
+  const status = (taskId) => loadLedgerState(ledgerDir).tasks.get(taskId);
+  const run = () => call("run", "--adapter", "preflight", "--max-steps", "1");
+  const bad = {
+    key: "parameters",
+    cid: constraintCid,
+    bind: {
+      branch: { param: "/branch" },
+      stage: { runtime: "stageId" },
+      release: { const: "v1" },
+    },
+  };
+  const first = await create([work([bad])]);
+  await run();
+  assert.equal(deriveStageStatus(status(first), 0), "checking");
+  assert.equal(existsSync(marker), false);
+  await run();
+  assert.equal(status(first).stageBlock.kind, "execution-error");
+  assert.equal(status(first).stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(existsSync(marker), false);
+  console.log(
+    "Composed schema: live advisory and formal Check rejected with zero Check threads.",
+  );
+  const mixed = await create([
+    work([{ key: "deliverable", cid, bind: {} }, bad]),
+  ]);
+  await submit(mixed, "work");
+  await run();
+  const mixedTask = status(mixed);
+  assert.equal(mixedTask.stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(deriveStageStatus(mixedTask, 0), "blocked");
+  const [proposal] = mixedTask.tower.stages[0].proposals;
+  assert.equal(proposal.check.decision, "ERROR");
+  assert.deepEqual(
+    proposal.check.results.map(({ decision }) => decision),
+    ["FAIL", "ERROR"],
+  );
+  assert.equal(await readFile(marker, "utf8"), "check started\n");
+  console.log(
+    "Mixed Check round: retained FAIL and ERROR, ended in execution-error rather than rejection or consensus.",
+  );
+  const missing = join(root, "missing-bare-remote");
+  const landingCid = await persistIpabObject(
+    join(repo, "presets", "software-dev", "checks", "landing"),
+  );
+  await cli("trust", "approve", landingCid);
+  instrumented.SILVERMOON_CHECK_REMOTES = JSON.stringify([missing]);
+  const landing = await create([
+    work([], "implementation"),
+    work(
+      [
+        {
+          key: "landing",
+          cid: landingCid,
+          bind: { remote: { const: missing }, branch: { param: "/branch" } },
+        },
+      ],
+      "landing",
+    ),
+  ]);
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: "a".repeat(40) }),
+  );
+  await submit(landing, "implementation");
+  await submit(landing, "landing");
+  await run();
+  const landed = status(landing);
+  assert.equal(deriveStageStatus(landed, 1), "blocked");
+  assert.equal(landed.stageBlock.kind, "execution-error");
+  assert.equal(landed.stageBlock.checkKey, "landing");
+  const [attempt] = landed.tower.stages[1].proposals;
+  assert.equal(attempt.check.decision, "ERROR");
+  assert.equal(landed.tower.stages[1].currentConsensusId, null);
+  assert.equal(await readFile(marker, "utf8"), "check started\n");
+  console.log(
+    "Formal landing with an allowlisted but unavailable remote: one execution-error blocker, no Check thread or consensus.",
+  );
+  const forwarding = join(root, "result-fault-forward.mjs");
+  const retentionFault = join(root, "result-fault-hit");
+  await writeFile(
+    forwarding,
+    `
+import { appendFileSync } from "node:fs";
+import { basename } from "node:path";
+import { pathToFileURL } from "node:url";
+const args = process.argv.slice(2);
+const command = args.indexOf("bundle");
+if (command >= 0 && args[command + 1] === "import" &&
+    basename(args[command + 2]).startsWith("silvermoon-check-result-")) {
+  appendFileSync(${JSON.stringify(retentionFault)}, "Result import denied\\n");
+  console.log(JSON.stringify({ error: { code: "FIXTURE_RESULT_WRITE_FAILURE" } }));
+  process.exit(1);
+}
+process.argv[1] = ${JSON.stringify(entry)};
+await import(pathToFileURL(process.argv[1]).href);
+`,
+  );
+  instrumented.IPAB_CLI_ENTRY = forwarding;
+  const lostResult = await create([
+    work([{ key: "deliverable", cid, bind: {} }]),
+  ]);
+  await submit(lostResult, "work");
+  await run();
+  assert.equal(
+    await readFile(retentionFault, "utf8"),
+    "Result import denied\nResult import denied\n",
+  );
+  const failed = status(lostResult);
+  assert.equal(deriveStageStatus(failed, 0), "blocked");
+  assert.equal(failed.stageBlock.reason, "CHECK_IPAB_UNAVAILABLE");
+  const [unretained] = failed.tower.stages[0].proposals;
+  assert.equal(unretained.check.decision, "ERROR");
+  assert.deepEqual(unretained.check.results, []);
+  assert.equal(failed.tower.stages[0].currentConsensusId, null);
+  console.log(
+    "Result retention write failed (including ERROR receipt); the writable ledger recorded only an ERROR terminal decision, with no Result reference or consensus.",
+  );
+  instrumented.IPAB_CLI_ENTRY = entry;
+  const approvedWork = {
+    ...work([{ key: "deliverable", cid, bind: {} }]),
+    approvers: ["user"],
+  };
+  const contested = await create([approvedWork]);
+  await writeFile(join(draft, "evidence.json"), "{}");
+  const { proposalId } = await submit(contested, "work");
+  const confirmation = join(root, "fixture-confirmation.md");
+  await writeFile(confirmation, "Fixture approval.\n");
+  const approve = () =>
+    call(
+      "approve-stage",
+      "--task",
+      contested,
+      "--stage",
+      "work",
+      "--proposal",
+      String(proposalId),
+      "--confirmation",
+      confirmation,
+    );
+  await assert.rejects(approve(), (error) => {
+    assert.match(error.stderr + error.stdout, /CHECK_GATE_PENDING/u);
+    return true;
+  });
+  await run();
+  assert.equal(deriveStageStatus(status(contested), 0), "proposed");
+  const proofForward = join(root, "proof-forward.mjs");
+  const observations = join(root, "approver-observations.txt");
+  await writeFile(
+    proofForward,
+    `
+import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const output = execFileSync(process.execPath, [${JSON.stringify(entry)}, ...args], {
+  windowsHide: true, timeout: 4500,
+});
+process.stdout.write(output);
+if (args.includes("host") && args.includes("status"))
+  appendFileSync(${JSON.stringify(observations)}, "host observed\\n");
+`,
+  );
+  instrumented.IPAB_CLI_ENTRY = proofForward;
+  let rejection;
+  await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
+    rejection = assert.rejects(approve(), (error) => {
+      assert.match(error.stderr + error.stdout, /CHECK_EVENT_FENCE/u);
+      return true;
+    });
+    void rejection.catch(() => {});
+    const cutoff = performance.now() + 25_000;
+    while (performance.now() < cutoff) {
+      if (
+        existsSync(observations) &&
+        (await readFile(observations, "utf8")) ===
+          "host observed\nhost observed\n"
+      )
+        break;
+      await setTimeout(25);
+    }
+    assert.equal(
+      await readFile(observations, "utf8"),
+      "host observed\nhost observed\n",
+    );
+    await setTimeout(3200);
+  });
+  await rejection;
+  assert.equal(deriveStageStatus(status(contested), 0), "proposed");
+  const history = readEventsAfter(ledgerDir, 0).filter(
+    ({ payload }) => payload?.proposalId === proposalId,
+  );
+  assert.equal(
+    history.some(
+      ({ type }) =>
+        type === "stage.approved" || type === "check.authorizationLost",
+    ),
+    false,
+  );
+  instrumented.IPAB_CLI_ENTRY = entry;
+  await approve();
+  assert.equal(deriveStageStatus(status(contested), 0), "approved");
+  console.log(
+    "Direct approval: checking rejected the early vote; a proof expiring while queued on the real ledger lock did not record a vote or block, and a fresh proof approved.",
   );
 }
 
@@ -768,7 +1209,9 @@ try {
     ],
   };
   const roots = {};
-  for (const name of process.argv.includes("--tower-only")
+  for (const name of supplementalOnly ||
+  reviewOnly ||
+  process.argv.includes("--tower-only")
     ? ["C"]
     : ["A", "B", "C", "X"]) {
     const directory = join(root, name);
@@ -781,7 +1224,20 @@ try {
     roots[name] = await persistIpabObject(directory);
     assert.deepEqual(await loadCheckBundle(roots[name]), plan);
   }
-  if (process.argv.includes("--tower-only")) {
+  if (supplementalOnly) {
+    const repo = join(import.meta.dirname, "..", "..");
+    const home = join(root, "silvermoon-home");
+    await mkdir(home);
+    await writeFile(join(home, "config.json"), '{"adapters":{}}');
+    process.env.SILVERMOON_CHECK_TRUST_ROOT = publicRoot;
+    const env = {
+      ...process.env,
+      SILVERMOON_HOME: home,
+      SILVERMOON_CHECK_TRUST_ROOT: publicRoot,
+    };
+    await cli("trust", "approve", roots.C);
+    await proveFormalInputErrors({ cid: roots.C, env, home, repo, root });
+  } else if (reviewOnly || process.argv.includes("--tower-only")) {
     await cli("trust", "approve", roots.C);
     await runRealTower(roots.C);
   } else {

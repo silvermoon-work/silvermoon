@@ -106,6 +106,15 @@ test("concurrent live Check appends return the same receipt without repeating th
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   };
+  if (packet.role === "arch") {
+    const declaration = ${JSON.stringify(join(root, "review-checks.json"))};
+    const item = { target: "later", slot: "worktree", key: "check", args: {} };
+    writeFileSync(declaration, JSON.stringify([item, item]));
+    const approval = result(worker("approve-stage", "--append-checks", declaration));
+    assert.deepEqual(result(worker("approve-stage", "--append-checks", declaration)), approval);
+    assert.equal(approval.proposalId, JSON.parse(readFileSync(${JSON.stringify(evidence)}, "utf8")).proposalId);
+    process.exit(0);
+  }
   const draft = result(worker("prepare-draft"));
   const declaration = join(draft.draftDir, "checks.json");
   writeFileSync(join(draft.deliverableDir, "index.md"), "Candidate.");
@@ -135,19 +144,15 @@ test("concurrent live Check appends return the same receipt without repeating th
     presetRef: "software-dev",
     skillRoot: join(import.meta.dirname, ".."),
   });
-  await setRoleModel({
-    ledgerDir,
-    harness: "receipt",
-    role: "dev",
-    model: "test",
-  });
+  for (const role of ["dev", "arch"])
+    await setRoleModel({ ledgerDir, harness: "receipt", role, model: "test" });
   const { id } = await createTask({
     ledgerDir,
     title: "Append",
     activate: true,
     towerJson: {
       stages: [
-        { id: "source", proposer: "dev", approvers: [] },
+        { id: "source", proposer: "dev", approvers: ["arch"] },
         {
           id: "later",
           proposer: "dev",
@@ -168,31 +173,48 @@ test("concurrent live Check appends return the same receipt without repeating th
       ([key]) => !key.startsWith("SILVERMOON_"),
     ),
   );
-  await promisify(execFile)(
-    process.execPath,
-    [
-      cli,
-      "run",
-      "--ledger",
-      ledgerDir,
-      "--adapter",
-      "receipt",
-      "--max-steps",
-      "1",
-      "--json",
-    ],
-    {
-      env: { ...env, SILVERMOON_HOME: home },
-      timeout: 60_000,
-      windowsHide: true,
-    },
-  );
-  const task = loadLedgerState(ledgerDir).tasks.get(id);
+  const run = () =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        cli,
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "receipt",
+        "--max-steps",
+        "1",
+        "--json",
+      ],
+      {
+        env: { ...env, SILVERMOON_HOME: home },
+        timeout: 60_000,
+        windowsHide: true,
+      },
+    );
+  const current = () => loadLedgerState(ledgerDir).tasks.get(id);
+  await run();
+  assert.equal(effectiveChecks(current(), 1).length, 0);
+  await run();
+  const task = current();
   const [source] = task.tower.stages;
   const receipt = JSON.parse(await readFile(evidence, "utf8"));
   assert.equal(source.proposals.length, 1);
-  assert.equal(source.currentConsensusId, receipt.proposalId);
-  assert.equal(effectiveChecks(task, 1).length, 1);
+  assert.notEqual(source.currentConsensusId, receipt.proposalId);
+  assert.equal(source.reviews.length, 1);
+  assert.equal(source.currentConsensusId, source.reviews[0].seq);
+  assert.deepEqual(
+    effectiveChecks(task, 1).map(({ source }) => [
+      source.role,
+      source.proposalId,
+      source.seq,
+    ]),
+    [
+      ["dev", receipt.proposalId, receipt.proposalId],
+      ["arch", receipt.proposalId, source.reviews[0].seq],
+    ],
+  );
 });
 
 test("preset business parameters are validated at task creation and first activation", async (t) => {

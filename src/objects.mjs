@@ -131,14 +131,14 @@ export async function stageObject(sourceDir, parent = tmpdir()) {
 export async function storeObject(
   ledgerDir,
   sourceDir,
-  { bundle = true } = {},
+  { bundle = true, signal } = {},
 ) {
   if (!readObjectIndex(ledgerDir))
     throw makeError(
       "OBJECT_MIGRATION_REQUIRED",
       "Run migrate-objects offline before publishing to this legacy ledger.",
     );
-  const cid = await persistIpabObject(sourceDir, { bundle });
+  const cid = await persistIpabObject(sourceDir, { bundle, signal });
   return { cid, objectDir: sourceDir };
 }
 
@@ -456,7 +456,12 @@ async function cachedObject(
   }
 }
 
-export async function resolveObject(ledgerDir, cid, { fresh = false } = {}) {
+export async function resolveObject(
+  ledgerDir,
+  cid,
+  { fresh = false, signal } = {},
+) {
+  signal?.throwIfAborted();
   const index = readObjectIndex(ledgerDir);
   if (!index) return resolveLocalObject(ledgerDir, cid);
   if (index.retained.has(cid)) {
@@ -471,9 +476,12 @@ export async function resolveObject(ledgerDir, cid, { fresh = false } = {}) {
     });
   }
   ipabInvocation();
-  return cachedObject(ledgerDir, cid, (tree) => checkoutIpabObject(cid, tree), {
-    fresh,
-  });
+  return cachedObject(
+    ledgerDir,
+    cid,
+    (tree) => checkoutIpabObject(cid, tree, { signal }),
+    { fresh },
+  );
 }
 
 export async function resolveBoundObject(

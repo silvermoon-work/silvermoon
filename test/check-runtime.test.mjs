@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { test } from "node:test";
 import { canonicalJson, parseCheckJson } from "../src/check-json.mjs";
+import { loadCheckBundle } from "../src/check-bundle.mjs";
 import { runCheckThread } from "../src/check-execution.mjs";
 import { createTrustObserver, readTrustPages } from "../src/check-trust.mjs";
 
@@ -82,7 +88,16 @@ test("worker faults cannot turn a frame into a verdict", async () => {
     ['console.error("unexpected");', "CHECK_THREAD_OUTPUT"],
     ["", "CHECK_THREAD_EXIT"],
     ["send('\"PASS\"'); send('\"PASS\"');", "CHECK_THREAD_FRAME"],
+    ["parentPort.postMessage({ json: '\"PASS\"' });", "CHECK_THREAD_FRAME"],
+    [
+      "port.postMessage({ json: '\"PASS\"', pid: process.pid, threadId: threadId + 1, isolated: true });",
+      "CHECK_THREAD_FRAME",
+    ],
     ["Promise.reject(new Error('fixture crash'));", "CHECK_THREAD_CRASH"],
+    [
+      "send('\"PASS\"'); throw new Error('fixture crash');",
+      "CHECK_THREAD_CRASH",
+    ],
     ["process.exitCode = 7;", "CHECK_THREAD_EXIT"],
     ["send('\"PASS\"'); process.exitCode = 7;", "CHECK_THREAD_EXIT"],
     ['send("x".repeat(257 * 1024));', "CHECK_THREAD_FRAME"],
@@ -98,10 +113,11 @@ test("worker faults cannot turn a frame into a verdict", async () => {
       "CHECK_RESPONSE_INVALID",
     ]),
   ]) {
-    const start = (data, transferList) =>
-      new Worker(
+    let worker;
+    const start = (data, transferList) => {
+      worker = new Worker(
         `
-      const {workerData:{port}, threadId} = require("node:worker_threads");
+      const {workerData:{port}, parentPort, threadId} = require("node:worker_threads");
       port.on("message", () => {
         function send(json) { port.postMessage({ json, pid: process.pid, threadId, isolated: true }); }
         ${payload}
@@ -116,7 +132,79 @@ test("worker faults cannot turn a frame into a verdict", async () => {
           stderr: true,
         },
       );
+      return worker;
+    };
     await assert.rejects(runCheckThread(plan, input([]), { start }), { code });
+    assert.equal(
+      worker.threadId,
+      -1,
+      `Thread exit not observed for ${payload}`,
+    );
+  }
+});
+
+test("oversized frames and unsupported interpreter or registry versions never start a thread", async () => {
+  const start = () => assert.fail("Invalid input started a worker");
+  await assert.rejects(
+    runCheckThread(plan, "x".repeat(1088 * 1024 + 1), { start }),
+    { code: "CHECK_INPUT_INVALID" },
+  );
+  const missingVersion = { ...plan };
+  delete missingVersion.version;
+  await assert.rejects(runCheckThread(missingVersion, input([]), { start }), {
+    code: "CHECK_PLAN_INVALID",
+  });
+  const unsupported = structuredClone(plan);
+  unsupported.checkpoints[0].rules[0].predicate = "fileExists@2";
+  await assert.rejects(runCheckThread(unsupported, input([]), { start }), {
+    code: "CHECK_RULE_INVALID",
+  });
+});
+
+test("Check Bundle deadlines cancel and reap stalled IPAB lookup and checkout", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sm-check-bundle-deadline-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
+  for (const operation of ["stat", "get"]) {
+    const marker = join(root, `${operation}.pid`);
+    const cli = join(root, `${operation}.mjs`);
+    await writeFile(
+      cli,
+      `
+import { writeFileSync } from "node:fs";
+const [command, operation, path] = process.argv.slice(process.argv.indexOf("fs", 2));
+if (command !== "fs") throw new Error("Unexpected IPAB request");
+if (operation === ${JSON.stringify(operation)}) {
+  writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+  setInterval(() => {}, 1000);
+} else if (operation === "stat") {
+  console.log(JSON.stringify({ path, cid: ${JSON.stringify(cid)} }));
+} else throw new Error("Unexpected IPAB operation");
+`,
+    );
+    const original = process.env.IPAB_CLI_ENTRY;
+    process.env.IPAB_CLI_ENTRY = cli;
+    try {
+      const deadline = new AbortController();
+      const bounded = AbortSignal.timeout(5000);
+      const signal = AbortSignal.any([deadline.signal, bounded]);
+      const pending = assert.rejects(loadCheckBundle(cid, { signal }), {
+        message: `Fixture ${operation} deadline`,
+        name: "TimeoutError",
+      });
+      void pending.catch(() => {});
+      while (!existsSync(marker) && !bounded.aborted) await setTimeout(10);
+      const pid = Number(await readFile(marker, "utf8"));
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      deadline.abort(
+        new DOMException(`Fixture ${operation} deadline`, "TimeoutError"),
+      );
+      await pending;
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    } finally {
+      if (original === undefined) delete process.env.IPAB_CLI_ENTRY;
+      else process.env.IPAB_CLI_ENTRY = original;
+    }
   }
 });
 
@@ -308,6 +396,8 @@ test("the Trust observer rejects signed decisions outside the exact authority an
     author,
     verdict,
     list,
+    evaluate,
+    signal,
   } = {}) => {
     const reader = {
       status: async () => ({
@@ -338,14 +428,16 @@ test("the Trust observer rejects signed decisions outside the exact authority an
             }),
           ],
         })),
-      evaluate: async () => ({
-        trusted: true,
-        epoch: "1",
-        barrier: "current",
-        ...verdict,
-      }),
+      evaluate:
+        evaluate ??
+        (async () => ({
+          trusted: true,
+          epoch: "1",
+          barrier: "current",
+          ...verdict,
+        })),
     };
-    return createTrustObserver(reader, cold.key)(cid);
+    return createTrustObserver(reader, cold.key)(cid, signal);
   };
   assert.equal((await fixture()).approvalCounter, decision.counter);
   for (const [options, code] of [
@@ -365,8 +457,35 @@ test("the Trust observer rejects signed decisions outside the exact authority an
     [{ vote: { epoch: "2" } }, "CHECK_TRUST_DECISION"],
     [{ vote: { barrier: "expired" } }, "CHECK_TRUST_EVIDENCE"],
     [{ verdict: { epoch: "2" } }, "CHECK_TRUST_DRIFT"],
+    [{ verdict: { requestId: "unrelated-operation" } }, "CHECK_TRUST_VERDICT"],
   ])
     await assert.rejects(fixture(options), { code });
+  let evaluationStarted = false;
+  const controller = new AbortController();
+  await assert.rejects(
+    fixture({
+      signal: controller.signal,
+      async evaluate(_cid, signal) {
+        evaluationStarted = true;
+        const deadline = setTimeout(10).then(() =>
+          controller.abort(
+            new DOMException("Fixture deadline", "TimeoutError"),
+          ),
+        );
+        try {
+          await setTimeout(1000, null, { signal });
+          assert.fail("Expired trust request returned");
+        } catch (error) {
+          if (error.name !== "AbortError") throw error;
+          signal.throwIfAborted();
+        } finally {
+          await deadline;
+        }
+      },
+    }),
+    { name: "TimeoutError" },
+  );
+  assert.equal(evaluationStarted, true);
 });
 
 test("Trust pagination fails closed on truncation, cursor loop, and resource limits", async () => {
