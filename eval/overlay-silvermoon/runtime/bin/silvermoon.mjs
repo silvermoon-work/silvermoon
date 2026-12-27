@@ -399,7 +399,12 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
   }
   if (builtin && (adapter === "codex" || adapter === "copilot" && !terminalReply))
     diagnose(lastAgentMessage);
-  return { ...part, diagnostic: { stale, blocked } };
+  return {
+    ...part,
+    // Keep evidence of a report even when conflicting values normalize to unknown.
+    modelUsageReported: finals.length > 0 || updates.length > 0 || turns.size > 0,
+    diagnostic: { stale, blocked }
+  };
 }
 
 // src/runner-session-usage.mjs
@@ -1010,7 +1015,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             let retrying = false;
             try {
               if (error) throw error;
-              const { diagnostic, ...usage2 } = collectUsage(
+              const { diagnostic, modelUsageReported, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
                 runRes.stderr,
@@ -1022,9 +1027,14 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
               const resumeAttempted = Boolean(claim.sessionId);
               const resumed = resumeAttempted && attempts.length === 0 && Boolean(control.sessionId);
               const normalExit = runRes.status === 0 && !runRes.signal && !runRes.error;
+              const noModelCall = control.beforeWork && !normalExit && runRes.exited && !runRes.signal && !runRes.error && !modelUsageReported;
+              if (control.beforeWork && modelUsageReported)
+                console.warn(
+                  "[SILVERMOON_RUNNER_SESSION:control] Usage contradicts the adapter's pre-work error."
+                );
               const nativeSession = adapterInfo.source === "builtin" && adapterInfo.id === "copilot" && profile;
               const currentFailure = control.failure || (resumeAttempted && attempts.length === 0 && !resumed ? "resume-failed" : null);
-              const part = control.beforeWork && !normalExit ? normalizeUsage(
+              const part = noModelCall ? normalizeUsage(
                 {
                   input_tokens: 0,
                   output_tokens: 0,
@@ -1051,7 +1061,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                 console.warn(
                   "[SILVERMOON_RUNNER_SESSION:control] Invalid adapter session control."
                 );
-              if (!fatalError && !drainingForPause && resumeAttempted && attempts.length === 1 && control.beforeWork && control.failure && !normalExit && runRes.exited && !runRes.signal && !runRes.error && !diagnostic.stale && !diagnostic.blocked) {
+              if (!fatalError && !drainingForPause && resumeAttempted && attempts.length === 1 && noModelCall && control.failure && !diagnostic.stale && !diagnostic.blocked) {
                 await withExclusiveLock(
                   getLedgerLockPath(ledgerDir),
                   async () => {
@@ -1135,7 +1145,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                 sessionId: classification.outcome === "completed" && normalExit && !currentFailure ? control.sessionId : null,
                 contextTelemetry: control.contextTelemetry,
                 matchedEvent: classification.matchedEvent,
-                failure: currentFailure || (control.contextTelemetry?.compactedByHarness ? "compacted" : null),
+                failure: currentFailure === "overflow" ? "overflow" : control.contextTelemetry?.compactedByHarness ? "compacted" : currentFailure,
                 reused: resumed,
                 copilotUsage: control.copilotUsage
               });

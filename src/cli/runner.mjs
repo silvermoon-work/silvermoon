@@ -403,7 +403,7 @@ export async function runRunnerCli(
             let retrying = false;
             try {
               if (error) throw error;
-              const { diagnostic, ...usage } = collectUsage(
+              const { diagnostic, modelUsageReported, ...usage } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
                 runRes.stderr,
@@ -421,6 +421,17 @@ export async function runRunnerCli(
                 Boolean(control.sessionId);
               const normalExit =
                 runRes.status === 0 && !runRes.signal && !runRes.error;
+              const noModelCall =
+                control.beforeWork &&
+                !normalExit &&
+                runRes.exited &&
+                !runRes.signal &&
+                !runRes.error &&
+                !modelUsageReported;
+              if (control.beforeWork && modelUsageReported)
+                console.warn(
+                  "[SILVERMOON_RUNNER_SESSION:control] Usage contradicts the adapter's pre-work error.",
+                );
               const nativeSession =
                 adapterInfo.source === "builtin" &&
                 adapterInfo.id === "copilot" &&
@@ -430,30 +441,29 @@ export async function runRunnerCli(
                 (resumeAttempted && attempts.length === 0 && !resumed
                   ? "resume-failed"
                   : null);
-              const part =
-                control.beforeWork && !normalExit
-                  ? normalizeUsage(
-                      {
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        cache_read_tokens: 0,
-                        billing_units: 0,
-                      },
-                      {
-                        source: "no-model-call",
-                        billingUnit: nativeSession
-                          ? premiumRequests
-                          : usage.billingUnit,
-                      },
-                    )
-                  : nativeSession
-                    ? resumeAttempted && attempts.length === 0
-                      ? differenceUsage(claim.priorUsage, control.copilotUsage)
-                      : normalizeUsage(control.copilotUsage?.usage, {
-                          source: "copilot.current-turn",
-                          billingUnit: premiumRequests,
-                        })
-                    : usage;
+              const part = noModelCall
+                ? normalizeUsage(
+                    {
+                      input_tokens: 0,
+                      output_tokens: 0,
+                      cache_read_tokens: 0,
+                      billing_units: 0,
+                    },
+                    {
+                      source: "no-model-call",
+                      billingUnit: nativeSession
+                        ? premiumRequests
+                        : usage.billingUnit,
+                    },
+                  )
+                : nativeSession
+                  ? resumeAttempted && attempts.length === 0
+                    ? differenceUsage(claim.priorUsage, control.copilotUsage)
+                    : normalizeUsage(control.copilotUsage?.usage, {
+                        source: "copilot.current-turn",
+                        billingUnit: premiumRequests,
+                      })
+                  : usage;
               attempts.push({
                 index: attempts.length,
                 outcome: currentFailure
@@ -475,12 +485,8 @@ export async function runRunnerCli(
                 !drainingForPause &&
                 resumeAttempted &&
                 attempts.length === 1 &&
-                control.beforeWork &&
+                noModelCall &&
                 control.failure &&
-                !normalExit &&
-                runRes.exited &&
-                !runRes.signal &&
-                !runRes.error &&
                 !diagnostic.stale &&
                 !diagnostic.blocked
               ) {
@@ -585,10 +591,11 @@ export async function runRunnerCli(
                 contextTelemetry: control.contextTelemetry,
                 matchedEvent: classification.matchedEvent,
                 failure:
-                  currentFailure ||
-                  (control.contextTelemetry?.compactedByHarness
-                    ? "compacted"
-                    : null),
+                  currentFailure === "overflow"
+                    ? "overflow"
+                    : control.contextTelemetry?.compactedByHarness
+                      ? "compacted"
+                      : currentFailure,
                 reused: resumed,
                 copilotUsage: control.copilotUsage,
               });

@@ -138,6 +138,41 @@ test("control frames bind to one attempt and fail closed on mismatches or allege
   });
 });
 
+test("compact survives malformed window numbers and later malformed frames", () => {
+  const confirmation = { kind: "session", state: "resumed", sessionId: id };
+  for (const contextTelemetry of [
+    { compactedByHarness: true, contextWindow: 0 },
+    { compactedByHarness: true, lastContextTokens: -1 },
+    { compactedByHarness: true, lastContextTokens: 1.5 },
+  ]) {
+    const control = sessionControl(pkt, performance.now());
+    control.push(frame({ kind: "context", contextTelemetry }));
+    control.push(frame(confirmation));
+    assert.deepEqual(control.close(), {
+      sessionId: id,
+      contextTelemetry: { compactedByHarness: true },
+    });
+    control.push(frame(confirmation));
+    assert.deepEqual(control.close(), {
+      invalid: true,
+      contextTelemetry: { compactedByHarness: true },
+    });
+  }
+  const missingFinal = sessionControl(pkt, performance.now());
+  missingFinal.push(
+    frame({
+      kind: "context",
+      contextTelemetry: { lastContextTokens: 300, contextWindow: 400 },
+    }),
+  );
+  missingFinal.push(frame({ kind: "context", contextTelemetry: {} }));
+  missingFinal.push(frame(confirmation));
+  assert.deepEqual(missingFinal.close(), {
+    sessionId: id,
+    contextTelemetry: undefined,
+  });
+});
+
 test("hot prompt refreshes authority, changed context and directive removals without cold background", () => {
   const previous = {
     ...pkt,
@@ -196,6 +231,28 @@ test("hot prompt refreshes authority, changed context and directive removals wit
     prompt,
     /Frozen initial background|Only old focus|Obsolete text|Unchanged directive|Ignore pending-only/,
   );
+  const updated = composeDispatchPrompt({
+    ...hot,
+    activeDirectives: [
+      { ...hot.activeDirectives[0], text: "Updated directive" },
+      { id: "added", text: "New directive" },
+    ],
+  });
+  assert.match(updated, /Updated directive/);
+  assert.match(updated, /New directive/);
+  assert.match(
+    updated,
+    /Removed or no longer applicable directive IDs: \["retired","pending"\]/,
+  );
+  const cleared = composeDispatchPrompt({ ...hot, activeDirectives: [] });
+  assert.match(
+    cleared,
+    /Current effective directive IDs \(replace prior set\): \[\]/,
+  );
+  assert.match(
+    cleared,
+    /Removed or no longer applicable directive IDs: \["retired","keep","pending"\]/,
+  );
 });
 
 test("native Copilot session and first output require the current turn, not history or tools", () => {
@@ -235,6 +292,86 @@ test("native Copilot session and first output require the current turn, not hist
     { kind: "first-output" },
     { kind: "session", state: "resumed", sessionId: id },
   ]);
+});
+
+test("native compact and overflow before the current user message are independent of first output", () => {
+  const compact = {
+    type: "session.compaction_complete",
+    data: { success: true },
+  };
+  const overflow = {
+    type: "session.error",
+    data: { code: "context_length_exceeded" },
+  };
+  for (const [before, after, expected, confirmed] of [
+    [
+      [compact],
+      [],
+      [{ kind: "context", contextTelemetry: { compactedByHarness: true } }],
+      true,
+    ],
+    [
+      [overflow],
+      [],
+      [{ kind: "error", code: "overflow", beforeWork: false }],
+      true,
+    ],
+    [
+      [{ ...compact, timestamp: "2000-01-01T00:00:00Z" }],
+      [{ ...overflow, data: { ...overflow.data, turnId: "old" } }],
+      [],
+      true,
+    ],
+    [
+      [
+        {
+          type: "user.message",
+          data: { content: "Old prompt", turnId: "old" },
+        },
+        compact,
+      ],
+      [],
+      [],
+      false,
+    ],
+    [
+      [
+        {
+          type: "user.message",
+          data: { content: "Old prompt", turnId: "old" },
+        },
+        { ...compact, data: { ...compact.data, turnId: "old" } },
+      ],
+      [],
+      [],
+      true,
+    ],
+  ]) {
+    const seen = [];
+    const parser = copilotSessionEvents(pkt, "Current prompt", (frame) =>
+      seen.push(frame),
+    );
+    for (const event of [
+      compact, // Before the trusted native session boundary.
+      { type: "session.resume", data: { alreadyInUse: false } },
+      ...before,
+      {
+        type: "user.message",
+        data: { content: "Current prompt", turnId: "now" },
+      },
+      { type: "model.call_start", data: { turnId: "now" } },
+      ...after,
+      { type: "result", sessionId: id },
+    ])
+      parser.line(JSON.stringify(event));
+    parser.close();
+    assert.deepEqual(seen, [
+      ...expected,
+      ...(confirmed
+        ? [{ kind: "session", state: "resumed", sessionId: id }]
+        : []),
+    ]);
+  }
 });
 
 test("cumulative deltas use verified domains and eval weights comparable dispatches, not attempts", () => {

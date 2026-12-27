@@ -132,16 +132,17 @@ export function readCopilotUsage(path) {
 }
 
 export function copilotSessionEvents(pkt, prompt, emit) {
+  const startedAt = Date.now();
   let sessionEvent;
   let userTurn;
+  let observedTurn;
+  const safetyEvents = [];
   let hasOutput = false;
   let modelStarted = false;
   let invalid = false;
   let result;
   let resultSeen = false;
   let messageIds = new Set();
-  let compacted = false;
-  let overflow = false;
   return {
     line(line) {
       if (line.length > 1024 * 1024 || !line.startsWith("{")) return;
@@ -156,13 +157,10 @@ export function copilotSessionEvents(pkt, prompt, emit) {
       if (event?.type === "user.message") {
         // The native root message can carry parentAgentTaskId. Its exact
         // prompt contains this dispatch ID, so historical messages cannot match.
-        if (
-          sessionEvent &&
-          !invalid &&
-          data?.content === prompt.trimEnd() &&
-          typeof data.turnId === "string"
-        )
-          userTurn = data.turnId;
+        if (sessionEvent && !invalid && typeof data?.turnId === "string") {
+          observedTurn = data.turnId;
+          if (data.content === prompt.trimEnd()) userTurn = data.turnId;
+        }
         return;
       }
       if (
@@ -189,7 +187,32 @@ export function copilotSessionEvents(pkt, prompt, emit) {
         return;
       }
       if (!sessionEvent || invalid) return;
-      if (!userTurn) return;
+      const safety =
+        event.type === "session.compaction_complete" && data?.success === true
+          ? "compacted"
+          : event.type === "session.error" &&
+              (data?.code === "context_length_exceeded" ||
+                data?.errorType === "context_length_exceeded")
+            ? "overflow"
+            : null;
+      if (safety) {
+        const timestamp = Date.parse(event.timestamp);
+        if (Number.isFinite(timestamp) && timestamp < startedAt) return;
+        if (safetyEvents.length >= 16) {
+          invalid = true;
+          return;
+        }
+        safetyEvents.push({
+          reason: safety,
+          turnId: data.turnId,
+          ambiguous:
+            observedTurn &&
+            observedTurn !== userTurn &&
+            !Number.isFinite(timestamp),
+        });
+        return;
+      }
+      if (!userTurn || observedTurn !== userTurn) return;
       if (event.type === "model.call_start" && data?.turnId === userTurn) {
         modelStarted = true;
         messageIds = new Set();
@@ -211,17 +234,6 @@ export function copilotSessionEvents(pkt, prompt, emit) {
         hasOutput = true;
         emit({ kind: "first-output" });
       }
-      if (
-        event.type === "session.compaction_complete" &&
-        data?.success === true
-      )
-        compacted = true;
-      if (
-        event.type === "session.error" &&
-        (data?.code === "context_length_exceeded" ||
-          data?.errorType === "context_length_exceeded")
-      )
-        overflow = true;
       if (event.type === "result") {
         if (resultSeen) invalid = true;
         resultSeen = true;
@@ -229,9 +241,18 @@ export function copilotSessionEvents(pkt, prompt, emit) {
       }
     },
     close(copilotUsage) {
-      if (overflow)
+      const reasons = new Set();
+      for (const { reason, turnId, ambiguous } of safetyEvents) {
+        if (turnId && userTurn && turnId !== userTurn) continue;
+        if (ambiguous && !(userTurn && turnId === userTurn)) {
+          invalid = true;
+          continue;
+        }
+        reasons.add(reason);
+      }
+      if (reasons.has("overflow"))
         emit({ kind: "error", code: "overflow", beforeWork: false });
-      if (compacted)
+      if (reasons.has("compacted"))
         emit({
           kind: "context",
           contextTelemetry: { compactedByHarness: true },

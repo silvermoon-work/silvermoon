@@ -72,8 +72,7 @@ export function sessionControl(pkt, startedAt, copilot = false) {
         else {
           const compacted =
             control.contextTelemetry?.compactedByHarness ||
-            (validContextTelemetry(raw.contextTelemetry) &&
-              raw.contextTelemetry.compactedByHarness);
+            raw.contextTelemetry?.compactedByHarness === true;
           control.contextTelemetry = compacted
             ? { compactedByHarness: true }
             : undefined;
@@ -119,7 +118,16 @@ export function sessionControl(pkt, startedAt, copilot = false) {
       invalid = true;
     },
     close() {
-      if (invalid || pending !== "") control = { invalid: true };
+      if (invalid || pending !== "") {
+        // Later malformed frames cannot undo an already attributed safety signal.
+        return {
+          invalid: true,
+          ...(control.failure === "overflow" && { failure: "overflow" }),
+          ...(control.contextTelemetry?.compactedByHarness && {
+            contextTelemetry: { compactedByHarness: true },
+          }),
+        };
+      }
       return control;
     },
   };

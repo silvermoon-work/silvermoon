@@ -29,6 +29,9 @@ export const sessionIdPattern =
 const digest = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const hashPattern = /^[0-9a-f]{64}$/;
+const isHash = (value) => typeof value === "string" && hashPattern.test(value);
+const isRecord = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 const limit = 64 * 1024;
 const verifiedWindowsDirectories = new Map();
 const matchResult = (event, pkt) =>
@@ -232,7 +235,7 @@ function localRoot(create, excluded) {
 
 function readSlot(path) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return null;
+  if (!stat) return undefined;
   if (
     !stat.isFile() ||
     stat.nlink !== 1 ||
@@ -269,10 +272,38 @@ const invalidReasons = new Set([
   "overflow",
 ]);
 
+function validBaseline(baseline) {
+  const hashes = ["contract", "description", "references"];
+  if (
+    !isRecord(baseline) ||
+    Object.keys(baseline).length !== hashes.length + 2 ||
+    !hashes.every((name) => isHash(baseline[name])) ||
+    !Array.isArray(baseline.directives) ||
+    !isRecord(baseline.directiveDigests)
+  )
+    return false;
+  const ids = new Set(baseline.directives);
+  return (
+    ids.size === baseline.directives.length &&
+    ids.size === Object.keys(baseline.directiveDigests).length &&
+    [...ids].every(
+      (id) =>
+        typeof id === "string" &&
+        id.length > 0 &&
+        Object.hasOwn(baseline.directiveDigests, id) &&
+        isHash(baseline.directiveDigests[id]),
+    )
+  );
+}
+
 function validatedSlot(raw, key) {
-  if (!raw) return null;
-  if (raw.v === 1 && raw.key === key) {
-    if (raw.kind === "claimed" && sessionIdPattern.test(raw.generation))
+  if (raw === undefined) return null;
+  if (isRecord(raw) && raw.v === 1 && raw.key === key) {
+    if (
+      raw.kind === "claimed" &&
+      typeof raw.generation === "string" &&
+      sessionIdPattern.test(raw.generation)
+    )
       return raw;
     if (raw.kind === "invalid" && invalidReasons.has(raw.reason)) return raw;
     if (
@@ -280,9 +311,7 @@ function validatedSlot(raw, key) {
       ["harness", "model", "roleCid"].every(
         (name) => typeof raw[name] === "string",
       ) &&
-      ["workspace", "profile", "anchor"].every((name) =>
-        hashPattern.test(raw[name]),
-      ) &&
+      ["workspace", "profile", "anchor"].every((name) => isHash(raw[name])) &&
       Number.isSafeInteger(raw.anchorSeq) &&
       raw.anchorSeq > 0 &&
       typeof raw.sessionId === "string" &&
@@ -294,16 +323,7 @@ function validatedSlot(raw, key) {
       typeof raw.lastStageId === "string" &&
       (raw.contextTelemetry === undefined ||
         validContextTelemetry(raw.contextTelemetry)) &&
-      Array.isArray(raw.baseline?.directives) &&
-      raw.baseline.directiveDigests &&
-      raw.baseline.directives.every(
-        (id) =>
-          typeof id === "string" &&
-          hashPattern.test(raw.baseline.directiveDigests[id]),
-      ) &&
-      ["contract", "description", "references"].every((name) =>
-        hashPattern.test(raw.baseline[name]),
-      )
+      validBaseline(raw.baseline)
     )
       return raw;
   }
@@ -496,9 +516,13 @@ export function openRunnerSessions({ ledgerDir, storage, state, policy }) {
             copilotUsage,
           }) {
             try {
+              const owner =
+                localRoot(false, exclusions) === root &&
+                validatedSlot(readSlot(path), key);
               if (
-                localRoot(false, exclusions) !== root ||
-                readSlot(path)?.generation !== generation
+                !owner ||
+                owner.kind !== "claimed" ||
+                owner.generation !== generation
               )
                 throw new Error("Session ownership changed");
               if (
