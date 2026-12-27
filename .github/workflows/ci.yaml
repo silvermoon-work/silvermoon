@@ -14,7 +14,8 @@ jobs:
   check:
     name: Quality default
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Process-heavy Runner integration tests can exceed 15 minutes on hosted runners.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -29,7 +30,7 @@ jobs:
   compatibility:
     name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
