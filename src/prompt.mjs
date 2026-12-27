@@ -1,3 +1,34 @@
+import { createHash } from "node:crypto";
+import { discoverRoleSkills, formatRoleSkillIssue } from "./role-skills.mjs";
+
+function digest(value) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+export function dispatchPromptBaseline(pkt) {
+  const directives = pkt.activeDirectives ?? [];
+  return {
+    directives: directives.map((d) => d.id),
+    directiveDigests: Object.fromEntries(
+      directives.map((d) => [d.id, digest([d.text, d.scope, d.role, d.seq])]),
+    ),
+    contract: digest([pkt.stageId, pkt.action, pkt.stageContract]),
+    description: digest([
+      pkt.taskTitle,
+      pkt.taskDescription,
+      pkt.taskReadmePath,
+    ]),
+    references: digest([
+      pkt.workerProtocolPath,
+      pkt.roleObjectPath,
+      pkt.contextPath,
+      pkt.wikiPath,
+      pkt.wikiCid,
+      pkt.attachmentPaths,
+    ]),
+  };
+}
+
 /**
  * Tiered prompt composition shared by all harness adapters (`adapters/{copilot,codex,claude}.mjs`).
  *
@@ -7,7 +38,14 @@
  */
 export function composeDispatchPrompt(pkt) {
   const lines = [];
+  const prior =
+    pkt.session?.mode === "resume" ? pkt.session.delta.baseline : null;
+  const current = prior ? dispatchPromptBaseline(pkt) : null;
 
+  if (prior)
+    lines.push(
+      "These instructions and authorizations replace all prior dispatch instructions and authorizations. History is context only.",
+    );
   lines.push(
     `[${pkt.role}] ${pkt.action} ${pkt.stageId} #${pkt.taskId}${pkt.taskTitle ? `: ${pkt.taskTitle}` : ""}`,
   );
@@ -16,7 +54,10 @@ export function composeDispatchPrompt(pkt) {
   );
 
   // --- Task Description (Tier 1) ---
-  if (pkt.taskDescription) {
+  if (
+    (!prior || prior.description !== current.description) &&
+    pkt.taskDescription
+  ) {
     lines.push("## Task Description");
     if (pkt.taskDescription.length <= 1500) {
       lines.push(pkt.taskDescription);
@@ -25,6 +66,8 @@ export function composeDispatchPrompt(pkt) {
         `${pkt.taskDescription.slice(0, 1500)}...\n(Truncated — read full description at: ${pkt.taskReadmePath || "task README.md"})`,
       );
     }
+  } else if (prior && prior.description !== current.description) {
+    lines.push("Current task description: none.");
   }
 
   // --- Tier 1: Mandatory Inline ---
@@ -32,6 +75,12 @@ export function composeDispatchPrompt(pkt) {
   lines.push(
     `- **Action**: \`${pkt.action}\` stage \`${pkt.stageId}\` (${pkt.stageLabel || pkt.stageId})`,
   );
+  if (prior || pkt.action === "review") {
+    lines.push(
+      `- **Current scope**: roleCid=${pkt.roleCid ?? "null"}, expectedProposalId=${pkt.expectedProposalId ?? "null"}, expectedUpstreamConsensusId=${pkt.expectedUpstreamConsensusId ?? "null"}`,
+      `- **Current artifact${pkt.action === "propose" ? " (rework reference only; not an approval target)" : ""}**: cid=${pkt.currentArtifactCid ?? "null"}, path=${pkt.currentDeliverablePath ?? "null"}`,
+    );
+  }
   if (pkt.action === "review" && pkt.expectedProposalId) {
     lines.push(
       `- **Proposal to Review**: proposalId=${pkt.expectedProposalId}, artifactCid=${pkt.currentArtifactCid || "unknown"}`,
@@ -41,7 +90,15 @@ export function composeDispatchPrompt(pkt) {
     }
   }
   const contract = pkt.stageContract || {};
-  if (pkt.action === "propose") {
+  if (prior && prior.contract === current.contract) {
+    lines.push(
+      "Stage contract unchanged for this action; the prior matching contract remains in force.",
+    );
+  } else if (pkt.action === "propose") {
+    if (prior)
+      lines.push(
+        "The following contract replaces all earlier stage instructions, inputs and output requirements.",
+      );
     if (Array.isArray(contract.inputs) && contract.inputs.length > 0) {
       lines.push(`- **Inputs**: ${contract.inputs.join(", ")}`);
     }
@@ -51,7 +108,12 @@ export function composeDispatchPrompt(pkt) {
     if (contract.output) {
       lines.push(`- **Expected Output**: ${contract.output}`);
     }
+    if (prior) lines.push("Review focus: none for this action.");
   } else {
+    if (prior)
+      lines.push(
+        "The following contract replaces all earlier review instructions and focus.",
+      );
     if (contract.instructions) {
       lines.push(`- **Review Instructions**: ${contract.instructions}`);
     }
@@ -64,6 +126,8 @@ export function composeDispatchPrompt(pkt) {
       if (typeof focus === "string" && focus.trim()) {
         lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
       }
+    } else if (prior) {
+      lines.push("Review focus: none.");
     }
   }
 
@@ -82,8 +146,11 @@ export function composeDispatchPrompt(pkt) {
   if (pkt.action === "propose") {
     lines.push(
       `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`,
-      "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available.",
     );
+    if (!prior)
+      lines.push(
+        "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available.",
+      );
   } else {
     lines.push(
       `- **Submit Review**: run \`approve-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} [--comment <file|->]\` OR \`reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} --reason <file|->\`.`,
@@ -91,27 +158,47 @@ export function composeDispatchPrompt(pkt) {
   }
   lines.push(
     `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`,
-    "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
-    `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
   );
-  lines.push(
-    [
-      "```powershell",
-      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-      "@'",
-      "Preserve `backticks`, $var, and multiline **Markdown**.",
-      `'@ | node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason -`,
-      "```",
-    ].join("\n"),
-  );
+  if (!prior)
+    lines.push(
+      "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
+      `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) — never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`,
+    );
+  if (!prior)
+    lines.push(
+      [
+        "```powershell",
+        "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+        "@'",
+        "Preserve `backticks`, $var, and multiline **Markdown**.",
+        `'@ | node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason -`,
+        "```",
+      ].join("\n"),
+    );
 
-  const directives = pkt.activeDirectives ?? pkt.pendingDirectives;
-  if (Array.isArray(directives) && directives.length > 0) {
+  const directives =
+    pkt.activeDirectives ?? (prior ? [] : pkt.pendingDirectives);
+  if (prior || (Array.isArray(directives) && directives.length > 0)) {
     lines.push("## 3. Directives (MUST follow)");
     lines.push(
       "Follow both [NEW] (not yet acknowledged) and [ACTIVE] (acknowledged and still in effect) directives.",
     );
-    for (const d of directives) {
+    if (prior) {
+      const retired = prior.directives.filter(
+        (id) => !current.directives.includes(id),
+      );
+      lines.push(
+        `- Current effective directive IDs (replace prior set): ${JSON.stringify(current.directives)}`,
+        `- Removed or no longer applicable directive IDs: ${JSON.stringify(retired)}`,
+      );
+    }
+    for (const d of directives ?? []) {
+      if (
+        prior &&
+        d.acknowledged &&
+        prior.directiveDigests[d.id] === current.directiveDigests[d.id]
+      )
+        continue;
       const label = d.acknowledged ? "ACTIVE" : "NEW";
       lines.push(
         `- [${label}] seq=${d.seq} ${d.id} scope=${d.scope}${d.role ? ` role=${d.role}` : ""}: ${d.text}`,
@@ -123,7 +210,11 @@ export function composeDispatchPrompt(pkt) {
   }
 
   // --- Tier 2: Inline Summary ---
-  if (Array.isArray(pkt.towerRoadmap) && pkt.towerRoadmap.length > 0) {
+  if (
+    !prior &&
+    Array.isArray(pkt.towerRoadmap) &&
+    pkt.towerRoadmap.length > 0
+  ) {
     lines.push("## 4. Tower Roadmap");
     for (const s of pkt.towerRoadmap) {
       lines.push(
@@ -141,16 +232,16 @@ export function composeDispatchPrompt(pkt) {
     if (pkt.upstreamArtifact.summary) {
       lines.push(`- Summary: ${pkt.upstreamArtifact.summary}`);
     }
-  }
+  } else if (prior) lines.push("Immediate upstream consensus: null.");
 
   if (pkt.rejectionReason) {
     lines.push("## 6. Previous Rejection Reason to Address");
     lines.push(pkt.rejectionReason);
-  }
+  } else if (prior) lines.push("Current rejection reason: null.");
   if (pkt.latestReopen) {
     lines.push("### Master reopen record (ledger data)");
     lines.push(JSON.stringify(pkt.latestReopen));
-  }
+  } else if (prior) lines.push("Current reopen record: null.");
   if (pkt.comparisons?.length) {
     lines.push("", "## Version Comparisons");
     const statuses = {
@@ -181,7 +272,22 @@ export function composeDispatchPrompt(pkt) {
   }
 
   // --- Tier 3: On-Demand Paths Only ---
+  lines.push(
+    prior
+      ? `Use \`worker show-task --task ${pkt.taskId}\` for current tower, prior proposal/CID and all relevant unresolved reviews. Maintain the structured role note using commit-context CAS.`
+      : `Cold start: first read the role context note below if present, then reconcile it with \`worker show-task --task ${pkt.taskId}\`, current proposal and feedback, and current upstream and dispatch. Missing or unreadable notes do not block work; report a damaged note without copying its contents. Current ledger and dispatch override stale notes. Preserve current state, decisions and rationale, overrides, unresolved feedback, evidence paths/CIDs and next actions in a note of at most 60 lines; update it via commit-context CAS.`,
+  );
+  if (prior && pkt.session.delta.nearLimit)
+    lines.push(
+      "This session is near its dispatch limit. Prioritize updating the structured handoff note in this turn.",
+    );
+  if (prior && prior.references === current.references)
+    return lines.join("\n\n");
   lines.push("## 7. On-Demand Reference Paths (read as needed)");
+  if (prior)
+    lines.push(
+      "These references replace prior paths. An absent reference is no longer applicable.",
+    );
   if (pkt.workerProtocolPath) {
     lines.push(`- **Worker Protocol**: ${pkt.workerProtocolPath}`);
   }
@@ -203,6 +309,7 @@ export function composeDispatchPrompt(pkt) {
     }
   }
 
+  if (prior) return lines.join("\n\n");
   const { entries, issues } = discoverRoleSkills(pkt);
   for (const issue of issues) console.warn(formatRoleSkillIssue(issue));
   if (entries.length) {
@@ -220,7 +327,6 @@ export function composeDispatchPrompt(pkt) {
 
   return lines.join("\n\n");
 }
-import { discoverRoleSkills, formatRoleSkillIssue } from "./role-skills.mjs";
 
 function inlineCode(value) {
   const fence = "`".repeat(

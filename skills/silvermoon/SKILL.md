@@ -70,6 +70,12 @@ dual-loop Runner (`silvermoon run`).
      registered custom ID) to `next-action`, `show-status`, and
      `silvermoon run`.
 
+Runner may retain a verified local harness session per task and role. Ordinary
+`reopen-stage` renews dispatch authority but preserves a compatible session. To
+discard one explicitly, stop the owner and start `run` with
+`--reset-session <taskId>:<role>`. Use `--session-mode off` for a cold baseline.
+The current ledger and structured role note remain the cold-start source.
+
 ## Quick Workflow
 
 0. **Device & environment readiness check (read-only)**:

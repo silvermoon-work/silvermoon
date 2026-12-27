@@ -1413,16 +1413,16 @@ var require_stringifyString = __commonJS({
     function lineLengthOverLimit(str, lineWidth, indentLength) {
       if (!lineWidth || lineWidth < 0)
         return false;
-      const limit2 = lineWidth - indentLength;
+      const limit3 = lineWidth - indentLength;
       const strLen = str.length;
-      if (strLen <= limit2)
+      if (strLen <= limit3)
         return false;
       for (let i = 0, start = 0; i < strLen; ++i) {
         if (str[i] === "\n") {
-          if (i - start > limit2)
+          if (i - start > limit3)
             return true;
           start = i + 1;
-          if (strLen - start <= limit2)
+          if (strLen - start <= limit3)
             return false;
         }
       }
@@ -4265,10 +4265,10 @@ var require_resolve_block_map = __commonJS({
       let offset = bm.offset;
       let commentEnd = null;
       for (const collItem of bm.items) {
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const keyProps = resolveProps.resolveProps(start, {
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: bm.indent,
@@ -4282,7 +4282,7 @@ var require_resolve_block_map = __commonJS({
             else if ("indent" in key && key.indent !== bm.indent)
               onError(offset, "BAD_INDENT", startColMsg);
           }
-          if (!keyProps.anchor && !keyProps.tag && !sep2) {
+          if (!keyProps.anchor && !keyProps.tag && !sep3) {
             commentEnd = keyProps.end;
             if (keyProps.comment) {
               if (map.comment)
@@ -4306,7 +4306,7 @@ var require_resolve_block_map = __commonJS({
         ctx.atKey = false;
         if (utilMapIncludes.mapIncludes(ctx, map.items, keyNode))
           onError(keyStart, "DUPLICATE_KEY", "Map keys must be unique");
-        const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+        const valueProps = resolveProps.resolveProps(sep3 ?? [], {
           indicator: "map-value-ind",
           next: value,
           offset: keyNode.range[2],
@@ -4322,7 +4322,7 @@ var require_resolve_block_map = __commonJS({
             if (ctx.options.strict && keyProps.start < valueProps.found.offset - 1024)
               onError(keyNode.range, "KEY_OVER_1024_CHARS", "The : indicator must be at most 1024 chars after the start of an implicit block mapping key");
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep2, null, valueProps, onError);
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep3, null, valueProps, onError);
           if (ctx.schema.compat)
             utilFlowIndentCheck.flowIndentCheck(bm.indent, value, onError);
           offset = valueNode.range[2];
@@ -4413,7 +4413,7 @@ var require_resolve_end = __commonJS({
       let comment = "";
       if (end) {
         let hasSpace = false;
-        let sep2 = "";
+        let sep3 = "";
         for (const token of end) {
           const { source, type } = token;
           switch (type) {
@@ -4427,13 +4427,13 @@ var require_resolve_end = __commonJS({
               if (!comment)
                 comment = cb;
               else
-                comment += sep2 + cb;
-              sep2 = "";
+                comment += sep3 + cb;
+              sep3 = "";
               break;
             }
             case "newline":
               if (comment)
-                sep2 += source;
+                sep3 += source;
               hasSpace = true;
               break;
             default:
@@ -4476,18 +4476,18 @@ var require_resolve_flow_collection = __commonJS({
       let offset = fc.offset + fc.start.source.length;
       for (let i = 0; i < fc.items.length; ++i) {
         const collItem = fc.items[i];
-        const { start, key, sep: sep2, value } = collItem;
+        const { start, key, sep: sep3, value } = collItem;
         const props = resolveProps.resolveProps(start, {
           flow: fcName,
           indicator: "explicit-key-ind",
-          next: key ?? sep2?.[0],
+          next: key ?? sep3?.[0],
           offset,
           onError,
           parentIndent: fc.indent,
           startOnNewline: false
         });
         if (!props.found) {
-          if (!props.anchor && !props.tag && !sep2 && !value) {
+          if (!props.anchor && !props.tag && !sep3 && !value) {
             if (i === 0 && props.comma)
               onError(props.comma, "UNEXPECTED_TOKEN", `Unexpected , in ${fcName}`);
             else if (i < fc.items.length - 1)
@@ -4541,8 +4541,8 @@ var require_resolve_flow_collection = __commonJS({
             }
           }
         }
-        if (!isMap2 && !sep2 && !props.found) {
-          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep2, null, props, onError);
+        if (!isMap2 && !sep3 && !props.found) {
+          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep3, null, props, onError);
           coll.items.push(valueNode);
           offset = valueNode.range[2];
           if (isBlock(value))
@@ -4554,7 +4554,7 @@ var require_resolve_flow_collection = __commonJS({
           if (isBlock(key))
             onError(keyNode.range, "BLOCK_IN_FLOW", blockMsg);
           ctx.atKey = false;
-          const valueProps = resolveProps.resolveProps(sep2 ?? [], {
+          const valueProps = resolveProps.resolveProps(sep3 ?? [], {
             flow: fcName,
             indicator: "map-value-ind",
             next: value,
@@ -4565,8 +4565,8 @@ var require_resolve_flow_collection = __commonJS({
           });
           if (valueProps.found) {
             if (!isMap2 && !props.found && ctx.options.strict) {
-              if (sep2)
-                for (const st of sep2) {
+              if (sep3)
+                for (const st of sep3) {
                   if (st === valueProps.found)
                     break;
                   if (st.type === "newline") {
@@ -4583,7 +4583,7 @@ var require_resolve_flow_collection = __commonJS({
             else
               onError(valueProps.start, "MISSING_CHAR", `Missing , or : between ${fcName} items`);
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep2, null, valueProps, onError) : null;
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep3, null, valueProps, onError) : null;
           if (valueNode) {
             if (isBlock(value))
               onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg);
@@ -4763,7 +4763,7 @@ var require_resolve_block_scalar = __commonJS({
           chompStart = i + 1;
       }
       let value = "";
-      let sep2 = "";
+      let sep3 = "";
       let prevMoreIndented = false;
       for (let i = 0; i < contentStart; ++i)
         value += lines[i][0].slice(trimIndent) + "\n";
@@ -4780,24 +4780,24 @@ var require_resolve_block_scalar = __commonJS({
           indent = "";
         }
         if (type === Scalar.Scalar.BLOCK_LITERAL) {
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
         } else if (indent.length > trimIndent || content[0] === "	") {
-          if (sep2 === " ")
-            sep2 = "\n";
-          else if (!prevMoreIndented && sep2 === "\n")
-            sep2 = "\n\n";
-          value += sep2 + indent.slice(trimIndent) + content;
-          sep2 = "\n";
+          if (sep3 === " ")
+            sep3 = "\n";
+          else if (!prevMoreIndented && sep3 === "\n")
+            sep3 = "\n\n";
+          value += sep3 + indent.slice(trimIndent) + content;
+          sep3 = "\n";
           prevMoreIndented = true;
         } else if (content === "") {
-          if (sep2 === "\n")
+          if (sep3 === "\n")
             value += "\n";
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          value += sep2 + content;
-          sep2 = " ";
+          value += sep3 + content;
+          sep3 = " ";
           prevMoreIndented = false;
         }
       }
@@ -4980,25 +4980,25 @@ var require_resolve_flow_scalar = __commonJS({
         trimBoth = /^[ \t]+|[ \t]+$/g;
       }
       let res = match[1].replace(trimEnd, "");
-      let sep2 = " ";
+      let sep3 = " ";
       let pos = line.lastIndex;
       while (match = line.exec(source)) {
         const lm = match[1].replace(trimBoth, "");
         if (lm === "") {
-          if (sep2 === "\n")
-            res += sep2;
+          if (sep3 === "\n")
+            res += sep3;
           else
-            sep2 = "\n";
+            sep3 = "\n";
         } else {
-          res += sep2 + lm;
-          sep2 = " ";
+          res += sep3 + lm;
+          sep3 = " ";
         }
         pos = line.lastIndex;
       }
       const last = /[ \t]*(.*)/sy;
       last.lastIndex = pos;
       match = last.exec(source);
-      return res + sep2 + (match?.[1] ?? "");
+      return res + sep3 + (match?.[1] ?? "");
     }
     function doubleQuotedValue(source, onError) {
       let res = "";
@@ -5808,14 +5808,14 @@ var require_cst_stringify = __commonJS({
         }
       }
     }
-    function stringifyItem({ start, key, sep: sep2, value }) {
+    function stringifyItem({ start, key, sep: sep3, value }) {
       let res = "";
       for (const st of start)
         res += st.source;
       if (key)
         res += stringifyToken(key);
-      if (sep2)
-        for (const st of sep2)
+      if (sep3)
+        for (const st of sep3)
           res += st.source;
       if (value)
         res += stringifyToken(value);
@@ -6982,18 +6982,18 @@ var require_parser = __commonJS({
         if (this.type === "map-value-ind") {
           const prev = getPrevProps(this.peek(2));
           const start = getFirstKeyStartProps(prev);
-          let sep2;
+          let sep3;
           if (scalar.end) {
-            sep2 = scalar.end;
-            sep2.push(this.sourceToken);
+            sep3 = scalar.end;
+            sep3.push(this.sourceToken);
             delete scalar.end;
           } else
-            sep2 = [this.sourceToken];
+            sep3 = [this.sourceToken];
           const map = {
             type: "block-map",
             offset: scalar.offset,
             indent: scalar.indent,
-            items: [{ start, key: scalar, sep: sep2 }]
+            items: [{ start, key: scalar, sep: sep3 }]
           };
           this.onKeyLine = true;
           this.stack[this.stack.length - 1] = map;
@@ -7146,15 +7146,15 @@ var require_parser = __commonJS({
                 } else if (isFlowToken(it.key) && !includesToken(it.sep, "newline")) {
                   const start2 = getFirstKeyStartProps(it.start);
                   const key = it.key;
-                  const sep2 = it.sep;
-                  sep2.push(this.sourceToken);
+                  const sep3 = it.sep;
+                  sep3.push(this.sourceToken);
                   delete it.key;
                   delete it.sep;
                   this.stack.push({
                     type: "block-map",
                     offset: this.offset,
                     indent: this.indent,
-                    items: [{ start: start2, key, sep: sep2 }]
+                    items: [{ start: start2, key, sep: sep3 }]
                   });
                 } else if (start.length > 0) {
                   it.sep = it.sep.concat(start, this.sourceToken);
@@ -7348,13 +7348,13 @@ var require_parser = __commonJS({
             const prev = getPrevProps(parent);
             const start = getFirstKeyStartProps(prev);
             fixFlowSeqItems(fc);
-            const sep2 = fc.end.splice(1, fc.end.length);
-            sep2.push(this.sourceToken);
+            const sep3 = fc.end.splice(1, fc.end.length);
+            sep3.push(this.sourceToken);
             const map = {
               type: "block-map",
               offset: fc.offset,
               indent: fc.indent,
-              items: [{ start, key: fc, sep: sep2 }]
+              items: [{ start, key: fc, sep: sep3 }]
             };
             this.onKeyLine = true;
             this.stack[this.stack.length - 1] = map;
@@ -9130,25 +9130,25 @@ function encodingLength2(int) {
 }
 
 // node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/digest.js
-function create(code6, digest4) {
-  const size = digest4.byteLength;
+function create(code6, digest6) {
+  const size = digest6.byteLength;
   const sizeOffset = encodingLength2(code6);
   const digestOffset = sizeOffset + encodingLength2(size);
   const bytes = new Uint8Array(digestOffset + size);
   encodeTo(code6, bytes, 0);
   encodeTo(size, bytes, sizeOffset);
-  bytes.set(digest4, digestOffset);
-  return new Digest(code6, size, digest4, bytes);
+  bytes.set(digest6, digestOffset);
+  return new Digest(code6, size, digest6, bytes);
 }
 function decode5(multihash) {
   const bytes = coerce(multihash);
   const [code6, sizeOffset] = decode4(bytes);
   const [size, digestOffset] = decode4(bytes.subarray(sizeOffset));
-  const digest4 = bytes.subarray(sizeOffset + digestOffset);
-  if (digest4.byteLength !== size) {
+  const digest6 = bytes.subarray(sizeOffset + digestOffset);
+  if (digest6.byteLength !== size) {
     throw new Error("Incorrect length");
   }
-  return new Digest(code6, size, digest4, bytes);
+  return new Digest(code6, size, digest6, bytes);
 }
 function equals2(a, b) {
   if (a === b) {
@@ -9166,10 +9166,10 @@ var Digest = class {
   /**
    * Creates a multihash digest.
    */
-  constructor(code6, size, digest4, bytes) {
+  constructor(code6, size, digest6, bytes) {
     this.code = code6;
     this.size = size;
-    this.digest = digest4;
+    this.digest = digest6;
     this.bytes = bytes;
   }
 };
@@ -9229,20 +9229,20 @@ var Hasher = class {
       if (result instanceof Uint8Array) {
         return createDigest(result, this.code, options?.truncate);
       }
-      return result.then((digest4) => createDigest(digest4, this.code, options?.truncate));
+      return result.then((digest6) => createDigest(digest6, this.code, options?.truncate));
     } else {
       throw Error("Unknown type, must be binary type");
     }
   }
 };
-function createDigest(digest4, code6, truncate) {
-  if (truncate != null && truncate !== digest4.byteLength) {
-    if (truncate > digest4.byteLength) {
-      throw new Error(`Invalid truncate option, must be less than or equal to ${digest4.byteLength}`);
+function createDigest(digest6, code6, truncate) {
+  if (truncate != null && truncate !== digest6.byteLength) {
+    if (truncate > digest6.byteLength) {
+      throw new Error(`Invalid truncate option, must be less than or equal to ${digest6.byteLength}`);
     }
-    digest4 = digest4.subarray(0, truncate);
+    digest6 = digest6.subarray(0, truncate);
   }
-  return create(code6, digest4);
+  return create(code6, digest6);
 }
 
 // node_modules/.pnpm/multiformats@13.4.2/node_modules/multiformats/dist/src/hashes/sha2.js
@@ -9335,8 +9335,8 @@ var CID = class _CID {
   toV1() {
     switch (this.version) {
       case 0: {
-        const { code: code6, digest: digest4 } = this.multihash;
-        const multihash = create(code6, digest4);
+        const { code: code6, digest: digest6 } = this.multihash;
+        const multihash = create(code6, digest6);
         return _CID.createV1(this.code, multihash);
       }
       case 1: {
@@ -9390,8 +9390,8 @@ var CID = class _CID {
       return new _CID(version, code6, multihash, bytes ?? encodeCID(version, code6, multihash.bytes));
     } else if (value[cidSymbol] === true) {
       const { version, multihash, code: code6 } = value;
-      const digest4 = decode5(multihash);
-      return _CID.create(version, code6, digest4);
+      const digest6 = decode5(multihash);
+      return _CID.create(version, code6, digest6);
     } else {
       return null;
     }
@@ -9401,11 +9401,11 @@ var CID = class _CID {
    * @param code - Code of the codec content is encoded in, see https://github.com/multiformats/multicodec/blob/master/table.csv
    * @param digest - (Multi)hash of the of the content.
    */
-  static create(version, code6, digest4) {
+  static create(version, code6, digest6) {
     if (typeof code6 !== "number") {
       throw new Error("String codecs are no longer supported");
     }
-    if (!(digest4.bytes instanceof Uint8Array)) {
+    if (!(digest6.bytes instanceof Uint8Array)) {
       throw new Error("Invalid digest");
     }
     switch (version) {
@@ -9413,12 +9413,12 @@ var CID = class _CID {
         if (code6 !== DAG_PB_CODE) {
           throw new Error(`Version 0 CID must use dag-pb (code: ${DAG_PB_CODE}) block encoding`);
         } else {
-          return new _CID(version, code6, digest4, digest4.bytes);
+          return new _CID(version, code6, digest6, digest6.bytes);
         }
       }
       case 1: {
-        const bytes = encodeCID(version, code6, digest4.bytes);
-        return new _CID(version, code6, digest4, bytes);
+        const bytes = encodeCID(version, code6, digest6.bytes);
+        return new _CID(version, code6, digest6, bytes);
       }
       default: {
         throw new Error("Invalid version");
@@ -9428,8 +9428,8 @@ var CID = class _CID {
   /**
    * Simplified version of `create` for CIDv0.
    */
-  static createV0(digest4) {
-    return _CID.create(0, DAG_PB_CODE, digest4);
+  static createV0(digest6) {
+    return _CID.create(0, DAG_PB_CODE, digest6);
   }
   /**
    * Simplified version of `create` for CIDv1.
@@ -9437,8 +9437,8 @@ var CID = class _CID {
    * @param code - Content encoding format code.
    * @param digest - Multihash of the content.
    */
-  static createV1(code6, digest4) {
-    return _CID.create(1, code6, digest4);
+  static createV1(code6, digest6) {
+    return _CID.create(1, code6, digest6);
   }
   /**
    * Decoded a CID from its binary representation. The byte array must contain
@@ -9471,8 +9471,8 @@ var CID = class _CID {
       throw new Error("Incorrect length");
     }
     const digestBytes = multihashBytes.subarray(specs.multihashSize - specs.digestSize);
-    const digest4 = new Digest(specs.multihashCode, specs.digestSize, digestBytes, multihashBytes);
-    const cid = specs.version === 0 ? _CID.createV0(digest4) : _CID.createV1(specs.codec, digest4);
+    const digest6 = new Digest(specs.multihashCode, specs.digestSize, digestBytes, multihashBytes);
+    const cid = specs.version === 0 ? _CID.createV0(digest6) : _CID.createV1(specs.codec, digest6);
     return [cid, bytes.subarray(specs.size)];
   }
   /**
@@ -10577,25 +10577,25 @@ var coerce2 = (o) => {
 };
 
 // node_modules/.pnpm/multiformats@11.0.2/node_modules/multiformats/src/hashes/digest.js
-var create2 = (code6, digest4) => {
-  const size = digest4.byteLength;
+var create2 = (code6, digest6) => {
+  const size = digest6.byteLength;
   const sizeOffset = encodingLength3(code6);
   const digestOffset = sizeOffset + encodingLength3(size);
   const bytes = new Uint8Array(digestOffset + size);
   encodeTo2(code6, bytes, 0);
   encodeTo2(size, bytes, sizeOffset);
-  bytes.set(digest4, digestOffset);
-  return new Digest2(code6, size, digest4, bytes);
+  bytes.set(digest6, digestOffset);
+  return new Digest2(code6, size, digest6, bytes);
 };
 var decode8 = (multihash) => {
   const bytes = coerce2(multihash);
   const [code6, sizeOffset] = decode7(bytes);
   const [size, digestOffset] = decode7(bytes.subarray(sizeOffset));
-  const digest4 = bytes.subarray(sizeOffset + digestOffset);
-  if (digest4.byteLength !== size) {
+  const digest6 = bytes.subarray(sizeOffset + digestOffset);
+  if (digest6.byteLength !== size) {
     throw new Error("Incorrect length");
   }
-  return new Digest2(code6, size, digest4, bytes);
+  return new Digest2(code6, size, digest6, bytes);
 };
 var equals4 = (a, b) => {
   if (a === b) {
@@ -10617,10 +10617,10 @@ var Digest2 = class {
    * @param {Uint8Array} digest
    * @param {Uint8Array} bytes
    */
-  constructor(code6, size, digest4, bytes) {
+  constructor(code6, size, digest6, bytes) {
     this.code = code6;
     this.size = size;
-    this.digest = digest4;
+    this.digest = digest6;
     this.bytes = bytes;
   }
 };
@@ -11145,8 +11145,8 @@ var CID2 = class _CID {
   toV1() {
     switch (this.version) {
       case 0: {
-        const { code: code6, digest: digest4 } = this.multihash;
-        const multihash = create2(code6, digest4);
+        const { code: code6, digest: digest6 } = this.multihash;
+        const multihash = create2(code6, digest6);
         return (
           /** @type {CID<Data, Format, Alg, 1>} */
           _CID.createV1(this.code, multihash)
@@ -11247,11 +11247,11 @@ var CID2 = class _CID {
       );
     } else if (value[cidSymbol2] === true) {
       const { version, multihash, code: code6 } = value;
-      const digest4 = (
+      const digest6 = (
         /** @type {API.MultihashDigest<Alg>} */
         decode8(multihash)
       );
-      return _CID.create(version, code6, digest4);
+      return _CID.create(version, code6, digest6);
     } else {
       return null;
     }
@@ -11267,11 +11267,11 @@ var CID2 = class _CID {
    * @param {API.MultihashDigest<Alg>} digest - (Multi)hash of the of the content.
    * @returns {CID<Data, Format, Alg, Version>}
    */
-  static create(version, code6, digest4) {
+  static create(version, code6, digest6) {
     if (typeof code6 !== "number") {
       throw new Error("String codecs are no longer supported");
     }
-    if (!(digest4.bytes instanceof Uint8Array)) {
+    if (!(digest6.bytes instanceof Uint8Array)) {
       throw new Error("Invalid digest");
     }
     switch (version) {
@@ -11281,12 +11281,12 @@ var CID2 = class _CID {
             `Version 0 CID must use dag-pb (code: ${DAG_PB_CODE2}) block encoding`
           );
         } else {
-          return new _CID(version, code6, digest4, digest4.bytes);
+          return new _CID(version, code6, digest6, digest6.bytes);
         }
       }
       case 1: {
-        const bytes = encodeCID2(version, code6, digest4.bytes);
-        return new _CID(version, code6, digest4, bytes);
+        const bytes = encodeCID2(version, code6, digest6.bytes);
+        return new _CID(version, code6, digest6, bytes);
       }
       default: {
         throw new Error("Invalid version");
@@ -11300,8 +11300,8 @@ var CID2 = class _CID {
    * @param {API.MultihashDigest<typeof SHA_256_CODE>} digest - Multihash.
    * @returns {CID<T, typeof DAG_PB_CODE, typeof SHA_256_CODE, 0>}
    */
-  static createV0(digest4) {
-    return _CID.create(0, DAG_PB_CODE2, digest4);
+  static createV0(digest6) {
+    return _CID.create(0, DAG_PB_CODE2, digest6);
   }
   /**
    * Simplified version of `create` for CIDv1.
@@ -11313,8 +11313,8 @@ var CID2 = class _CID {
    * @param {API.MultihashDigest<Alg>} digest - Miltihash of the content.
    * @returns {CID<Data, Code, Alg, 1>}
    */
-  static createV1(code6, digest4) {
-    return _CID.create(1, code6, digest4);
+  static createV1(code6, digest6) {
+    return _CID.create(1, code6, digest6);
   }
   /**
    * Decoded a CID from its binary representation. The byte array must contain
@@ -11365,7 +11365,7 @@ var CID2 = class _CID {
     const digestBytes = multihashBytes.subarray(
       specs.multihashSize - specs.digestSize
     );
-    const digest4 = new Digest2(
+    const digest6 = new Digest2(
       specs.multihashCode,
       specs.digestSize,
       digestBytes,
@@ -11373,8 +11373,8 @@ var CID2 = class _CID {
     );
     const cid = specs.version === 0 ? _CID.createV0(
       /** @type {API.MultihashDigest<API.SHA_256>} */
-      digest4
-    ) : _CID.createV1(specs.codec, digest4);
+      digest6
+    ) : _CID.createV1(specs.codec, digest6);
     return [
       /** @type {CID<T, C, A, V>} */
       cid,
@@ -12141,25 +12141,25 @@ function encodingLength4(int) {
 }
 
 // node_modules/.pnpm/multiformats@14.0.5/node_modules/multiformats/dist/src/hashes/digest.js
-function create3(code6, digest4) {
-  const size = digest4.byteLength;
+function create3(code6, digest6) {
+  const size = digest6.byteLength;
   const sizeOffset = encodingLength4(code6);
   const digestOffset = sizeOffset + encodingLength4(size);
   const bytes = new Uint8Array(digestOffset + size);
   encodeTo3(code6, bytes, 0);
   encodeTo3(size, bytes, sizeOffset);
-  bytes.set(digest4, digestOffset);
-  return new Digest3(code6, size, digest4, bytes);
+  bytes.set(digest6, digestOffset);
+  return new Digest3(code6, size, digest6, bytes);
 }
 function decode13(multihash) {
   const bytes = coerce3(multihash);
   const [code6, sizeOffset] = decode12(bytes);
   const [size, digestOffset] = decode12(bytes.subarray(sizeOffset));
-  const digest4 = bytes.subarray(sizeOffset + digestOffset);
-  if (digest4.byteLength !== size) {
+  const digest6 = bytes.subarray(sizeOffset + digestOffset);
+  if (digest6.byteLength !== size) {
     throw new Error("Incorrect length");
   }
-  return new Digest3(code6, size, digest4, bytes);
+  return new Digest3(code6, size, digest6, bytes);
 }
 function equals6(a, b) {
   if (a === b) {
@@ -12177,10 +12177,10 @@ var Digest3 = class {
   /**
    * Creates a multihash digest.
    */
-  constructor(code6, size, digest4, bytes) {
+  constructor(code6, size, digest6, bytes) {
     this.code = code6;
     this.size = size;
-    this.digest = toArrayBufferBackedArray(digest4);
+    this.digest = toArrayBufferBackedArray(digest6);
     this.bytes = toArrayBufferBackedArray(bytes);
   }
 };
@@ -12263,8 +12263,8 @@ var CID3 = class _CID {
   toV1() {
     switch (this.version) {
       case 0: {
-        const { code: code6, digest: digest4 } = this.multihash;
-        const multihash = create3(code6, digest4);
+        const { code: code6, digest: digest6 } = this.multihash;
+        const multihash = create3(code6, digest6);
         return _CID.createV1(this.code, multihash);
       }
       case 1: {
@@ -12318,8 +12318,8 @@ var CID3 = class _CID {
       return new _CID(version, code6, multihash, bytes ?? encodeCID3(version, code6, multihash.bytes));
     } else if (value[cidSymbol3] === true) {
       const { version, multihash, code: code6 } = value;
-      const digest4 = decode13(multihash);
-      return _CID.create(version, code6, digest4);
+      const digest6 = decode13(multihash);
+      return _CID.create(version, code6, digest6);
     } else {
       return null;
     }
@@ -12329,11 +12329,11 @@ var CID3 = class _CID {
    * @param code - Code of the codec content is encoded in, see https://github.com/multiformats/multicodec/blob/master/table.csv
    * @param digest - (Multi)hash of the of the content.
    */
-  static create(version, code6, digest4) {
+  static create(version, code6, digest6) {
     if (typeof code6 !== "number") {
       throw new Error("String codecs are no longer supported");
     }
-    if (!(digest4.bytes instanceof Uint8Array)) {
+    if (!(digest6.bytes instanceof Uint8Array)) {
       throw new Error("Invalid digest");
     }
     switch (version) {
@@ -12341,12 +12341,12 @@ var CID3 = class _CID {
         if (code6 !== DAG_PB_CODE3) {
           throw new Error(`Version 0 CID must use dag-pb (code: ${DAG_PB_CODE3}) block encoding`);
         } else {
-          return new _CID(version, code6, digest4, digest4.bytes);
+          return new _CID(version, code6, digest6, digest6.bytes);
         }
       }
       case 1: {
-        const bytes = encodeCID3(version, code6, digest4.bytes);
-        return new _CID(version, code6, digest4, bytes);
+        const bytes = encodeCID3(version, code6, digest6.bytes);
+        return new _CID(version, code6, digest6, bytes);
       }
       default: {
         throw new Error("Invalid version");
@@ -12356,8 +12356,8 @@ var CID3 = class _CID {
   /**
    * Simplified version of `create` for CIDv0.
    */
-  static createV0(digest4) {
-    return _CID.create(0, DAG_PB_CODE3, digest4);
+  static createV0(digest6) {
+    return _CID.create(0, DAG_PB_CODE3, digest6);
   }
   /**
    * Simplified version of `create` for CIDv1.
@@ -12365,8 +12365,8 @@ var CID3 = class _CID {
    * @param code - Content encoding format code.
    * @param digest - Multihash of the content.
    */
-  static createV1(code6, digest4) {
-    return _CID.create(1, code6, digest4);
+  static createV1(code6, digest6) {
+    return _CID.create(1, code6, digest6);
   }
   /**
    * Decoded a CID from its binary representation. The byte array must contain
@@ -12399,8 +12399,8 @@ var CID3 = class _CID {
       throw new Error("Incorrect length");
     }
     const digestBytes = multihashBytes.subarray(specs.multihashSize - specs.digestSize);
-    const digest4 = new Digest3(specs.multihashCode, specs.digestSize, digestBytes, multihashBytes);
-    const cid = specs.version === 0 ? _CID.createV0(digest4) : _CID.createV1(specs.codec, digest4);
+    const digest6 = new Digest3(specs.multihashCode, specs.digestSize, digestBytes, multihashBytes);
+    const cid = specs.version === 0 ? _CID.createV0(digest6) : _CID.createV1(specs.codec, digest6);
     return [cid, bytes.subarray(specs.size)];
   }
   /**
@@ -13263,7 +13263,7 @@ var Hasher2 = class {
   digest(input) {
     if (input instanceof Uint8Array) {
       const result = this.encode(input);
-      return result instanceof Uint8Array ? create2(this.code, result) : result.then((digest4) => create2(this.code, digest4));
+      return result instanceof Uint8Array ? create2(this.code, result) : result.then((digest6) => create2(this.code, digest6));
     } else {
       throw Error("Unknown type, must be binary type");
     }
@@ -13856,20 +13856,20 @@ var Hasher3 = class {
       if (result instanceof Uint8Array) {
         return createDigest2(result, this.code, options?.truncate);
       }
-      return result.then((digest4) => createDigest2(digest4, this.code, options?.truncate));
+      return result.then((digest6) => createDigest2(digest6, this.code, options?.truncate));
     } else {
       throw Error("Unknown type, must be binary type");
     }
   }
 };
-function createDigest2(digest4, code6, truncate) {
-  if (truncate != null && truncate !== digest4.byteLength) {
-    if (truncate > digest4.byteLength) {
-      throw new Error(`Invalid truncate option, must be less than or equal to ${digest4.byteLength}`);
+function createDigest2(digest6, code6, truncate) {
+  if (truncate != null && truncate !== digest6.byteLength) {
+    if (truncate > digest6.byteLength) {
+      throw new Error(`Invalid truncate option, must be less than or equal to ${digest6.byteLength}`);
     }
-    digest4 = digest4.subarray(0, truncate);
+    digest6 = digest6.subarray(0, truncate);
   }
-  return create3(code6, digest4);
+  return create3(code6, digest6);
 }
 
 // node_modules/.pnpm/multiformats@14.0.5/node_modules/multiformats/dist/src/hashes/sha2.js
@@ -15632,25 +15632,25 @@ var encodingLength5 = (int) => {
 };
 
 // node_modules/.pnpm/multiformats@12.1.3/node_modules/multiformats/src/hashes/digest.js
-var create4 = (code6, digest4) => {
-  const size = digest4.byteLength;
+var create4 = (code6, digest6) => {
+  const size = digest6.byteLength;
   const sizeOffset = encodingLength5(code6);
   const digestOffset = sizeOffset + encodingLength5(size);
   const bytes = new Uint8Array(digestOffset + size);
   encodeTo4(code6, bytes, 0);
   encodeTo4(size, bytes, sizeOffset);
-  bytes.set(digest4, digestOffset);
-  return new Digest4(code6, size, digest4, bytes);
+  bytes.set(digest6, digestOffset);
+  return new Digest4(code6, size, digest6, bytes);
 };
 var decode21 = (multihash) => {
   const bytes = coerce4(multihash);
   const [code6, sizeOffset] = decode20(bytes);
   const [size, digestOffset] = decode20(bytes.subarray(sizeOffset));
-  const digest4 = bytes.subarray(sizeOffset + digestOffset);
-  if (digest4.byteLength !== size) {
+  const digest6 = bytes.subarray(sizeOffset + digestOffset);
+  if (digest6.byteLength !== size) {
     throw new Error("Incorrect length");
   }
-  return new Digest4(code6, size, digest4, bytes);
+  return new Digest4(code6, size, digest6, bytes);
 };
 var equals8 = (a, b) => {
   if (a === b) {
@@ -15672,10 +15672,10 @@ var Digest4 = class {
    * @param {Uint8Array} digest
    * @param {Uint8Array} bytes
    */
-  constructor(code6, size, digest4, bytes) {
+  constructor(code6, size, digest6, bytes) {
     this.code = code6;
     this.size = size;
-    this.digest = digest4;
+    this.digest = digest6;
     this.bytes = bytes;
   }
 };
@@ -15716,7 +15716,7 @@ var Hasher4 = class {
   digest(input) {
     if (input instanceof Uint8Array) {
       const result = this.encode(input);
-      return result instanceof Uint8Array ? create4(this.code, result) : result.then((digest4) => create4(this.code, digest4));
+      return result instanceof Uint8Array ? create4(this.code, result) : result.then((digest6) => create4(this.code, digest6));
     } else {
       throw Error("Unknown type, must be binary type");
     }
@@ -15836,8 +15836,8 @@ var CID4 = class _CID {
   toV1() {
     switch (this.version) {
       case 0: {
-        const { code: code6, digest: digest4 } = this.multihash;
-        const multihash = create4(code6, digest4);
+        const { code: code6, digest: digest6 } = this.multihash;
+        const multihash = create4(code6, digest6);
         return (
           /** @type {CID<Data, Format, Alg, 1>} */
           _CID.createV1(this.code, multihash)
@@ -15941,11 +15941,11 @@ var CID4 = class _CID {
       );
     } else if (value[cidSymbol4] === true) {
       const { version, multihash, code: code6 } = value;
-      const digest4 = (
+      const digest6 = (
         /** @type {API.MultihashDigest<Alg>} */
         decode21(multihash)
       );
-      return _CID.create(version, code6, digest4);
+      return _CID.create(version, code6, digest6);
     } else {
       return null;
     }
@@ -15961,11 +15961,11 @@ var CID4 = class _CID {
    * @param {API.MultihashDigest<Alg>} digest - (Multi)hash of the of the content.
    * @returns {CID<Data, Format, Alg, Version>}
    */
-  static create(version, code6, digest4) {
+  static create(version, code6, digest6) {
     if (typeof code6 !== "number") {
       throw new Error("String codecs are no longer supported");
     }
-    if (!(digest4.bytes instanceof Uint8Array)) {
+    if (!(digest6.bytes instanceof Uint8Array)) {
       throw new Error("Invalid digest");
     }
     switch (version) {
@@ -15975,12 +15975,12 @@ var CID4 = class _CID {
             `Version 0 CID must use dag-pb (code: ${DAG_PB_CODE4}) block encoding`
           );
         } else {
-          return new _CID(version, code6, digest4, digest4.bytes);
+          return new _CID(version, code6, digest6, digest6.bytes);
         }
       }
       case 1: {
-        const bytes = encodeCID4(version, code6, digest4.bytes);
-        return new _CID(version, code6, digest4, bytes);
+        const bytes = encodeCID4(version, code6, digest6.bytes);
+        return new _CID(version, code6, digest6, bytes);
       }
       default: {
         throw new Error("Invalid version");
@@ -15994,8 +15994,8 @@ var CID4 = class _CID {
    * @param {API.MultihashDigest<typeof SHA_256_CODE>} digest - Multihash.
    * @returns {CID<T, typeof DAG_PB_CODE, typeof SHA_256_CODE, 0>}
    */
-  static createV0(digest4) {
-    return _CID.create(0, DAG_PB_CODE4, digest4);
+  static createV0(digest6) {
+    return _CID.create(0, DAG_PB_CODE4, digest6);
   }
   /**
    * Simplified version of `create` for CIDv1.
@@ -16007,8 +16007,8 @@ var CID4 = class _CID {
    * @param {API.MultihashDigest<Alg>} digest - Miltihash of the content.
    * @returns {CID<Data, Code, Alg, 1>}
    */
-  static createV1(code6, digest4) {
-    return _CID.create(1, code6, digest4);
+  static createV1(code6, digest6) {
+    return _CID.create(1, code6, digest6);
   }
   /**
    * Decoded a CID from its binary representation. The byte array must contain
@@ -16059,7 +16059,7 @@ var CID4 = class _CID {
     const digestBytes = multihashBytes.subarray(
       specs.multihashSize - specs.digestSize
     );
-    const digest4 = new Digest4(
+    const digest6 = new Digest4(
       specs.multihashCode,
       specs.digestSize,
       digestBytes,
@@ -16067,8 +16067,8 @@ var CID4 = class _CID {
     );
     const cid = specs.version === 0 ? _CID.createV0(
       /** @type {API.MultihashDigest<API.SHA_256>} */
-      digest4
-    ) : _CID.createV1(specs.codec, digest4);
+      digest6
+    ) : _CID.createV1(specs.codec, digest6);
     return [
       /** @type {CID<T, C, A, V>} */
       cid,
@@ -17031,19 +17031,19 @@ import { createHash as createHash3 } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
-  existsSync as existsSync2,
-  lstatSync as lstatSync6,
+  existsSync as existsSync3,
+  lstatSync as lstatSync7,
   mkdirSync as mkdirSync3,
   mkdtempSync as mkdtempSync2,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   readdirSync as readdirSync4,
   realpathSync as realpathSync4,
   renameSync as renameSync4,
   rmSync as rmSync4,
-  writeFileSync as writeFileSync4
+  writeFileSync as writeFileSync5
 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
-import { basename as basename3, dirname as dirname3, join as join7, resolve as resolve4 } from "node:path";
+import { basename as basename3, dirname as dirname3, join as join9, resolve as resolve5 } from "node:path";
 
 // src/errors.mjs
 function makeError(code6, message2, details = null) {
@@ -17426,16 +17426,17 @@ function writeObjectIndex(ledger, { extra = [], retained = [] } = {}) {
 import { createHash as createHash2, randomUUID as randomUUID4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
-  existsSync,
-  lstatSync as lstatSync5,
+  existsSync as existsSync2,
+  lstatSync as lstatSync6,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync3,
-  readFileSync as readFileSync2,
+  readFileSync as readFileSync3,
   realpathSync as realpathSync3,
-  unlinkSync as unlinkSync2
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync4
 } from "node:fs";
 import net from "node:net";
-import { basename as basename2, dirname as dirname2, join as join6, resolve as resolve3 } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join8, resolve as resolve4 } from "node:path";
 
 // src/atomic-write.mjs
 import { randomUUID as randomUUID2 } from "node:crypto";
@@ -17602,7 +17603,14 @@ async function withProjectMaintenance(ledgerDir, phase, fn) {
     recorded = true;
     if (readdirSync2(physical).some((name6) => name6.startsWith(`${prefix}writer-`)))
       throw busy();
-    return await fn(ledger);
+    return await fn(ledger, async (write2) => {
+      const lease = { identity: ledgerIdentity(ledger), open: true };
+      try {
+        return await writers.run(/* @__PURE__ */ new Map([[ledger, lease]]), write2);
+      } finally {
+        lease.open = false;
+      }
+    });
   } finally {
     if (recorded) unlinkSync(record);
     rmdirSync(gate);
@@ -17651,186 +17659,141 @@ function projectWriter(fn) {
   return (options) => withProjectWriter(options.ledgerDir, () => fn(options));
 }
 
-// src/runner-status.mjs
+// src/runner-executions.mjs
+import { join as join6 } from "node:path";
+
+// src/read-regular-file.mjs
 import {
-  constants,
   closeSync as closeSync2,
+  constants,
   fstatSync,
   lstatSync as lstatSync4,
   openSync as openSync2,
+  readFileSync as readFileSync2,
   readSync
 } from "node:fs";
-import { join as join5 } from "node:path";
-var RUNNER_LOCK_FILENAME = ".runner.lock";
-var LOCK_READ_LIMIT = 16 * 1024 + 1;
-var LOCK_DECODER = new TextDecoder("utf-8", { fatal: true });
-function readRunnerLockBytes(lockPath) {
-  const entry = lstatSync4(lockPath, { bigint: true });
-  if (!entry.isFile()) throw new Error("Runner lock is not a regular file.");
+function readRegularFile(path, { optional = false, limit: limit3 } = {}) {
+  const entry = lstatSync4(path, { bigint: true, throwIfNoEntry: !optional });
+  if (!entry) return null;
+  if (!entry.isFile()) throw new Error("Expected a regular file.");
   const fd = openSync2(
-    lockPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
   );
   try {
     const opened = fstatSync(fd, { bigint: true });
-    const current = lstatSync4(lockPath, { bigint: true });
-    if (!opened.isFile() || !current.isFile()) {
-      throw new Error("Runner lock is not a regular file.");
+    const current = lstatSync4(path, { bigint: true });
+    if (!opened.isFile() || !current.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
+      throw new Error("File changed during open.");
     }
-    if (opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
-      const error = new Error("Runner lock changed during open.");
-      error.code = "LOCK_CHANGED";
-      throw error;
-    }
-    const bytes = Buffer.alloc(LOCK_READ_LIMIT);
+    if (limit3 === void 0) return readFileSync2(fd);
+    if (opened.size > limit3) throw new Error("File is too large.");
+    const bytes = Buffer.alloc(limit3 + 1);
     let length6 = 0;
     while (length6 < bytes.length) {
       const count = readSync(fd, bytes, length6, bytes.length - length6, null);
-      if (!count) break;
+      if (!count) return bytes.subarray(0, length6);
       length6 += count;
     }
-    return bytes.subarray(0, length6);
+    throw new Error("File is too large.");
   } finally {
     closeSync2(fd);
   }
 }
-function parseRunnerLockBytes(bytes) {
-  if (bytes.length >= LOCK_READ_LIMIT)
-    throw new Error("Runner lock is too large.");
-  return JSON.parse(LOCK_DECODER.decode(bytes));
-}
-function isIsoTimestamp(value) {
-  if (typeof value !== "string") return false;
-  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z$/.exec(
-    value
-  );
-  const ms = Date.parse(value);
-  return match !== null && Number.isFinite(ms) && new Date(ms).toISOString() === `${match[1]}.${(match[2] ?? "").padEnd(3, "0")}Z`;
-}
-function readRunnerLock(lockPath, readLockBytes) {
-  let bytes;
-  try {
-    bytes = readLockBytes(lockPath);
-  } catch (error) {
-    if (error?.code === "ENOENT") return { status: "stopped" };
-    return {
-      status: "unknown",
-      diagnostic: error?.code === "LOCK_CHANGED" ? "lock-changing" : "lock-unreadable"
-    };
-  }
-  let meta;
-  try {
-    meta = parseRunnerLockBytes(bytes);
-  } catch {
-    return { status: "unknown", diagnostic: "lock-invalid" };
-  }
-  if (meta && typeof meta === "object" && !Array.isArray(meta) && typeof meta.ownerToken === "string" && meta.ownerToken.trim() && Number.isInteger(meta.pid) && meta.pid > 0 && meta.pid <= 2147483647 && isIsoTimestamp(meta.createdAt) && isIsoTimestamp(meta.renewedAt) && Number.isFinite(meta.leaseMs) && meta.leaseMs > 0 && (!Object.hasOwn(meta, "startedAt") || meta.startedAt === meta.createdAt) && (!Object.hasOwn(meta, "adapter") || typeof meta.adapter === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(meta.adapter)) && (!Object.hasOwn(meta, "concurrency") || Number.isSafeInteger(meta.concurrency) && meta.concurrency > 0) && (!Object.hasOwn(meta, "activeWorkers") || Number.isSafeInteger(meta.activeWorkers) && meta.activeWorkers >= 0)) {
-    return { meta };
-  }
-  return { status: "unknown", diagnostic: "lock-invalid" };
-}
-function inspectRunner(ledgerDir, { paused, reason, updatedAt }, {
-  now = Date.now(),
-  probePid = (pid) => process.kill(pid, 0),
-  readLockBytes = readRunnerLockBytes,
-  expectedOwnerToken
-} = {}) {
-  if (typeof paused !== "boolean") {
-    throw new Error("Invalid runner pause state in project ledger.");
-  }
-  const lockPath = join5(ledgerDir, RUNNER_LOCK_FILENAME);
-  const report = (status, fields = {}) => ({
-    paused,
-    reason,
-    updatedAt,
-    status,
-    running: status === "unknown" ? null : status === "running",
-    pid: null,
-    startedAt: null,
-    uptimeMs: null,
-    adapter: null,
-    concurrency: null,
-    activeWorkers: null,
-    diagnostic: null,
-    ...fields
-  });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const { meta, status, diagnostic } = readRunnerLock(
-      lockPath,
-      readLockBytes
-    );
-    if (!meta) {
-      if (diagnostic === "lock-changing") continue;
-      return report(status, { diagnostic: diagnostic ?? null });
-    }
-    let probeFailure;
-    try {
-      probePid(meta.pid);
-    } catch (error) {
-      probeFailure = error?.code ?? "PROBE_FAILED";
-    }
-    const confirmed = readRunnerLock(lockPath, readLockBytes);
-    const current = confirmed.meta;
-    if (!current || current.ownerToken !== meta.ownerToken || current.pid !== meta.pid) {
-      continue;
-    }
-    if (expectedOwnerToken !== void 0 && current.ownerToken !== expectedOwnerToken) {
-      return report("unknown", { diagnostic: "lock-owner-changed" });
-    }
-    if (probeFailure === "ESRCH") {
-      return report("stale", { pid: meta.pid, diagnostic: "stale-lock" });
-    }
-    if (probeFailure) {
-      return report("unknown", {
-        diagnostic: probeFailure === "EPERM" ? "probe-denied" : "probe-failed"
-      });
-    }
-    if (now - Date.parse(current.renewedAt) > current.leaseMs) {
-      return report("unknown", { diagnostic: "renewal-expired" });
-    }
-    const startedAt = current.startedAt ?? current.createdAt;
-    return report("running", {
-      pid: current.pid,
-      startedAt,
-      uptimeMs: Math.max(0, now - Date.parse(startedAt)),
-      adapter: current.adapter ?? null,
-      concurrency: current.adapter ? current.concurrency ?? null : null,
-      activeWorkers: current.adapter && current.concurrency ? current.activeWorkers ?? null : null,
-      diagnostic: current.adapter && current.concurrency ? null : "legacy-config-unavailable"
-    });
-  }
-  return report("unknown", { diagnostic: "lock-changing" });
-}
-function isConfirmedRunner({ paused, status, diagnostic }) {
-  return !paused && status === "running" && diagnostic === null;
-}
-function formatUptime(ms) {
-  if (ms === null) return "unknown";
-  const seconds = Math.floor(ms / 1e3);
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor(seconds / 60) % 60;
-  const remainder = String(seconds % 60);
-  if (hours)
-    return `${hours}h ${String(minutes).padStart(2, "0")}m ${remainder.padStart(2, "0")}s`;
-  if (minutes) return `${minutes}m ${remainder.padStart(2, "0")}s`;
-  return `${remainder}s`;
-}
-function formatRunnerStatus({ runner }) {
-  return [
-    `Runner: ${runner.status}`,
-    `Paused: ${runner.paused ? "yes" : "no"}`,
-    ...runner.reason ? [`Pause reason: ${runner.reason}`] : [],
-    `PID: ${runner.pid ?? "unknown"}`,
-    `Started at: ${runner.startedAt ?? "unknown"}`,
-    `Uptime: ${formatUptime(runner.uptimeMs)}`,
-    `Adapter: ${runner.adapter ?? "unknown"}`,
-    `Concurrency: ${runner.concurrency ?? "unknown"}`,
-    `Active workers: ${runner.activeWorkers ?? "unknown"}`,
-    `Diagnostic: ${runner.diagnostic ?? "none"}`
-  ].join("\n");
-}
+
+// src/validate.mjs
+import { existsSync, statSync } from "node:fs";
+import { join as join5, normalize, resolve as resolve3 } from "node:path";
 
 // src/dependency-graph.mjs
+var edgeKey = ({ at, taskId: taskId2, stageId }) => JSON.stringify([at, taskId2, stageId]);
+var order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function sortDependencies(edges) {
+  return [...edges].sort(
+    (a, b) => order(a.at ?? "", b.at ?? "") || a.taskId.length - b.taskId.length || order(a.taskId, b.taskId) || order(a.stageId ?? "", b.stageId ?? "")
+  );
+}
+function wholeTaskDependencies(ids = []) {
+  return sortDependencies(
+    ids.map((taskId2) => ({ at: null, taskId: taskId2, stageId: null }))
+  );
+}
+function assertMilestoneGraph(tasks) {
+  const graph = /* @__PURE__ */ new Map();
+  const stages = /* @__PURE__ */ new Map();
+  let selfReference;
+  const entry = (id) => `${id}:I`;
+  const finish = (id) => `${id}:F`;
+  const stage = (id, at) => `${id}:${at}`;
+  for (const task of tasks.values()) {
+    const active = /* @__PURE__ */ new Set();
+    stages.set(task.id, active);
+    let prev = entry(task.id);
+    graph.set(prev, []);
+    for (const { stageId, skipped: skipped2 } of task.tower?.stages ?? []) {
+      if (skipped2) continue;
+      active.add(stageId);
+      const node = stage(task.id, stageId);
+      graph.set(node, [prev]);
+      prev = node;
+    }
+    graph.set(finish(task.id), [prev]);
+  }
+  for (const task of tasks.values()) {
+    for (const edge of task.dependencies) {
+      const { at, taskId: taskId2, stageId } = edge;
+      if (!stages.has(taskId2) || at !== null && !stages.get(task.id).has(at) || stageId !== null && !stages.get(taskId2).has(stageId)) {
+        throw makeError(
+          "INVALID_DEPENDENCY",
+          `Task ${task.id}${at === null ? "" : `:${at}`} waits for unavailable ${taskId2}${stageId === null ? "" : `:${stageId}`}. Remove or retarget the dependency first.`,
+          { taskId: task.id, at, target: { taskId: taskId2, stageId } }
+        );
+      }
+      graph.get(at === null ? entry(task.id) : stage(task.id, at)).push(stageId === null ? finish(taskId2) : stage(taskId2, stageId));
+      if (task.id === taskId2 && !selfReference) selfReference = edge;
+    }
+  }
+  const visited = /* @__PURE__ */ new Set();
+  const positions = /* @__PURE__ */ new Map();
+  for (const start of graph.keys()) {
+    if (visited.has(start)) continue;
+    const path = [];
+    const enter = (node) => {
+      visited.add(node);
+      positions.set(node, path.length);
+      path.push({ node, next: graph.get(node).values() });
+    };
+    enter(start);
+    while (path.length) {
+      const frame = path.at(-1);
+      const next = frame.next.next();
+      if (next.done) {
+        positions.delete(frame.node);
+        path.pop();
+      } else if (positions.has(next.value)) {
+        const cycle = [
+          ...path.slice(positions.get(next.value)).map(({ node }) => node),
+          next.value
+        ];
+        throw makeError(
+          "DEPENDENCY_CYCLE",
+          `Dependency cycle detected: ${cycle.join(" -> ")}`,
+          { cycle }
+        );
+      } else if (!visited.has(next.value)) {
+        enter(next.value);
+      }
+    }
+  }
+  if (selfReference) {
+    const { taskId: taskId2, at, stageId } = selfReference;
+    throw makeError(
+      "INVALID_DEPENDENCY",
+      `Task ${taskId2} cannot configure a dependency on another of its own stages.`,
+      { taskId: taskId2, at, target: { taskId: taskId2, stageId } }
+    );
+  }
+}
 function detectJointDependencyCycle(tasksIterable) {
   const adj = /* @__PURE__ */ new Map();
   const nodes = /* @__PURE__ */ new Set();
@@ -17884,6 +17847,658 @@ function detectJointDependencyCycle(tasksIterable) {
   return { hasCycle: false, cycle: null };
 }
 
+// src/task-tags.mjs
+var TASK_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function normalizeTaskTag(value) {
+  const tag = typeof value === "string" ? value.trim() : "";
+  if (!TASK_TAG_RE.test(tag)) {
+    throw new Error(`Invalid task tag. Tags must match ${TASK_TAG_RE}.`);
+  }
+  return tag.toLowerCase();
+}
+function normalizeTaskTags(values) {
+  if (!Array.isArray(values)) throw new Error("Task tags must be an array.");
+  return [...new Set(Array.from(values, normalizeTaskTag))].sort();
+}
+
+// src/validate.mjs
+var ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var SAFE_DELIVERABLE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+var RESERVED_ROLE_IDS = /* @__PURE__ */ new Set(["user", "silvermoon"]);
+var RESERVED_DELIVERABLE_NAMES = /* @__PURE__ */ new Set(["context", ".", ".."]);
+var WORKSPACE_MODES = /* @__PURE__ */ new Set(["none", "dir", "git-worktree"]);
+function validateRoleId(id) {
+  const val = String(id || "").trim();
+  if (!val) {
+    throw new Error("Role id cannot be empty.");
+  }
+  if (RESERVED_ROLE_IDS.has(val)) {
+    throw new Error(
+      `Role id "${val}" is reserved and cannot be used as a worker role.`
+    );
+  }
+  if (!ROLE_ID_RE.test(val)) {
+    throw new Error(
+      `Invalid role id "${val}". Must match ${ROLE_ID_RE.toString()}.`
+    );
+  }
+  return val;
+}
+function validateStageId(id) {
+  const val = String(id || "").trim();
+  if (!val || !STAGE_ID_RE.test(val)) {
+    throw new Error(
+      `Invalid stage id "${id}". Must match ${STAGE_ID_RE.toString()}.`
+    );
+  }
+  return val;
+}
+function validateDeliverableName(name6) {
+  const val = String(name6 || "").trim();
+  if (!val || val.includes("/") || val.includes("\\") || val.includes("..") || RESERVED_DELIVERABLE_NAMES.has(val) || !SAFE_DELIVERABLE_RE.test(val)) {
+    throw new Error(
+      `Invalid stage deliverable "${name6}". Must be a safe single relative directory name and cannot be "context".`
+    );
+  }
+  return val;
+}
+function normalizeAttachmentPath(rawPath) {
+  const val = String(rawPath || "").trim().replace(/\\/g, "/");
+  if (!val || val.startsWith("/") || val.includes("\0")) {
+    throw new Error(`Invalid attachment path "${rawPath}".`);
+  }
+  const segments = val.split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+    throw new Error(
+      `Invalid attachment path "${rawPath}": path traversal is forbidden.`
+    );
+  }
+  return segments.join("/");
+}
+function normalizeAttachments(rawList, defaultSourceCid = null) {
+  if (!rawList) return [];
+  if (!Array.isArray(rawList)) {
+    throw new Error("Stage attachments must be an array.");
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of rawList) {
+    let path;
+    let sourceCid;
+    if (typeof item === "string") {
+      path = normalizeAttachmentPath(item);
+      sourceCid = defaultSourceCid ? String(defaultSourceCid).trim() : null;
+    } else if (item && typeof item === "object") {
+      path = normalizeAttachmentPath(item.path);
+      sourceCid = item.sourceCid ? String(item.sourceCid).trim() : defaultSourceCid ? String(defaultSourceCid).trim() : null;
+    } else {
+      throw new Error(`Invalid attachment entry: ${JSON.stringify(item)}`);
+    }
+    if (!sourceCid) {
+      throw new Error(
+        `Attachment "${path}" is missing sourceCid (cannot freeze reference without templateCid/sourceCid).`
+      );
+    }
+    const key = `${sourceCid}:${path}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ path, sourceCid });
+    }
+  }
+  return out;
+}
+function normalizeWorkspaceSpec(raw) {
+  if (!raw) {
+    return { mode: "none" };
+  }
+  if (typeof raw !== "object") {
+    throw new Error("Workspace specification must be an object.");
+  }
+  const mode = String(raw.mode || "none").trim();
+  if (!WORKSPACE_MODES.has(mode)) {
+    throw new Error(
+      `Invalid workspace mode "${mode}". Expected one of: none, dir, git-worktree.`
+    );
+  }
+  if (mode === "none") {
+    return { mode: "none" };
+  }
+  const wsPath = raw.path ? String(raw.path).trim() : "";
+  if (!wsPath) {
+    throw new Error(`Workspace mode "${mode}" requires a non-empty "path".`);
+  }
+  const spec = { mode, path: resolve3(wsPath) };
+  if (mode === "git-worktree" && raw.baseRef) {
+    spec.baseRef = String(raw.baseRef).trim();
+  }
+  return spec;
+}
+function assertStrictBoolean(value, fieldName, stageId, defaultValue = false) {
+  if (value === void 0) return defaultValue;
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `Stage "${stageId}" field "${fieldName}" must be a boolean (got ${typeof value}: ${JSON.stringify(value)}).`
+    );
+  }
+  return value;
+}
+function normalizeReviewByRole(raw, stageId, roleRenameMap) {
+  const field = `Stage "${stageId}" field "review.byRole"`;
+  if (!raw || typeof raw !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) {
+    throw new Error(`${field} must be an object.`);
+  }
+  const checkKey = (key) => {
+    try {
+      if (validateRoleId(key) === key) return;
+    } catch (error) {
+      throw new Error(
+        `${field} has invalid key ${JSON.stringify(key)}: ${error.message}`,
+        { cause: error }
+      );
+    }
+    throw new Error(
+      `${field} key ${JSON.stringify(key)} must be a worker role ID without surrounding whitespace.`
+    );
+  };
+  const entries = Object.entries(raw);
+  for (const [key, text] of entries) {
+    checkKey(key);
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(
+        `${field} value for ${JSON.stringify(key)} must be a non-blank string.`
+      );
+    }
+  }
+  const normalized2 = /* @__PURE__ */ new Map();
+  for (const [key, text] of entries) {
+    const target = roleRenameMap?.get(key) ?? key;
+    if (target !== key) checkKey(target);
+    if (normalized2.has(target)) {
+      throw new Error(
+        `${field} role rename collision on ${JSON.stringify(target)}.`
+      );
+    }
+    normalized2.set(target, text.trim());
+  }
+  return Object.fromEntries(normalized2);
+}
+function normalizeStageSpec(rawStage, { templateCid = null, roleRenameMap = null } = {}) {
+  if (!rawStage || typeof rawStage !== "object") {
+    throw new Error("Each stage in TowerSpec must be an object.");
+  }
+  assertNoLegacyWaitFields(rawStage);
+  const id = validateStageId(rawStage.id);
+  const label = String(rawStage.label || id).trim();
+  const deliverable = validateDeliverableName(rawStage.deliverable || id);
+  const proposer = String(rawStage.proposer || "").trim();
+  const rawApprovers = rawStage.approvers;
+  if (rawApprovers !== void 0 && !Array.isArray(rawApprovers)) {
+    throw new Error(
+      `Stage "${id}" field "approvers" must be an array (got ${typeof rawApprovers}).`
+    );
+  }
+  const approvers = [];
+  const seenApprovers = /* @__PURE__ */ new Set();
+  for (const a of rawApprovers || []) {
+    if (typeof a !== "string" || !a.trim()) {
+      throw new Error(
+        `Stage "${id}" field "approvers" must contain only non-empty strings.`
+      );
+    }
+    const clean = a.trim();
+    if (seenApprovers.has(clean)) continue;
+    seenApprovers.add(clean);
+    approvers.push(clean);
+  }
+  const rawPropose = rawStage.propose && typeof rawStage.propose === "object" ? rawStage.propose : {};
+  const rawReview = rawStage.review && typeof rawStage.review === "object" ? rawStage.review : {};
+  return {
+    id,
+    label,
+    deliverable,
+    proposer,
+    approvers,
+    allowSelfReview: assertStrictBoolean(
+      rawStage.allowSelfReview,
+      "allowSelfReview",
+      id,
+      false
+    ),
+    skipped: assertStrictBoolean(rawStage.skipped, "skipped", id, false),
+    propose: {
+      inputs: Array.isArray(rawPropose.inputs) ? rawPropose.inputs.map((x) => String(x)) : [],
+      instructions: String(rawPropose.instructions || "").trim(),
+      output: String(
+        rawPropose.output || "Write index.md in draftDir and publish via worker propose-stage."
+      ).trim(),
+      attachments: normalizeAttachments(rawPropose.attachments, templateCid)
+    },
+    review: {
+      instructions: String(rawReview.instructions || "").trim(),
+      attachments: normalizeAttachments(rawReview.attachments, templateCid),
+      ...Object.hasOwn(rawReview, "byRole") ? { byRole: normalizeReviewByRole(rawReview.byRole, id, roleRenameMap) } : {}
+    }
+  };
+}
+function normalizeTowerSpec(rawSpec, { templateCid = null, roleRenameMap = null } = {}) {
+  if (!rawSpec || typeof rawSpec !== "object") {
+    throw new Error("TowerSpec must be an object with a stages array.");
+  }
+  if (!Array.isArray(rawSpec.stages)) {
+    throw new Error("TowerSpec.stages must be an array.");
+  }
+  assertNoLegacyWaitFields(rawSpec);
+  const stages = rawSpec.stages.map(
+    (s) => normalizeStageSpec(s, { templateCid, roleRenameMap })
+  );
+  return { stages };
+}
+function assertNoLegacyWaitFields(spec) {
+  if (spec && ["parentId", "blocksParent", "waitForChildren", "reopenParent"].some(
+    (key) => Object.hasOwn(spec, key)
+  )) {
+    throw makeError(
+      "LEGACY_WAIT_SYNTAX",
+      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or reopen-stage to redo a stage."
+    );
+  }
+}
+function extractAssetReferences(towerSpec) {
+  const seen = /* @__PURE__ */ new Set();
+  const refs = [];
+  for (const stage of towerSpec.stages || []) {
+    for (const att of [
+      ...stage.propose?.attachments || [],
+      ...stage.review?.attachments || []
+    ]) {
+      const key = `${att.sourceCid}:${att.path}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        refs.push({ path: att.path, sourceCid: att.sourceCid });
+      }
+    }
+  }
+  return refs;
+}
+async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
+  if (!spec || typeof spec !== "object" || !Array.isArray(spec.stages)) {
+    throw new Error("Invalid TowerSpec: missing stages array.");
+  }
+  if (spec.stages.length === 0) {
+    throw new Error("Invalid TowerSpec: stages must not be empty.");
+  }
+  const stageIds = /* @__PURE__ */ new Set();
+  const deliverables = /* @__PURE__ */ new Set();
+  let activeCount = 0;
+  for (const stage of spec.stages) {
+    validateStageId(stage.id);
+    validateDeliverableName(stage.deliverable);
+    if (stageIds.has(stage.id)) {
+      throw new Error(`Duplicate stage id in TowerSpec: "${stage.id}".`);
+    }
+    stageIds.add(stage.id);
+    if (deliverables.has(stage.deliverable)) {
+      throw new Error(
+        `Duplicate stage deliverable in TowerSpec: "${stage.deliverable}".`
+      );
+    }
+    deliverables.add(stage.deliverable);
+    if (!stage.skipped) {
+      activeCount += 1;
+    }
+    assertNoLegacyWaitFields(stage);
+    if (!stage.proposer || RESERVED_ROLE_IDS.has(stage.proposer)) {
+      throw new Error(
+        `Stage "${stage.id}" has invalid proposer "${stage.proposer}". "user" and "silvermoon" cannot be proposers.`
+      );
+    }
+    if (roles) {
+      const proposerRole = roles.get(stage.proposer);
+      if (!proposerRole) {
+        throw new Error(
+          `Stage "${stage.id}" references unknown proposer role "${stage.proposer}".`
+        );
+      }
+      if (proposerRole.status !== "active") {
+        throw new Error(
+          `Stage "${stage.id}" references retired proposer role "${stage.proposer}".`
+        );
+      }
+    }
+    if (!Array.isArray(stage.approvers)) {
+      throw new Error(`Stage "${stage.id}" approvers must be an array.`);
+    }
+    const seenApprovers = /* @__PURE__ */ new Set();
+    for (const approver of stage.approvers) {
+      if (seenApprovers.has(approver)) {
+        throw new Error(
+          `Stage "${stage.id}" has duplicate approver "${approver}".`
+        );
+      }
+      seenApprovers.add(approver);
+      if (approver === "silvermoon") {
+        throw new Error(
+          `Stage "${stage.id}" cannot use reserved role "silvermoon" as an approver.`
+        );
+      }
+      if (approver !== "user" && roles) {
+        const approverRole = roles.get(approver);
+        if (!approverRole) {
+          throw new Error(
+            `Stage "${stage.id}" references unknown approver role "${approver}".`
+          );
+        }
+        if (approverRole.status !== "active") {
+          throw new Error(
+            `Stage "${stage.id}" references retired approver role "${approver}".`
+          );
+        }
+      }
+      if (!stage.allowSelfReview && approver === stage.proposer) {
+        throw new Error(
+          `Stage "${stage.id}" forbids self-review: proposer "${stage.proposer}" cannot be in approvers unless allowSelfReview=true.`
+        );
+      }
+    }
+    if (ledgerDir) {
+      const allAtts = [
+        ...stage.propose?.attachments || [],
+        ...stage.review?.attachments || []
+      ];
+      for (const att of allAtts) {
+        const normPath = normalizeAttachmentPath(att.path);
+        const objDir = await resolveObject(ledgerDir, att.sourceCid);
+        const fullPath = resolve3(join5(objDir, normPath));
+        const normalizedObj = normalize(objDir);
+        if (!fullPath.startsWith(normalizedObj) || !existsSync(fullPath) || !statSync(fullPath).isFile()) {
+          throw new Error(
+            `Stage "${stage.id}" attachment "${normPath}" not found in object ${att.sourceCid}.`
+          );
+        }
+      }
+    }
+  }
+  if (activeCount < 1) {
+    throw new Error(
+      "Invalid TowerSpec: at least 1 stage must be active (not skipped)."
+    );
+  }
+  return true;
+}
+
+// src/runner-executions.mjs
+var RUNNER_EXECUTIONS_FILENAME = ".runner-executions.json";
+var RUNNER_LEASE_MS = 6e4;
+var LIMIT = 1024 * 1024;
+var DECODER = new TextDecoder("utf-8", { fatal: true });
+var FIELDS = ["taskId", "stageId", "role", "action"];
+var TASK_ID = /^[1-9]\d*$/;
+var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function matches(value, re) {
+  return typeof value === "string" && re.exec(value)?.[0] === value;
+}
+function isExecutionRef(value) {
+  return matches(value, UUID);
+}
+function compare(left, right) {
+  for (const field of FIELDS) {
+    if (left[field] < right[field]) return -1;
+    if (left[field] > right[field]) return 1;
+  }
+  return 0;
+}
+function encodeExecutions(ref, items) {
+  const header2 = `{"version":1,"ref":${JSON.stringify(ref)},"items":[`;
+  const footer = "]}\n";
+  let length6 = Buffer.byteLength(header2) + Buffer.byteLength(footer);
+  const parts = [header2];
+  for (const item of items) {
+    const part = JSON.stringify(item);
+    length6 += Buffer.byteLength(part) + (parts.length > 1 ? 1 : 0);
+    if (length6 > LIMIT) {
+      const error = new Error("Runner execution snapshot is too large.");
+      error.code = "EXECUTIONS_TOO_LARGE";
+      throw error;
+    }
+    if (parts.length > 1) parts.push(",");
+    parts.push(part);
+  }
+  parts.push(footer);
+  return parts.join("");
+}
+function readExecutions(ledgerDir, ref, activeWorkers) {
+  if (!isExecutionRef(ref) || !Number.isSafeInteger(activeWorkers)) return null;
+  try {
+    const bytes = readRegularFile(join6(ledgerDir, RUNNER_EXECUTIONS_FILENAME), {
+      limit: LIMIT
+    });
+    const snapshot = JSON.parse(DECODER.decode(bytes));
+    if (snapshot?.version !== 1 || snapshot.ref !== ref || !Array.isArray(snapshot.items) || snapshot.items.length > activeWorkers)
+      return null;
+    const items = [];
+    for (const item of snapshot.items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const { taskId: taskId2, stageId, role, action } = item;
+      if (!matches(taskId2, TASK_ID) || !matches(stageId, STAGE_ID_RE) || !matches(role, ROLE_ID_RE) || action !== "propose" && action !== "review")
+        return null;
+      items.push({ taskId: taskId2, stageId, role, action });
+    }
+    return items.sort(compare);
+  } catch {
+    return null;
+  }
+}
+
+// src/runner-status.mjs
+import {
+  constants as constants2,
+  closeSync as closeSync3,
+  fstatSync as fstatSync2,
+  lstatSync as lstatSync5,
+  openSync as openSync3,
+  readSync as readSync2
+} from "node:fs";
+import { join as join7 } from "node:path";
+var RUNNER_LOCK_FILENAME = ".runner.lock";
+var RUNNER_LOCK_MAX_BYTES = 16 * 1024;
+var LOCK_READ_LIMIT = RUNNER_LOCK_MAX_BYTES + 1;
+var LOCK_DECODER = new TextDecoder("utf-8", { fatal: true });
+function readRunnerLockBytes(lockPath) {
+  const entry = lstatSync5(lockPath, { bigint: true });
+  if (!entry.isFile()) throw new Error("Runner lock is not a regular file.");
+  const fd = openSync3(
+    lockPath,
+    constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK
+  );
+  try {
+    const opened = fstatSync2(fd, { bigint: true });
+    const current = lstatSync5(lockPath, { bigint: true });
+    if (!opened.isFile() || !current.isFile()) {
+      throw new Error("Runner lock is not a regular file.");
+    }
+    if (opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
+      const error = new Error("Runner lock changed during open.");
+      error.code = "LOCK_CHANGED";
+      throw error;
+    }
+    const bytes = Buffer.alloc(LOCK_READ_LIMIT);
+    let length6 = 0;
+    while (length6 < bytes.length) {
+      const count = readSync2(fd, bytes, length6, bytes.length - length6, null);
+      if (!count) break;
+      length6 += count;
+    }
+    return bytes.subarray(0, length6);
+  } finally {
+    closeSync3(fd);
+  }
+}
+function parseRunnerLockBytes(bytes) {
+  if (bytes.length >= LOCK_READ_LIMIT)
+    throw new Error("Runner lock is too large.");
+  return JSON.parse(LOCK_DECODER.decode(bytes));
+}
+function isIsoTimestamp(value) {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z$/.exec(
+    value
+  );
+  const ms = Date.parse(value);
+  return match !== null && Number.isFinite(ms) && new Date(ms).toISOString() === `${match[1]}.${(match[2] ?? "").padEnd(3, "0")}Z`;
+}
+function readRunnerLock(lockPath, readLockBytes) {
+  let bytes;
+  try {
+    bytes = readLockBytes(lockPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return { status: "stopped" };
+    return {
+      status: "unknown",
+      diagnostic: error?.code === "LOCK_CHANGED" ? "lock-changing" : "lock-unreadable"
+    };
+  }
+  let meta;
+  try {
+    meta = parseRunnerLockBytes(bytes);
+  } catch {
+    return { status: "unknown", diagnostic: "lock-invalid" };
+  }
+  if (meta && typeof meta === "object" && !Array.isArray(meta) && typeof meta.ownerToken === "string" && meta.ownerToken.trim() && Number.isInteger(meta.pid) && meta.pid > 0 && meta.pid <= 2147483647 && isIsoTimestamp(meta.createdAt) && isIsoTimestamp(meta.renewedAt) && Number.isFinite(meta.leaseMs) && meta.leaseMs > 0 && (!Object.hasOwn(meta, "startedAt") || meta.startedAt === meta.createdAt) && (!Object.hasOwn(meta, "adapter") || typeof meta.adapter === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(meta.adapter)) && (!Object.hasOwn(meta, "concurrency") || Number.isSafeInteger(meta.concurrency) && meta.concurrency > 0) && (!Object.hasOwn(meta, "activeWorkers") || Number.isSafeInteger(meta.activeWorkers) && meta.activeWorkers >= 0) && (!Object.hasOwn(meta, "maxRejections") || Number.isSafeInteger(meta.maxRejections) && meta.maxRejections >= 1)) {
+    return { meta };
+  }
+  return { status: "unknown", diagnostic: "lock-invalid" };
+}
+function inspectRunner(ledgerDir, pause, options) {
+  return observeRunner(ledgerDir, pause, options, false);
+}
+function inspectRunnerExecutions(ledgerDir, pause, options) {
+  return observeRunner(ledgerDir, pause, options, true);
+}
+function observeRunner(ledgerDir, { paused, reason, updatedAt }, {
+  now,
+  probePid = (pid) => process.kill(pid, 0),
+  readLockBytes = readRunnerLockBytes,
+  expectedOwnerToken
+} = {}, includeExecutions) {
+  if (typeof paused !== "boolean") {
+    throw new Error("Invalid runner pause state in project ledger.");
+  }
+  const lockPath = join7(ledgerDir, RUNNER_LOCK_FILENAME);
+  const report = (status, fields2 = {}, observed = null, ref) => {
+    const runner = {
+      paused,
+      reason,
+      updatedAt,
+      status,
+      running: status === "unknown" ? null : status === "running",
+      pid: null,
+      startedAt: null,
+      uptimeMs: null,
+      adapter: null,
+      concurrency: null,
+      activeWorkers: null,
+      diagnostic: null,
+      ...fields2
+    };
+    if (!includeExecutions) return runner;
+    const executions = status === "stopped" ? [] : observed;
+    return {
+      runner,
+      executions,
+      executionKey: JSON.stringify([ref, executions])
+    };
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { meta, status, diagnostic } = readRunnerLock(
+      lockPath,
+      readLockBytes
+    );
+    if (!meta) {
+      if (diagnostic === "lock-changing") continue;
+      return report(status, { diagnostic: diagnostic ?? null });
+    }
+    const items = includeExecutions && meta.adapter && meta.concurrency ? readExecutions(ledgerDir, meta.executionRef, meta.activeWorkers) : null;
+    let probeFailure;
+    try {
+      probePid(meta.pid);
+    } catch (error) {
+      probeFailure = error?.code ?? "PROBE_FAILED";
+    }
+    const confirmed = readRunnerLock(lockPath, readLockBytes);
+    const current = confirmed.meta;
+    if (!current || current.ownerToken !== meta.ownerToken || current.pid !== meta.pid) {
+      continue;
+    }
+    if (expectedOwnerToken !== void 0 && current.ownerToken !== expectedOwnerToken) {
+      return report("unknown", { diagnostic: "lock-owner-changed" });
+    }
+    if (probeFailure === "ESRCH") {
+      return report("stale", { pid: meta.pid, diagnostic: "stale-lock" });
+    }
+    if (probeFailure) {
+      return report("unknown", {
+        diagnostic: probeFailure === "EPERM" ? "probe-denied" : "probe-failed"
+      });
+    }
+    const age = (now ?? Date.now()) - Date.parse(current.renewedAt);
+    if (age > current.leaseMs) {
+      return report("unknown", { diagnostic: "renewal-expired" });
+    }
+    const startedAt = current.startedAt ?? current.createdAt;
+    const sameExecution = startedAt === (meta.startedAt ?? meta.createdAt) && current.executionRef === meta.executionRef;
+    if (includeExecutions && !sameExecution && attempt === 0) continue;
+    const observed = sameExecution && current.adapter && current.concurrency && age >= 0 && age <= RUNNER_LEASE_MS && current.leaseMs <= RUNNER_LEASE_MS && items && items.length <= current.activeWorkers ? items : null;
+    return report(
+      "running",
+      {
+        pid: current.pid,
+        startedAt,
+        uptimeMs: Math.max(0, (now ?? Date.now()) - Date.parse(startedAt)),
+        adapter: current.adapter ?? null,
+        ...current.maxRejections === void 0 ? {} : { maxRejections: current.maxRejections },
+        concurrency: current.adapter ? current.concurrency ?? null : null,
+        activeWorkers: current.adapter && current.concurrency ? current.activeWorkers ?? null : null,
+        diagnostic: current.adapter && current.concurrency ? null : "legacy-config-unavailable"
+      },
+      observed,
+      observed && `${current.ownerToken}:${current.executionRef}`
+    );
+  }
+  return report("unknown", { diagnostic: "lock-changing" });
+}
+function isConfirmedRunner({ paused, status, diagnostic }) {
+  return !paused && status === "running" && diagnostic === null;
+}
+function formatUptime(ms) {
+  if (ms === null) return "unknown";
+  const seconds = Math.floor(ms / 1e3);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = String(seconds % 60);
+  if (hours)
+    return `${hours}h ${String(minutes).padStart(2, "0")}m ${remainder.padStart(2, "0")}s`;
+  if (minutes) return `${minutes}m ${remainder.padStart(2, "0")}s`;
+  return `${remainder}s`;
+}
+function formatRunnerStatus({ runner }) {
+  return [
+    `Runner: ${runner.status}`,
+    `Paused: ${runner.paused ? "yes" : "no"}`,
+    ...runner.reason ? [`Pause reason: ${runner.reason}`] : [],
+    `PID: ${runner.pid ?? "unknown"}`,
+    `Started at: ${runner.startedAt ?? "unknown"}`,
+    `Uptime: ${formatUptime(runner.uptimeMs)}`,
+    `Adapter: ${runner.adapter ?? "unknown"}`,
+    `Concurrency: ${runner.concurrency ?? "unknown"}`,
+    `Active workers: ${runner.activeWorkers ?? "unknown"}`,
+    `Diagnostic: ${runner.diagnostic ?? "none"}`
+  ].join("\n");
+}
+
+// src/tower.mjs
+import { isDeepStrictEqual } from "node:util";
+
 // src/task-priority.mjs
 var TASK_PRIORITIES = Object.freeze([
   "urgent",
@@ -17910,26 +18525,32 @@ function assertMasterTaskPriority(actor, isWorker = false) {
   }
 }
 
-// src/task-tags.mjs
-var TASK_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-function normalizeTaskTag(value) {
-  const tag = typeof value === "string" ? value.trim() : "";
-  if (!TASK_TAG_RE.test(tag)) {
-    throw new Error(`Invalid task tag. Tags must match ${TASK_TAG_RE}.`);
-  }
-  return tag.toLowerCase();
-}
-function normalizeTaskTags(values) {
-  if (!Array.isArray(values)) throw new Error("Task tags must be an array.");
-  return [...new Set(Array.from(values, normalizeTaskTag))].sort();
-}
-
 // src/tower.mjs
 var EVENT_SCHEMA_VERSION = 1;
-var SNAPSHOT_SCHEMA_VERSION = 1;
+var SNAPSHOT_SCHEMA_VERSION = 2;
 var DISPATCH_FAILURE_THRESHOLD = 2;
+var WAIT_GRAPH_EVENTS = /* @__PURE__ */ new Set([
+  "task.created",
+  "task.waits.updated",
+  "task.tower.set",
+  "task.tower.configured",
+  "task.stage.inserted"
+]);
+var MILESTONE_EVENTS = /* @__PURE__ */ new Set([
+  ...WAIT_GRAPH_EVENTS,
+  "task.activated",
+  "task.deactivated",
+  "task.closed",
+  "task.stage.approvers.set",
+  "task.stage.updated",
+  "task.stage.reopened",
+  "stage.proposed",
+  "stage.approved",
+  "stage.rejected"
+]);
 var KNOWN_EVENT_TYPES = /* @__PURE__ */ new Set([
   "project.initialized",
+  "project.waits.migrated",
   "preset.imported",
   "role.defined",
   "role.retired",
@@ -17940,6 +18561,7 @@ var KNOWN_EVENT_TYPES = /* @__PURE__ */ new Set([
   "task.priority.set",
   "task.tags.updated",
   "task.dependencies.updated",
+  "task.waits.updated",
   "task.tower.set",
   "task.workspace.set",
   "task.activated",
@@ -17996,6 +18618,187 @@ function validateTaskPriorityChange(state, actor, { taskId: taskId2, priority })
 }
 function getIncompleteDependencies(state, task) {
   return (task.dependsOn ?? []).map(String).filter((id) => !isTerminalStatus(state.tasks.get(id)?.status));
+}
+function milestoneSatisfied(raw, { taskId: taskId2, stageId }) {
+  const target = raw.tasks.get(taskId2);
+  return stageId === null ? isTerminalStatus(target?.status) : isStageConsensusValid(
+    target,
+    target?.tower?.stages.findIndex((stage) => stage.stageId === stageId)
+  );
+}
+function evaluateDependencies(raw, task) {
+  const stages = task.tower?.stages ?? [];
+  const current = currentStageIndex(task);
+  return (task.dependencies ?? wholeTaskDependencies(task.dependsOn)).map(
+    (edge) => {
+      const target = raw.tasks.get(edge.taskId);
+      const index = stages.findIndex((stage) => stage.stageId === edge.at);
+      const satisfied = milestoneSatisfied(raw, edge);
+      return {
+        ...edge,
+        scope: isTerminalStatus(task.status) ? "terminal" : edge.at === null || index === current ? "current" : current === -1 || index < current ? "passed" : "future",
+        satisfied,
+        reasonCode: satisfied ? null : !target ? "missing-target" : target.status === "closed" ? "closed-without-consensus" : edge.stageId === null ? "await-terminal" : "await-consensus",
+        targetStatus: target?.status ?? null
+      };
+    }
+  );
+}
+function unmetAt(raw, task, at) {
+  return task.dependencies.filter(
+    (edge) => (edge.at === null || edge.at === at) && !milestoneSatisfied(raw, edge)
+  );
+}
+function assertStageDependencies(raw, task, at, dispatch = false) {
+  if (raw.waitModel !== 2) return;
+  const dependencies = unmetAt(raw, task, at);
+  if (dependencies.length) {
+    throw makeError(
+      dispatch ? "STALE_DISPATCH" : "DEPENDENCY_UNSATISFIED",
+      `Task ${task.id}:${at} is waiting for ${dependencies.map(
+        ({ taskId: taskId2, stageId }) => stageId ? `${taskId2}:${stageId}` : taskId2
+      ).join(", ")}.`,
+      { taskId: task.id, at, dependencies }
+    );
+  }
+}
+function assertCanonicalEdges(dependencies) {
+  if (!Array.isArray(dependencies) || !dependencies.every(
+    (edge) => edge && isCanonicalTaskId(edge.taskId) && [edge.at, edge.stageId].every(
+      (id) => id === null || typeof id === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)
+    ) && (edge.at !== null || edge.stageId === null)
+  ) || new Set(dependencies.map(edgeKey)).size !== dependencies.length || sortDependencies(dependencies).some((edge, i) => edge !== dependencies[i])) {
+    throw makeError(
+      "INVALID_DEPENDENCY",
+      "Dependencies must be unique, canonical and sorted."
+    );
+  }
+}
+function setDependencies(task, dependencies) {
+  task.dependencies = dependencies.map(({ at, taskId: taskId2, stageId }) => ({
+    at,
+    taskId: taskId2,
+    stageId
+  }));
+  task.dependsOn = dependencies.filter(({ at }) => at === null).map(({ taskId: taskId2 }) => taskId2);
+}
+function indexDependencies(raw, task) {
+  for (const edge of task.dependencies) {
+    const incoming = raw.waiters.get(edge.taskId) ?? /* @__PURE__ */ new Map();
+    const edges = incoming.get(task.id) ?? [];
+    edges.push(edge);
+    incoming.set(task.id, edges);
+    raw.waiters.set(edge.taskId, incoming);
+  }
+}
+function reindexDependencies(raw) {
+  raw.waiters.clear();
+  for (const task of raw.tasks.values()) indexDependencies(raw, task);
+}
+var currentStageId = (task) => task.tower?.stages[currentStageIndex(task)]?.stageId ?? null;
+function snapshotWaiters(raw, targetId) {
+  const waits = [];
+  for (const [taskId2, edges] of raw.waiters.get(targetId) ?? []) {
+    const task = raw.tasks.get(taskId2);
+    if (task.status !== "active") continue;
+    const at = currentStageId(task);
+    waits.push({
+      task,
+      epoch: task.dispatchEpoch,
+      satisfied: edges.filter(
+        (edge) => (edge.at === null || edge.at === at) && milestoneSatisfied(raw, edge)
+      )
+    });
+  }
+  return waits;
+}
+function propagateMilestones(raw, changed, wasTerminal, waits) {
+  for (const { task, epoch, satisfied } of waits) {
+    if (task.status === "active" && task.dispatchEpoch === epoch && satisfied.some((edge) => !milestoneSatisfied(raw, edge))) {
+      task.dispatchEpoch = nextDispatchEpoch(task);
+    }
+  }
+  if (wasTerminal || !isTerminalStatus(changed?.status)) return [];
+  const queue = [changed.id];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const [taskId2, edges] of raw.waiters.get(queue[i]) ?? []) {
+      const task = raw.tasks.get(taskId2);
+      if (task.status !== "active" || !edges.some(({ at }) => at === null))
+        continue;
+      recomputeTaskCompletion(raw, task);
+      if (task.status === "completed") queue.push(taskId2);
+    }
+  }
+  return queue;
+}
+function planDependencyMigration(raw) {
+  const diagnostics = [];
+  const mappings = [];
+  const candidates = /* @__PURE__ */ new Map();
+  const childrenByParent = /* @__PURE__ */ new Map();
+  for (const child of raw.tasks.values()) {
+    if (!child.parentId) continue;
+    if (!raw.tasks.has(child.parentId)) {
+      diagnostics.push({
+        taskId: child.id,
+        at: null,
+        target: { taskId: child.parentId, stageId: null },
+        code: "missing-parent",
+        remedy: "Recover the missing legacy reference before migrating."
+      });
+    } else if (child.blocksParent) {
+      const children = childrenByParent.get(child.parentId) ?? [];
+      children.push(child);
+      childrenByParent.set(child.parentId, children);
+    }
+  }
+  for (const task of raw.tasks.values()) {
+    const edges = wholeTaskDependencies([...new Set(task.dependsOn)]);
+    if (!isTerminalStatus(task.status)) {
+      const index = getEffectiveWaitStageIndex(task);
+      const at = task.tower?.stages[index]?.stageId ?? null;
+      for (const child of childrenByParent.get(task.id) ?? []) {
+        if (!at || isStageConsensusValid(task, index) && !isTerminalStatus(child.status)) {
+          diagnostics.push({
+            taskId: task.id,
+            at,
+            target: { taskId: child.id, stageId: null },
+            code: at ? "passed-gate-still-waiting" : "missing-gate",
+            remedy: "Resolve the legacy wait in an isolated copy before migrating."
+          });
+        } else {
+          edges.push({ at, taskId: child.id, stageId: null });
+        }
+      }
+    }
+    if (task.status === "active" && !Number.isSafeInteger(task.dispatchEpoch + 1)) {
+      diagnostics.push({
+        taskId: task.id,
+        at: null,
+        target: null,
+        code: "dispatch-epoch-overflow",
+        remedy: "Resolve the invalid dispatch epoch before migrating."
+      });
+    }
+    const dependencies = sortDependencies(edges);
+    candidates.set(task.id, { ...task, dependencies });
+    mappings.push({ taskId: task.id, dependencies });
+  }
+  try {
+    assertMilestoneGraph(candidates);
+  } catch (error) {
+    if (!["INVALID_DEPENDENCY", "DEPENDENCY_CYCLE"].includes(error.code))
+      throw error;
+    diagnostics.push({
+      taskId: error.details?.taskId ?? null,
+      at: error.details?.at ?? null,
+      target: error.details?.target ?? null,
+      code: error.code,
+      remedy: error.message
+    });
+  }
+  mappings.sort((a, b) => compareTaskIds(a.taskId, b.taskId));
+  return { mappings, diagnostics };
 }
 function requireEditableDependencyTask(state, taskId2) {
   if (!isCanonicalTaskId(taskId2)) {
@@ -18131,15 +18934,21 @@ function validateStoredTags(values) {
 function buildStageStateFromSpec(specStage) {
   return {
     stageId: specStage.id,
-    label: specStage.label,
+    ...specStage.label !== void 0 && { label: specStage.label },
     deliverable: specStage.deliverable,
     proposer: specStage.proposer,
     approvers: [...specStage.approvers || []],
     allowSelfReview: Boolean(specStage.allowSelfReview),
     skipped: Boolean(specStage.skipped),
-    waitForChildren: Boolean(specStage.waitForChildren),
-    propose: cloneJson(specStage.propose),
-    review: cloneJson(specStage.review),
+    ...Object.hasOwn(specStage, "waitForChildren") && {
+      waitForChildren: Boolean(specStage.waitForChildren)
+    },
+    ...specStage.propose !== void 0 && {
+      propose: cloneJson(specStage.propose)
+    },
+    ...specStage.review !== void 0 && {
+      review: cloneJson(specStage.review)
+    },
     contractRevision: 1,
     approvalPolicyRevision: 1,
     currentProposalId: null,
@@ -18215,10 +19024,13 @@ function isStageConsensusValid(task, stageIndex) {
   }
   return true;
 }
-function clearDispatchBlock(task, matches = () => true) {
+function clearDispatchBlock(task, matches2 = () => true) {
   for (const key of ["dispatchFailure", "stageBlock"]) {
-    if (task[key] && matches(task[key].stageId)) delete task[key];
+    if (task[key] && matches2(task[key].stageId)) delete task[key];
   }
+}
+function resetDispatchAttempts(task, v2) {
+  if (!v2 || !task.stageBlock) clearDispatchBlock(task);
 }
 function invalidateStagesFrom(task, startIndex) {
   if (!task?.tower?.stages) return;
@@ -18267,14 +19079,14 @@ function validateBlockTarget(task, stageIndex, targetStageId) {
     );
   }
 }
-function stageReopenInfo(task, stageId) {
+function stageReopenInfo(task, stageId, waitModel = 2) {
   const index = task?.tower?.stages.findIndex((s) => s.stageId === stageId) ?? -1;
   if (!task) throw makeError("TASK_NOT_FOUND", "Unknown task.");
   if (index < 0)
     throw makeError("INVALID_STAGE", `Unknown stage "${stageId}".`);
   const stage = task.tower.stages[index];
   const current = currentStageIndex(task);
-  if (task.status !== "active" && task.status !== "completed" || stage.skipped || !(isStageConsensusValid(task, index) || index === current && (stage.currentProposalId !== null || task.stageBlock?.stageId === stageId))) {
+  if (task.status !== "active" && task.status !== "completed" || stage.skipped || !(isStageConsensusValid(task, index) || index === current && (stage.currentProposalId !== null || task.stageBlock?.stageId === stageId || waitModel === 2 && deriveStageStatus(task, index) === "rejected"))) {
     throw makeError(
       "INVALID_STATE",
       `Task ${task.id} stage "${stageId}" has no current work or consensus to reopen.`
@@ -18296,9 +19108,7 @@ function applyDispatchBlock(state, ev, p) {
   const stage = task?.tower?.stages[idx];
   const failed = ev.type === "stage.dispatch.failed";
   const attempts = task?.dispatchFailure;
-  if (!isCanonicalTaskId(p.taskId) || !stage || stage.stageId !== p.stageId || !state.roles.has(p.role) || !["propose", "review"].includes(p.action) || currentWorkerAction(task, idx, p.role) !== p.action || task.stageBlock || task.dispatchEpoch !== p.dispatchEpoch || stage.currentProposalId !== p.proposalId || typeof p.dispatchId !== "string" || !p.dispatchId.trim() || attempts?.dispatchId === p.dispatchId || ev.actor !== (failed ? "silvermoon" : p.role) || idx === getEffectiveWaitStageIndex(task) && !areAllBlockingChildrenTerminal(state, task.id) || !(task.dependsOn || []).every(
-    (id) => isTerminalStatus(state.tasks.get(id)?.status)
-  )) {
+  if (!isCanonicalTaskId(p.taskId) || !stage || stage.stageId !== p.stageId || !state.roles.has(p.role) || !["propose", "review"].includes(p.action) || currentWorkerAction(task, idx, p.role) !== p.action || task.stageBlock || task.dispatchEpoch !== p.dispatchEpoch || stage.currentProposalId !== p.proposalId || typeof p.dispatchId !== "string" || !p.dispatchId.trim() || attempts?.dispatchId === p.dispatchId || ev.actor !== (failed ? "silvermoon" : p.role) || (state.waitModel === 2 ? unmetAt(state, task, p.stageId).length > 0 : idx === getEffectiveWaitStageIndex(task) && !areAllBlockingChildrenTerminal(state, task.id) || getIncompleteDependencies(state, task).length > 0)) {
     throw makeError(
       "STALE_DISPATCH",
       "Cannot record a block or failure for this dispatch."
@@ -18308,7 +19118,7 @@ function applyDispatchBlock(state, ev, p) {
     if (!["blocked", "failed"].includes(p.outcome) || !(p.exitCode === null || Number.isSafeInteger(p.exitCode)) || !(p.signal === null || typeof p.signal === "string" && /^SIG[A-Z0-9]+$/.test(p.signal))) {
       throw makeError("INVALID_STATE", "Invalid dispatch failure outcome.");
     }
-    const count = (attempts?.stageId === p.stageId && attempts.action === p.action ? attempts.count : 0) + 1;
+    const count = (attempts?.stageId === p.stageId && attempts.action === p.action && (state.waitModel !== 2 || attempts.dispatchEpoch === p.dispatchEpoch) ? attempts.count : 0) + 1;
     task.dispatchFailure = { ...p, count, seq: ev.seq };
     if (count === DISPATCH_FAILURE_THRESHOLD) {
       task.stageBlock = {
@@ -18368,7 +19178,7 @@ function recomputeTaskCompletion(rawState, task) {
       break;
     }
   }
-  if (hasActive && allConsensus && areAllBlockingChildrenTerminal(rawState, task.id)) {
+  if (hasActive && allConsensus && (rawState.waitModel === 2 ? task.status === "completed" || unmetAt(rawState, task, null).length === 0 : areAllBlockingChildrenTerminal(rawState, task.id))) {
     task.status = "completed";
   } else if (task.status === "completed") {
     task.status = "active";
@@ -18384,6 +19194,7 @@ function nextDispatchEpoch(task) {
   return task.dispatchEpoch + 1;
 }
 function* blockingAncestors(rawState, childTask) {
+  if (rawState.waitModel === 2) return;
   let cur = childTask;
   const visited = /* @__PURE__ */ new Set([cur.id]);
   while (cur && cur.parentId && cur.blocksParent) {
@@ -18410,6 +19221,7 @@ function propagateBlockingChildChange(rawState, childTask, { invalidateGate }) {
 }
 function finalizeTaskStateTransition(rawState, task, wasCompleted) {
   recomputeTaskCompletion(rawState, task);
+  if (rawState.waitModel === 2) return;
   const isCompletedNow = task.status === "completed";
   if (task.parentId && task.blocksParent) {
     if (wasCompleted && !isCompletedNow) {
@@ -18420,6 +19232,7 @@ function finalizeTaskStateTransition(rawState, task, wasCompleted) {
   }
 }
 function handleGateMigration(rawState, task, prevGateStageId, earliestAffected) {
+  if (rawState.waitModel === 2) return earliestAffected;
   const nextGateIdx = getEffectiveWaitStageIndex(task);
   const nextGateStageId = nextGateIdx >= 0 ? task.tower.stages[nextGateIdx].stageId : null;
   if (nextGateStageId !== prevGateStageId && nextGateIdx >= 0) {
@@ -18485,6 +19298,8 @@ function validateDirectiveRetirement(rawState, { actor, seq }, { id, addedSeq })
 function createEmptyRawState() {
   return {
     project: null,
+    waitModel: 1,
+    waiters: /* @__PURE__ */ new Map(),
     presets: /* @__PURE__ */ new Map(),
     roles: /* @__PURE__ */ new Map(),
     roleModels: {},
@@ -18518,6 +19333,43 @@ function applyEventToRawState(rawState, ev) {
     );
   }
   const p = ev.payload || {};
+  const v2 = rawState.waitModel === 2;
+  const changedId = String(ev.type === "task.created" ? p.id : p.taskId);
+  const trackMilestones = v2 && MILESTONE_EVENTS.has(ev.type);
+  const changedBefore = rawState.tasks.get(changedId);
+  const wasTerminal = isTerminalStatus(changedBefore?.status);
+  const waitersBefore = trackMilestones ? snapshotWaiters(rawState, changedId) : [];
+  if (v2) {
+    const specs = [
+      ...p.towerSpec?.stages ?? [],
+      ...(p.templates ?? []).flatMap(
+        (template) => template.towerSpec?.stages ?? []
+      ),
+      ...p.stage ? [p.stage] : []
+    ];
+    if (ev.type === "task.dependencies.updated" || ["parentId", "blocksParent", "reopenParent"].some(
+      (key) => Object.hasOwn(p, key)
+    ) || specs.some(
+      (spec) => ["parentId", "blocksParent", "waitForChildren"].some(
+        (key) => Object.hasOwn(spec, key)
+      )
+    )) {
+      throw makeError(
+        "LEGACY_WAIT_SYNTAX",
+        "Use tags, explicit dependencies (set-task-deps --at), or reopen-stage instead of parent/child waits."
+      );
+    }
+    if (["stage.proposed", "stage.approved", "stage.rejected"].includes(
+      ev.type
+    ) && changedBefore) {
+      assertStageDependencies(rawState, changedBefore, p.stageId);
+    }
+  } else if (ev.type === "task.waits.updated") {
+    throw makeError(
+      "WAIT_MIGRATION_REQUIRED",
+      "Migrate legacy task dependencies first."
+    );
+  }
   const dependencyTask = ev.type === "task.dependencies.updated" ? validateDependencyUpdate(rawState, ev.actor, p) : null;
   const closingTask = ev.type === "task.closed" ? validateTaskClosure(rawState, ev.actor, p) : null;
   const reprioritizedTask = ev.type === "task.priority.set" ? validateTaskPriorityChange(rawState, ev.actor, p) : null;
@@ -18538,6 +19390,13 @@ function applyEventToRawState(rawState, ev) {
   }
   switch (ev.type) {
     case "project.initialized": {
+      if (rawState.project || Object.hasOwn(p, "waitModel") && p.waitModel !== 2) {
+        throw makeError(
+          "INVALID_STATE",
+          "Invalid project initialization or wait model."
+        );
+      }
+      rawState.waitModel = p.waitModel ?? 1;
       rawState.project = {
         slug: p.slug,
         goal: p.goal,
@@ -18551,6 +19410,35 @@ function applyEventToRawState(rawState, ev) {
           summary: "Initial project wiki"
         };
       }
+      break;
+    }
+    case "project.waits.migrated": {
+      if (v2 || !rawState.project || ev.actor !== "silvermoon" || p.version !== 2 || p.fromSeq !== rawState.latestSeq || ev.seq !== p.fromSeq + 1) {
+        throw makeError(
+          "INVALID_STATE",
+          "Invalid or repeated dependency migration boundary."
+        );
+      }
+      const { mappings, diagnostics } = planDependencyMigration(rawState);
+      if (diagnostics.length || !isDeepStrictEqual(mappings, p.mappings)) {
+        throw makeError(
+          "WAIT_MIGRATION_CONFLICT",
+          "The legacy dependency mapping does not match replay.",
+          { diagnostics }
+        );
+      }
+      for (const { taskId: taskId2, dependencies } of mappings) {
+        const task = rawState.tasks.get(taskId2);
+        setDependencies(task, dependencies);
+        delete task.parentId;
+        delete task.blocksParent;
+        for (const stage of task.tower?.stages ?? [])
+          delete stage.waitForChildren;
+        if (task.status === "active")
+          task.dispatchEpoch = nextDispatchEpoch(task);
+      }
+      rawState.waitModel = 2;
+      reindexDependencies(rawState);
       break;
     }
     case "preset.imported": {
@@ -18659,8 +19547,10 @@ function applyEventToRawState(rawState, ev) {
         priority: initialPriority,
         tags: Object.hasOwn(p, "tags") ? validateStoredTags(p.tags) : [],
         description: p.description || "",
-        parentId: p.parentId ? String(p.parentId) : null,
-        blocksParent: p.parentId ? p.blocksParent !== false : false,
+        ...!v2 && {
+          parentId: p.parentId ? String(p.parentId) : null,
+          blocksParent: p.parentId ? p.blocksParent !== false : false
+        },
         dependsOn: Array.isArray(p.dependsOn) ? p.dependsOn.map((d) => String(d)) : [],
         relatedTo: Array.isArray(p.relatedTo) ? p.relatedTo.map((r) => String(r)) : [],
         status: p.status === "active" ? "active" : "backlog",
@@ -18672,6 +19562,23 @@ function applyEventToRawState(rawState, ev) {
         createdAt: ev.ts,
         updatedAt: ev.ts
       };
+      if (v2) {
+        if (Object.hasOwn(p, "dependsOn")) {
+          throw makeError(
+            "LEGACY_WAIT_SYNTAX",
+            "New task events must use canonical dependencies."
+          );
+        }
+        assertCanonicalEdges(p.dependencies);
+        if (p.dependencies.some(({ at }) => at !== null)) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            "Configure stage dependencies after task creation."
+          );
+        }
+        setDependencies(task, p.dependencies);
+        indexDependencies(rawState, task);
+      }
       rawState.tasks.set(id, task);
       if (task.parentId && task.blocksParent) {
         propagateBlockingChildChange(rawState, task, { invalidateGate: true });
@@ -18705,6 +19612,50 @@ function applyEventToRawState(rawState, ev) {
       dependencyTask.updatedAt = ev.ts;
       break;
     }
+    case "task.waits.updated": {
+      if (ev.actor !== "silvermoon") {
+        throw makeError(
+          "FORBIDDEN",
+          "Only the Master can edit task dependencies."
+        );
+      }
+      const task = requireEditableDependencyTask(rawState, p.taskId);
+      assertCanonicalEdges(p.dependencies);
+      const prior = new Set(task.dependencies.map(edgeKey));
+      const at = currentStageId(task);
+      let bumpsEpoch = false;
+      for (const edge of p.dependencies) {
+        if (prior.has(edgeKey(edge))) continue;
+        const index = task.tower?.stages.findIndex(
+          (stage) => stage.stageId === edge.at
+        );
+        if (edge.at !== null && isStageConsensusValid(task, index)) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            `Task ${task.id}:${edge.at} already has consensus. Reopen the stage before adding a dependency.`
+          );
+        }
+        if (edge.stageId !== null && rawState.tasks.get(edge.taskId)?.status === "closed" && !milestoneSatisfied(rawState, edge)) {
+          throw makeError(
+            "INVALID_DEPENDENCY",
+            `Task ${edge.taskId} closed without consensus at ${edge.stageId}.`
+          );
+        }
+        if (edge.at === null || edge.at === at) bumpsEpoch = true;
+      }
+      for (const { taskId: taskId2 } of task.dependencies) {
+        const incoming = rawState.waiters.get(taskId2);
+        incoming?.delete(task.id);
+        if (incoming?.size === 0) rawState.waiters.delete(taskId2);
+      }
+      setDependencies(task, p.dependencies);
+      indexDependencies(rawState, task);
+      if (bumpsEpoch && task.status === "active")
+        task.dispatchEpoch = nextDispatchEpoch(task);
+      recomputeTaskCompletion(rawState, task);
+      task.updatedAt = ev.ts;
+      break;
+    }
     case "task.tower.set": {
       const task = rawState.tasks.get(String(p.taskId));
       if (!task) {
@@ -18727,7 +19678,7 @@ function applyEventToRawState(rawState, ev) {
       }
       task.workspace = cloneJson(p.workspace);
       task.workspaceRevision += 1;
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.updatedAt = ev.ts;
       break;
     }
@@ -18737,7 +19688,7 @@ function applyEventToRawState(rawState, ev) {
         throw new Error(`Unknown task "${p.taskId}" in task.activated.`);
       }
       const wasCompleted = task.status === "completed";
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -18750,7 +19701,7 @@ function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       task.status = "backlog";
-      clearDispatchBlock(task);
+      resetDispatchAttempts(task, v2);
       task.dispatchEpoch += 1;
       task.updatedAt = ev.ts;
       if (wasCompleted && task.parentId && task.blocksParent) {
@@ -18849,6 +19800,7 @@ function applyEventToRawState(rawState, ev) {
           )
         );
         if (allApproved) {
+          assertStageDependencies(rawState, task, stage.stageId);
           stage.currentConsensusId = ev.seq;
           stage.consensusPolicyRevision = stage.approvalPolicyRevision;
         } else {
@@ -18969,7 +19921,7 @@ function applyEventToRawState(rawState, ev) {
         throw makeError("FORBIDDEN", "Only the Master can reopen a stage.");
       validateStageReason(p.reason);
       const task = rawState.tasks.get(p.taskId);
-      const { index, previousProposalId, previousConsensusId, blockSeq } = stageReopenInfo(task, p.stageId);
+      const { index, previousProposalId, previousConsensusId, blockSeq } = stageReopenInfo(task, p.stageId, rawState.waitModel);
       if (p.previousProposalId !== previousProposalId || p.previousConsensusId !== previousConsensusId || p.blockSeq !== blockSeq) {
         throw makeError(
           "INVALID_STATE",
@@ -18982,6 +19934,8 @@ function applyEventToRawState(rawState, ev) {
           nextDispatchEpoch(parent);
       }
       task.dispatchEpoch = nextDispatchEpoch(task);
+      if (v2)
+        task.tower.stages[index].rejectionReviewOffset = task.tower.stages[index].reviews.length;
       invalidateStagesFrom(task, index);
       task.latestReopen = {
         stageId: p.stageId,
@@ -19187,6 +20141,22 @@ function applyEventToRawState(rawState, ev) {
     default:
       throw new Error(`Unhandled event type: "${ev.type}".`);
   }
+  if (v2 && WAIT_GRAPH_EVENTS.has(ev.type)) {
+    assertMilestoneGraph(rawState.tasks);
+    const changed = rawState.tasks.get(changedId);
+    if (changed?.dependencies.some((edge) => edge.taskId === changedId)) {
+      throw makeError(
+        "INVALID_DEPENDENCY",
+        "Task dependencies must reference another task; stage order already defines internal waits."
+      );
+    }
+  }
+  const terminalChanges = trackMilestones ? propagateMilestones(
+    rawState,
+    rawState.tasks.get(changedId),
+    wasTerminal,
+    waitersBefore
+  ) : [];
   if (ev.type === "stage.proposed" || ev.type === "stage.approved" || ev.type === "task.stage.approvers.set") {
     const taskId2 = String(p.taskId);
     const stage = rawState.tasks.get(taskId2)?.tower?.stages.find(({ stageId }) => stageId === p.stageId);
@@ -19205,6 +20175,7 @@ function applyEventToRawState(rawState, ev) {
   }
   rawState.latestSeq = ev.seq;
   rawState.eventCount += 1;
+  return terminalChanges;
 }
 function applyEventsToRawState(rawState, events) {
   for (const ev of events) {
@@ -19237,6 +20208,7 @@ function serializeRawState(rawState) {
     eventCount: rawState.eventCount,
     nextTaskSeq: rawState.nextTaskSeq,
     project: cloneJson(rawState.project),
+    waitModel: rawState.waitModel,
     presets: cloneJson(presets),
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
@@ -19260,6 +20232,7 @@ function deserializeRawState(snapshot) {
   raw.eventCount = snapshot.eventCount || 0;
   raw.nextTaskSeq = snapshot.nextTaskSeq || 1;
   raw.project = cloneJson(snapshot.project);
+  raw.waitModel = snapshot.waitModel ?? 1;
   raw.presets = new Map(cloneJson(snapshot.presets || []));
   raw.roles = new Map(cloneJson(snapshot.roles || []));
   raw.roleModels = cloneJson(snapshot.roleModels || {});
@@ -19278,6 +20251,7 @@ function deserializeRawState(snapshot) {
     task.priority = Object.hasOwn(task, "priority") ? validateTaskPriority(task.priority) : DEFAULT_TASK_PRIORITY;
     task.tags = Object.hasOwn(task, "tags") ? validateStoredTags(task.tags) : [];
   }
+  if (raw.waitModel === 2) reindexDependencies(raw);
   raw.directives = /* @__PURE__ */ new Map();
   for (const d of cloneJson(snapshot.directives || [])) {
     raw.directives.set(d.id, d);
@@ -19350,6 +20324,7 @@ function reduceEvents(events, baseSnapshot = null) {
   applyEventsToRawState(raw, events);
   return {
     project: raw.project,
+    waitModel: raw.waitModel,
     presets: raw.presets,
     roles: raw.roles,
     roleModels: raw.roleModels,
@@ -19378,22 +20353,22 @@ function padSeq(seq) {
   return String(seq).padStart(6, "0");
 }
 function getEventsDir(ledgerDir) {
-  return join6(ledgerDir, EVENTS_DIRNAME);
+  return join8(ledgerDir, EVENTS_DIRNAME);
 }
 function getCurrentSegmentPath(ledgerDir) {
-  return join6(getEventsDir(ledgerDir), CURRENT_SEGMENT_FILENAME);
+  return join8(getEventsDir(ledgerDir), CURRENT_SEGMENT_FILENAME);
 }
 function getSnapshotsDir(ledgerDir) {
-  return join6(ledgerDir, SNAPSHOTS_DIRNAME);
+  return join8(ledgerDir, SNAPSHOTS_DIRNAME);
 }
 function getSnapshotPath(ledgerDir, seq) {
-  return join6(getSnapshotsDir(ledgerDir), `${padSeq(seq)}.json`);
+  return join8(getSnapshotsDir(ledgerDir), `${padSeq(seq)}.json`);
 }
 function getLedgerLockPath(ledgerDir) {
-  return join6(ledgerDir, LEDGER_LOCK_FILENAME);
+  return join8(ledgerDir, LEDGER_LOCK_FILENAME);
 }
 function isLedgerInitialized(ledgerDir) {
-  return !lstatSync5(join6(ledgerDir, RESTORE_MARKER), { throwIfNoEntry: false }) && existsSync(getEventsDir(ledgerDir));
+  return !lstatSync6(join8(ledgerDir, RESTORE_MARKER), { throwIfNoEntry: false }) && existsSync2(getEventsDir(ledgerDir));
 }
 function assertLedgerInitialized(ledgerDir) {
   const eventsDir = getEventsDir(ledgerDir);
@@ -19417,8 +20392,8 @@ function resolveSegmentSize(explicitSize) {
   return DEFAULT_SEGMENT_SIZE;
 }
 function parseJsonlFile(filePath) {
-  if (!existsSync(filePath)) return [];
-  return parseJsonl(readFileSync2(filePath, "utf8"), filePath);
+  if (!existsSync2(filePath)) return [];
+  return parseJsonl(readFileSync3(filePath, "utf8"), filePath);
 }
 function parseJsonl(raw, filePath) {
   const events = [];
@@ -19439,7 +20414,7 @@ function parseJsonl(raw, filePath) {
 }
 function listSealedSegments(ledgerDir) {
   const eventsDir = getEventsDir(ledgerDir);
-  if (!existsSync(eventsDir)) return [];
+  if (!existsSync2(eventsDir)) return [];
   const entries = readdirSync3(eventsDir);
   const segments = [];
   for (const file of entries) {
@@ -19449,7 +20424,7 @@ function listSealedSegments(ledgerDir) {
     const endSeq = Number.parseInt(match[2], 10);
     segments.push({
       file,
-      path: join6(eventsDir, file),
+      path: join8(eventsDir, file),
       startSeq,
       endSeq
     });
@@ -19459,12 +20434,12 @@ function listSealedSegments(ledgerDir) {
 }
 function cleanupResidualTempFiles(ledgerDir) {
   const eventsDir = getEventsDir(ledgerDir);
-  if (!existsSync(eventsDir)) return 0;
+  if (!existsSync2(eventsDir)) return 0;
   let removed = 0;
   for (const name6 of readdirSync3(eventsDir)) {
     if (name6.includes(".tmp-")) {
       try {
-        unlinkSync2(join6(eventsDir, name6));
+        unlinkSync2(join8(eventsDir, name6));
         removed += 1;
       } catch {
       }
@@ -19566,14 +20541,14 @@ function getLatestSeq(ledgerDir) {
 }
 function listSnapshots(ledgerDir) {
   const snapshotsDir = getSnapshotsDir(ledgerDir);
-  if (!existsSync(snapshotsDir)) return [];
+  if (!existsSync2(snapshotsDir)) return [];
   const entries = readdirSync3(snapshotsDir);
   const snapshots2 = [];
   for (const file of entries) {
     const match = SNAPSHOT_FILE_RE.exec(file);
     if (!match) continue;
     const seq = Number.parseInt(match[1], 10);
-    snapshots2.push({ file, path: join6(snapshotsDir, file), seq });
+    snapshots2.push({ file, path: join8(snapshotsDir, file), seq });
   }
   snapshots2.sort((a, b) => a.seq - b.seq);
   return snapshots2;
@@ -19582,7 +20557,7 @@ function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
   const candidates = listSnapshots(ledgerDir).filter((s) => s.seq <= maxSeq).reverse();
   for (const cand of candidates) {
     try {
-      const parsed = JSON.parse(readFileSync2(cand.path, "utf8"));
+      const parsed = JSON.parse(readFileSync3(cand.path, "utf8"));
       if (parsed && parsed.snapshotSchemaVersion === SNAPSHOT_SCHEMA_VERSION && parsed.seq === cand.seq) {
         return parsed;
       }
@@ -19602,14 +20577,14 @@ function writeSnapshot(ledgerDir, rawState) {
 }
 var PROJECT_IDENTITY_FILE = ".project-identity.json";
 function applyProjectIdentity(ledgerDir, state) {
-  const stat = lstatSync5(join6(ledgerDir, PROJECT_IDENTITY_FILE), {
+  const stat = lstatSync6(join8(ledgerDir, PROJECT_IDENTITY_FILE), {
     throwIfNoEntry: false
   });
   if (!stat || !state.project) return state;
   if (!stat.isFile() || stat.size > 4096)
     throw new Error("Invalid local project identity file.");
   const identity7 = JSON.parse(
-    readFileSync2(join6(ledgerDir, PROJECT_IDENTITY_FILE), "utf8")
+    readFileSync3(join8(ledgerDir, PROJECT_IDENTITY_FILE), "utf8")
   );
   return validateProjectIdentity(
     basename2(realpathSync3(ledgerDir)),
@@ -19624,10 +20599,10 @@ function validateProjectIdentity(directorySlug, state, identity7) {
     );
   return { ...state, project: { ...state.project, slug: identity7.slug } };
 }
-function loadLedgerState(ledgerDir, { upToSeq, restoring = false } = {}) {
+function loadLedgerState(ledgerDir, { upToSeq, restoring = false, useSnapshot = true } = {}) {
   const cap = upToSeq === void 0 ? Infinity : upToSeq;
   const allEvents = readAllEventsVerified(ledgerDir, restoring);
-  const latestSnapshot = readLatestSnapshot(ledgerDir, cap);
+  const latestSnapshot = useSnapshot ? readLatestSnapshot(ledgerDir, cap) : null;
   const snapshot = Array.isArray(latestSnapshot?.consensusHistory) ? latestSnapshot : null;
   const minSeq = snapshot ? snapshot.seq : 0;
   const deltaEvents = allEvents.filter((e) => e.seq > minSeq && e.seq <= cap);
@@ -19640,7 +20615,7 @@ function sleepSync(ms) {
 }
 function readLockMeta(lockPath) {
   try {
-    const raw = readFileSync2(lockPath, "utf8").trim();
+    const raw = readFileSync3(lockPath, "utf8").trim();
     if (!raw) return null;
     return JSON.parse(raw);
   } catch {
@@ -19651,8 +20626,8 @@ function sleepAsync(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 function getOsLockKeyHash(lockPath) {
-  const norm = join6(
-    realpathSync3(dirname2(resolve3(lockPath))),
+  const norm = join8(
+    realpathSync3(dirname2(resolve4(lockPath))),
     basename2(lockPath)
   );
   const canonical = process.platform === "win32" ? norm.toLowerCase() : norm;
@@ -19690,6 +20665,10 @@ function tryListenNetLock(listenOptions, confirmAccessDenied) {
     const onListening = () => {
       server.removeListener("error", onError);
       resolveAttempt({
+        check() {
+          if (!server.listening)
+            throw new Error("OS lock is no longer listening.");
+        },
         async release() {
           await new Promise((done) => {
             try {
@@ -19711,7 +20690,7 @@ function resolveFlockPath(lockPath) {
 }
 function tryPosixFlock(lockPath) {
   const flockFile = resolveFlockPath(lockPath);
-  const existing = lstatSync5(flockFile, { throwIfNoEntry: false });
+  const existing = lstatSync6(flockFile, { throwIfNoEntry: false });
   if (existing && (!existing.isFile() || existing.nlink !== 1))
     throw new Error("Unsafe flock file.");
   return new Promise((resolveAttempt, rejectAttempt) => {
@@ -19825,13 +20804,13 @@ async function acquireOsMutex(lockPath, timeoutMs) {
 }
 async function withExclusiveLock(lockPath, fn, {
   timeoutMs = 15e3,
-  leaseMs = 6e4,
+  leaseMs = RUNNER_LEASE_MS,
   renewIntervalMs = 0,
   runnerInfo,
   validate: validate2,
   onContention
 } = {}) {
-  if (!validate2) mkdirSync2(resolve3(lockPath, ".."), { recursive: true });
+  if (!validate2) mkdirSync2(resolve4(lockPath, ".."), { recursive: true });
   const osLock = onContention ? await tryOsMutex(lockPath, getOsLockKeyHash(lockPath), true) : await acquireOsMutex(lockPath, timeoutMs);
   if (!osLock) return onContention();
   try {
@@ -19848,7 +20827,8 @@ async function withExclusiveLock(lockPath, fn, {
     startedAt: createdAt,
     adapter: runnerInfo.adapter,
     concurrency: runnerInfo.concurrency,
-    activeWorkers: runnerInfo.activeWorkers
+    activeWorkers: runnerInfo.activeWorkers,
+    maxRejections: runnerInfo.maxRejections
   } : {};
   const readOwner = () => runnerInfo ? parseRunnerLockBytes(readRunnerLockBytes(lockPath))?.ownerToken : readLockMeta(lockPath)?.ownerToken;
   const lastWarningByPhase = /* @__PURE__ */ new Map();
@@ -19861,8 +20841,16 @@ async function withExclusiveLock(lockPath, fn, {
       `[RUNNER_LOCK_DIAGNOSTIC] ${phase} failed (${error?.code ?? "ERROR"}); OS mutex still held.`
     );
   };
-  const writeMeta = (renewedAt, omitMetrics = false) => {
-    const payload = JSON.stringify({
+  const executionsPath = join8(dirname2(lockPath), RUNNER_EXECUTIONS_FILENAME);
+  let executionRef;
+  let desiredExecutions = [];
+  const checkOwner = () => {
+    osLock.check?.();
+    if (readOwner() !== ownerToken)
+      throw new Error("Runner lock owner changed.");
+  };
+  const encodeMeta = (renewedAt, omitMetrics = false) => {
+    const meta = {
       ownerToken,
       pid: process.pid,
       createdAt,
@@ -19870,10 +20858,29 @@ async function withExclusiveLock(lockPath, fn, {
       leaseMs,
       ...runnerFields,
       ...omitMetrics && { concurrency: void 0, activeWorkers: void 0 }
-    });
-    atomicWriteSync(lockPath, `${payload}
-`);
+    };
+    let payload = `${JSON.stringify({
+      ...meta,
+      executionRef: omitMetrics ? void 0 : executionRef
+    })}
+`;
+    if (executionRef && !omitMetrics && Buffer.byteLength(payload) > RUNNER_LOCK_MAX_BYTES) {
+      executionRef = void 0;
+      warnRunnerLock("execution reference size", { code: "LOCK_TOO_LARGE" });
+      payload = `${JSON.stringify(meta)}
+`;
+    }
+    return payload;
   };
+  const writeMeta = (renewedAt, omitMetrics) => atomicWriteSync(lockPath, encodeMeta(renewedAt, omitMetrics));
+  let previousLock;
+  if (runnerInfo && !onContention) {
+    try {
+      previousLock = readRunnerLockBytes(lockPath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") warnRunnerLock("initial read", error);
+    }
+  }
   let metadataPublished = false;
   try {
     writeMeta(createdAt);
@@ -19884,10 +20891,69 @@ async function withExclusiveLock(lockPath, fn, {
       throw error;
     }
     warnRunnerLock("initial write", error);
+    if (runnerInfo) {
+      try {
+        osLock.check?.();
+        if (previousLock) {
+          if (previousLock.length > RUNNER_LOCK_MAX_BYTES || !previousLock.equals(readRunnerLockBytes(lockPath))) {
+            throw Object.assign(
+              new Error("Runner lock changed during takeover."),
+              {
+                code: "LOCK_CHANGED"
+              }
+            );
+          }
+          osLock.check?.();
+          writeMeta(createdAt);
+        } else {
+          writeFileSync4(lockPath, encodeMeta(createdAt), { flag: "wx" });
+        }
+      } catch (reservationError) {
+        warnRunnerLock("initial reservation", reservationError);
+        await osLock.release();
+        throw reservationError;
+      }
+    }
   }
+  let held = true;
+  const commitExecutions = (phase) => {
+    executionRef = void 0;
+    let withdrawing = false;
+    try {
+      checkOwner();
+      try {
+        const ref = randomUUID4();
+        atomicWriteSync(
+          executionsPath,
+          encodeExecutions(ref, desiredExecutions),
+          { mode: 384 }
+        );
+        executionRef = ref;
+      } catch (error) {
+        warnRunnerLock(phase, error);
+      }
+      withdrawing = !executionRef;
+      checkOwner();
+      writeMeta((/* @__PURE__ */ new Date()).toISOString());
+      metadataPublished = true;
+    } catch (error) {
+      warnRunnerLock(withdrawing ? "execution withdrawal" : phase, error);
+      executionRef = void 0;
+    }
+  };
+  const publishExecutions = (items) => {
+    if (!runnerInfo || !held) return;
+    desiredExecutions = items;
+    if (metadataPublished) commitExecutions("execution write");
+  };
+  if (runnerInfo) publishExecutions([]);
   let renewTimer = null;
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
+      if (runnerInfo && !executionRef) {
+        commitExecutions("renewal");
+        return;
+      }
       try {
         osLock.check?.();
         if (readOwner() === ownerToken) writeMeta((/* @__PURE__ */ new Date()).toISOString());
@@ -19899,7 +20965,6 @@ async function withExclusiveLock(lockPath, fn, {
       renewTimer.unref();
     }
   }
-  let held = true;
   const publishRunnerMetrics = ({ concurrency, activeWorkers }) => {
     if (!runnerInfo || !held) throw new Error("Runner lease is not held.");
     if (runnerFields.concurrency === concurrency && runnerFields.activeWorkers === activeWorkers)
@@ -19931,14 +20996,31 @@ async function withExclusiveLock(lockPath, fn, {
     return await fn({
       ownerToken,
       check: () => osLock.check?.(),
-      ...runnerInfo && { publishRunnerMetrics }
+      ...runnerInfo && { publishRunnerMetrics, publishExecutions }
     });
   } finally {
     held = false;
     if (renewTimer) {
       clearInterval(renewTimer);
     }
+    if (runnerInfo) {
+      try {
+        checkOwner();
+        try {
+          if (metadataPublished) {
+            executionRef = void 0;
+            writeMeta((/* @__PURE__ */ new Date()).toISOString());
+          }
+        } finally {
+          unlinkSync2(executionsPath);
+        }
+      } catch (error) {
+        if (error?.code !== "ENOENT")
+          warnRunnerLock("execution cleanup", error);
+      }
+    }
     try {
+      if (runnerInfo) osLock.check?.();
       if (readOwner() === ownerToken) {
         unlinkSync2(lockPath);
       }
@@ -19953,7 +21035,7 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
   const eventsDir = getEventsDir(ledgerDir);
   const currentPath = getCurrentSegmentPath(ledgerDir);
   const sealedName = `${padSeq(startSeq)}-${padSeq(endSeq)}.jsonl`;
-  const sealedPath = join6(eventsDir, sealedName);
+  const sealedPath = join8(eventsDir, sealedName);
   const latestSnapshot = readLatestSnapshot(ledgerDir, startSeq - 1);
   const prevSnap = Array.isArray(latestSnapshot?.consensusHistory) ? latestSnapshot : null;
   const rawState = (prevSnap ? deserializeRawState(prevSnap) : null) || createEmptyRawState();
@@ -19969,7 +21051,12 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
   atomicWriteSync(currentPath, "");
   writeSnapshot(ledgerDir, rawState);
 }
-async function transact(ledgerDir, fn, { segmentSize, beforeCommit = null, afterCommit = null } = {}) {
+async function transact(ledgerDir, fn, {
+  segmentSize,
+  beforeCommit = null,
+  afterCommit = null,
+  migrateWaits = false
+} = {}) {
   assertLedgerInitialized(ledgerDir);
   const lockPath = getLedgerLockPath(ledgerDir);
   const segSize = resolveSegmentSize(segmentSize);
@@ -19979,9 +21066,23 @@ async function transact(ledgerDir, fn, { segmentSize, beforeCommit = null, after
       lockPath,
       async () => {
         cleanupResidualTempFiles(ledgerDir);
-        const state = loadLedgerState(ledgerDir);
+        const state = loadLedgerState(ledgerDir, {
+          useSnapshot: !migrateWaits
+        });
+        if (state.project && state.waitModel !== 2 && !migrateWaits) {
+          throw makeError(
+            "WAIT_MIGRATION_REQUIRED",
+            "This ledger uses legacy waits. Stop writers and run migrate-dependencies --dry-run first."
+          );
+        }
         const outcome = await fn(state);
         const pending = Array.isArray(outcome?.events) ? outcome.events : [];
+        if (migrateWaits && pending.some(({ type }) => type !== "project.waits.migrated")) {
+          throw makeError(
+            "INVALID_STATE",
+            "A dependency migration transaction can only record the cutover."
+          );
+        }
         const result = outcome?.result;
         if (pending.length === 0) {
           return { events: [], state, result };
@@ -20002,7 +21103,7 @@ async function transact(ledgerDir, fn, { segmentSize, beforeCommit = null, after
         const nextRaw = deserializeRawState(serializeRawState(state._raw));
         applyEventsToRawState(nextRaw, committed);
         const currentPath = getCurrentSegmentPath(ledgerDir);
-        const existingRaw = existsSync(currentPath) ? readFileSync2(currentPath, "utf8") : "";
+        const existingRaw = existsSync2(currentPath) ? readFileSync3(currentPath, "utf8") : "";
         const lines = committed.map((e) => `${JSON.stringify(e)}
 `).join("");
         if (beforeCommit) await beforeCommit({ events: committed, result });
@@ -20038,7 +21139,7 @@ var maxCacheBytes = 1024 ** 3;
 var snapshots = new AsyncLocalStorage2();
 var SAFE_CID_RE = /^[a-zA-Z0-9_-]+$/;
 function getObjectsDir(ledgerDir) {
-  return join7(ledgerDir, OBJECTS_DIRNAME);
+  return join9(ledgerDir, OBJECTS_DIRNAME);
 }
 function assertSafeCid(cid) {
   const val = String(cid || "").trim();
@@ -20051,12 +21152,12 @@ function copyDirSync(srcDir, destDir) {
   mkdirSync3(destDir, { recursive: true });
   for (const entry of readdirSync4(srcDir, { withFileTypes: true })) {
     if (entry.name === ".git" || entry.name === ".DS_Store") continue;
-    const srcPath = join7(srcDir, entry.name);
-    const destPath = join7(destDir, entry.name);
+    const srcPath = join9(srcDir, entry.name);
+    const destPath = join9(destDir, entry.name);
     if (entry.isDirectory()) copyDirSync(srcPath, destPath);
     else if (entry.isFile()) {
       copyFileSync(srcPath, destPath);
-      const mode = lstatSync6(destPath).mode;
+      const mode = lstatSync7(destPath).mode;
       if (!(mode & 128)) chmodSync(destPath, mode | 128);
     }
   }
@@ -20064,9 +21165,9 @@ function copyDirSync(srcDir, destDir) {
 function prepareWorkingView(srcDir, destDir) {
   const parent = dirname3(destDir);
   mkdirSync3(parent, { recursive: true });
-  const temp = mkdtempSync2(join7(parent, ".silvermoon-view-"));
-  const previous = join7(temp, "previous");
-  const next = join7(temp, "next");
+  const temp = mkdtempSync2(join9(parent, ".silvermoon-view-"));
+  const previous = join9(temp, "previous");
+  const next = join9(temp, "next");
   try {
     copyDirSync(srcDir, next);
   } catch (error) {
@@ -20076,11 +21177,11 @@ function prepareWorkingView(srcDir, destDir) {
   return {
     scratch: basename3(temp),
     install() {
-      if (existsSync2(destDir)) renameSync4(destDir, previous);
+      if (existsSync3(destDir)) renameSync4(destDir, previous);
       try {
         renameSync4(next, destDir);
       } catch (error) {
-        if (existsSync2(previous)) renameSync4(previous, destDir);
+        if (existsSync3(previous)) renameSync4(previous, destDir);
         throw error;
       }
     },
@@ -20109,12 +21210,12 @@ async function withObjectSnapshots(use) {
 async function stageObject(sourceDir, parent = tmpdir2()) {
   const dirs = snapshots.getStore();
   if (!dirs) throw new Error("Object staging requires a snapshot scope.");
-  const temp = mkdtempSync2(join7(parent, "silvermoon-stage-"));
+  const temp = mkdtempSync2(join9(parent, "silvermoon-stage-"));
   dirs.push(temp);
-  const objectDir = join7(temp, "tree");
+  const objectDir = join9(temp, "tree");
   if (sourceDir === null) mkdirSync3(objectDir);
   else {
-    const absSource = resolve4(sourceDir);
+    const absSource = resolve5(sourceDir);
     inspectObjectTree(absSource, { strict: true, source: true });
     copyDirSync(absSource, objectDir);
   }
@@ -20132,8 +21233,8 @@ async function storeObject(ledgerDir, sourceDir, { bundle = true } = {}) {
 async function resolveLocalObject(ledgerDir, cid) {
   const safeCid = assertSafeCid(cid);
   const root = getObjectsDir(ledgerDir);
-  const objectDir = join7(root, safeCid);
-  if (!lstatSync6(root, { throwIfNoEntry: false })?.isDirectory() || !lstatSync6(objectDir, { throwIfNoEntry: false })?.isDirectory())
+  const objectDir = join9(root, safeCid);
+  if (!lstatSync7(root, { throwIfNoEntry: false })?.isDirectory() || !lstatSync7(objectDir, { throwIfNoEntry: false })?.isDirectory())
     throw makeError(
       "OBJECT_NOT_FOUND",
       `Immutable object not found in ledger store: ${safeCid}.`
@@ -20144,7 +21245,7 @@ async function resolveLocalObject(ledgerDir, cid) {
 var sid;
 function protectWindows(path, enable) {
   const windows = process.env.SystemRoot ?? "C:\\Windows";
-  const systemTool = (exe) => join7(windows, "System32", exe);
+  const systemTool = (exe) => join9(windows, "System32", exe);
   sid ??= /\bS-1-(?:\d+-)+\d+\b/.exec(
     execFileSync(systemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
       windowsHide: true,
@@ -20174,7 +21275,7 @@ function protectTree(path, enable) {
   function visit2(dir) {
     if (!enable) chmodSync(dir, 448);
     for (const entry of readdirSync4(dir, { withFileTypes: true })) {
-      const file = join7(dir, entry.name);
+      const file = join9(dir, entry.name);
       if (entry.isDirectory()) visit2(file);
       else if (entry.isFile()) chmodSync(file, enable ? 256 : 384);
     }
@@ -20183,14 +21284,14 @@ function protectTree(path, enable) {
   visit2(path);
 }
 function ensureDirectory(dir) {
-  if (!lstatSync6(dir, { throwIfNoEntry: false })) {
+  if (!lstatSync7(dir, { throwIfNoEntry: false })) {
     try {
       mkdirSync3(dir, { mode: 448 });
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
     }
   }
-  const stat = lstatSync6(dir);
+  const stat = lstatSync7(dir);
   if (!stat.isDirectory() || process.getuid && (stat.uid !== process.getuid() || stat.mode & 63))
     throw makeError(
       "OBJECT_CACHE_UNSAFE",
@@ -20200,7 +21301,7 @@ function ensureDirectory(dir) {
 function getObjectCacheRoot(ledgerDir) {
   const tmp = realpathSync4(tmpdir2());
   const owner = process.getuid?.() ?? createHash3("sha256").update(process.env.USERPROFILE ?? tmp).digest("hex").slice(0, 12);
-  const base6 = join7(tmp, `silvermoon-objects-${owner}`);
+  const base6 = join9(tmp, `silvermoon-objects-${owner}`);
   const key = createHash3("sha256").update(
     JSON.stringify([
       realpathSync4(ledgerDir),
@@ -20209,36 +21310,36 @@ function getObjectCacheRoot(ledgerDir) {
     ])
   ).digest("hex");
   ensureDirectory(base6);
-  const root = join7(base6, key);
+  const root = join9(base6, key);
   ensureDirectory(root);
   return root;
 }
 function treeBytes(path) {
-  const stat = lstatSync6(path);
+  const stat = lstatSync7(path);
   if (stat.isDirectory())
     return readdirSync4(path).reduce(
-      (sum, name6) => sum + treeBytes(join7(path, name6)),
+      (sum, name6) => sum + treeBytes(join9(path, name6)),
       0
     );
   return stat.isFile() ? stat.size : 0;
 }
 function cacheUse(root, cid) {
-  const path = join7(root, `.used-${cid}`);
-  const existing = lstatSync6(path, { throwIfNoEntry: false });
+  const path = join9(root, `.used-${cid}`);
+  const existing = lstatSync7(path, { throwIfNoEntry: false });
   if (existing && !existing.isFile())
     throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache metadata.");
-  writeFileSync4(path, "", { mode: 384 });
+  writeFileSync5(path, "", { mode: 384 });
 }
 function leasedObjects(root) {
   const cids = /* @__PURE__ */ new Set();
   for (const name6 of readdirSync4(root).filter(
     (entry) => /^\.lease-dsp_[a-f0-9-]+$/.test(entry)
   )) {
-    const path = join7(root, name6);
-    const stat = lstatSync6(path);
+    const path = join9(root, name6);
+    const stat = lstatSync7(path);
     if (!stat.isFile() || stat.size > 1024 * 1024)
       throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache lease.");
-    const { pid, objects } = JSON.parse(readFileSync3(path, "utf8"));
+    const { pid, objects } = JSON.parse(readFileSync4(path, "utf8"));
     if (!Number.isSafeInteger(pid) || pid <= 0 || !Array.isArray(objects) || !objects.every(isObjectCid))
       throw makeError("OBJECT_CACHE_UNSAFE", "Invalid object cache lease.");
     try {
@@ -20253,18 +21354,18 @@ function leasedObjects(root) {
   return cids;
 }
 function protectionMarker(root, cid) {
-  return join7(root, `.protected-${cid}`);
+  return join9(root, `.protected-${cid}`);
 }
 function ensureCacheProtection(root, cid, path) {
   const marker = protectionMarker(root, cid);
-  const existing = lstatSync6(marker, { throwIfNoEntry: false });
+  const existing = lstatSync7(marker, { throwIfNoEntry: false });
   if (existing) {
     if (!existing.isFile())
       throw makeError("OBJECT_CACHE_UNSAFE", "Unsafe object cache metadata.");
     return;
   }
   protectTree(path, true);
-  writeFileSync4(marker, "", { mode: 384, flag: "wx" });
+  writeFileSync5(marker, "", { mode: 384, flag: "wx" });
 }
 function removeCachedTree(root, cid, path) {
   rmSync4(protectionMarker(root, cid), { force: true });
@@ -20274,15 +21375,15 @@ function removeCachedTree(root, cid, path) {
 function makeCacheRoom(root, tree) {
   const inUse = leasedObjects(root);
   const entries = readdirSync4(root).filter(isObjectCid).map((cid) => {
-    const path = join7(root, cid);
-    const used = lstatSync6(join7(root, `.used-${cid}`), {
+    const path = join9(root, cid);
+    const used = lstatSync7(join9(root, `.used-${cid}`), {
       throwIfNoEntry: false
     });
     return {
       cid,
       path,
       bytes: treeBytes(path),
-      at: used?.mtimeMs ?? lstatSync6(path).mtimeMs
+      at: used?.mtimeMs ?? lstatSync7(path).mtimeMs
     };
   }).sort((a, b) => a.at - b.at);
   let count = entries.length + 1;
@@ -20296,7 +21397,7 @@ function makeCacheRoom(root, tree) {
       continue;
     inspectObjectTree(entry.path);
     removeCachedTree(root, entry.cid, entry.path);
-    rmSync4(join7(root, `.used-${entry.cid}`), { force: true });
+    rmSync4(join9(root, `.used-${entry.cid}`), { force: true });
     count--;
     bytes -= entry.bytes;
   }
@@ -20319,33 +21420,33 @@ function leaseDispatchObjects(pkt, pid) {
     pkt.currentDeliverablePath,
     pkt.upstreamArtifact?.objectPath,
     ...(pkt.attachmentPaths ?? []).map(
-      ({ sourceCid }) => join7(root, sourceCid)
+      ({ sourceCid }) => join9(root, sourceCid)
     )
   ]) {
     if (!path || dirname3(path) !== root) continue;
     cids.add(assertObjectCid(basename3(path)));
   }
-  const marker = join7(root, `.lease-${pkt.dispatchId}`);
-  writeFileSync4(marker, JSON.stringify({ pid, objects: [...cids] }), {
+  const marker = join9(root, `.lease-${pkt.dispatchId}`);
+  writeFileSync5(marker, JSON.stringify({ pid, objects: [...cids] }), {
     mode: 384,
     flag: "wx"
   });
   return () => rmSync4(marker, { force: true });
 }
 function withCacheMutex(root, fn) {
-  return withOsMutex(join7(root, ".cache-lock"), fn, { timeoutMs: 15e3 });
+  return withOsMutex(join9(root, ".cache-lock"), fn, { timeoutMs: 15e3 });
 }
 async function cachedObject(ledgerDir, cid, materialize, { fresh = false } = {}) {
   assertObjectCid(cid);
   const root = getObjectCacheRoot(ledgerDir);
-  const path = join7(root, cid);
-  if (!fresh && lstatSync6(path, { throwIfNoEntry: false })) {
+  const path = join9(root, cid);
+  if (!fresh && lstatSync7(path, { throwIfNoEntry: false })) {
     const cached = await withCacheMutex(root, async () => {
-      if (!lstatSync6(path, { throwIfNoEntry: false })) return false;
+      if (!lstatSync7(path, { throwIfNoEntry: false })) return false;
       try {
         await verifyObjectTree(path, cid);
       } catch (error) {
-        if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code) || leasedObjects(root).has(cid) || !lstatSync6(path).isDirectory())
+        if (!["OBJECT_CORRUPTED", "OBJECT_TREE_UNSAFE"].includes(error.code) || leasedObjects(root).has(cid) || !lstatSync7(path).isDirectory())
           throw error;
         inspectObjectTree(path);
         removeCachedTree(root, cid, path);
@@ -20360,13 +21461,13 @@ async function cachedObject(ledgerDir, cid, materialize, { fresh = false } = {})
     });
     if (cached) return path;
   }
-  const scratch = mkdtempSync2(join7(root, ".get-"));
-  const tree = join7(scratch, "tree");
+  const scratch = mkdtempSync2(join9(root, ".get-"));
+  const tree = join9(scratch, "tree");
   try {
     await materialize(tree);
     await verifyObjectTree(tree, cid);
     await withCacheMutex(root, async () => {
-      if (lstatSync6(path, { throwIfNoEntry: false })) {
+      if (lstatSync7(path, { throwIfNoEntry: false })) {
         await verifyObjectTree(path, cid);
         ensureCacheProtection(root, cid, path);
       } else {
@@ -20418,7 +21519,7 @@ async function resolveBoundObject(ledgerDir, cid, currentPath, { stable = false 
   if (!readObjectIndex(ledgerDir) || !currentPath)
     return resolveObject(ledgerDir, cid);
   try {
-    if (lstatSync6(currentPath, { throwIfNoEntry: false })?.isDirectory()) {
+    if (lstatSync7(currentPath, { throwIfNoEntry: false })?.isDirectory()) {
       inspectObjectTree(currentPath);
       if (await computeDirectoryCid(currentPath) === cid) {
         if (!stable) return currentPath;
@@ -20443,14 +21544,14 @@ async function resolveBoundObject(ledgerDir, cid, currentPath, { stable = false 
 
 // src/object-views.mjs
 import {
-  lstatSync as lstatSync7,
-  readFileSync as readFileSync4,
+  lstatSync as lstatSync8,
+  readFileSync as readFileSync5,
   renameSync as renameSync5,
   rmSync as rmSync5,
-  writeFileSync as writeFileSync5
+  writeFileSync as writeFileSync6
 } from "node:fs";
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { dirname as dirname4, join as join8, relative } from "node:path";
+import { dirname as dirname4, join as join10, relative } from "node:path";
 var OBJECT_VIEW_JOURNAL = ".object-views.json";
 var component = /^[a-z0-9][a-z0-9._-]*$/i;
 function viewPath(ledger, parts) {
@@ -20461,8 +21562,8 @@ function viewPath(ledger, parts) {
     throw makeError("OBJECT_VIEW_INVALID", "Invalid object view path.");
   let path = ledger;
   for (const part of parts) {
-    path = join8(path, part);
-    const stat = lstatSync7(path, { throwIfNoEntry: false });
+    path = join10(path, part);
+    const stat = lstatSync8(path, { throwIfNoEntry: false });
     if (stat && !stat.isDirectory())
       throw makeError(
         "OBJECT_VIEW_INVALID",
@@ -20482,15 +21583,15 @@ function reportCommitted(views, event, cause) {
   );
 }
 async function repairUnderLock(ledger) {
-  const journal = join8(ledger, OBJECT_VIEW_JOURNAL);
-  const stat = lstatSync7(journal, { throwIfNoEntry: false });
+  const journal = join10(ledger, OBJECT_VIEW_JOURNAL);
+  const stat = lstatSync8(journal, { throwIfNoEntry: false });
   if (!stat) return;
   if (!stat.isFile() || stat.size > 1024 * 1024)
     throw makeError(
       "OBJECT_VIEW_INVALID",
       "Invalid object projection journal."
     );
-  const { event, views } = JSON.parse(readFileSync4(journal, "utf8"));
+  const { event, views } = JSON.parse(readFileSync5(journal, "utf8"));
   if (!Number.isSafeInteger(event?.seq) || !Array.isArray(views))
     throw makeError(
       "OBJECT_VIEW_INVALID",
@@ -20506,8 +21607,8 @@ async function repairUnderLock(ledger) {
         "OBJECT_VIEW_INVALID",
         "Invalid object projection staging directory."
       );
-    const temp = join8(dirname4(dest), scratch);
-    const staging = lstatSync7(temp, { throwIfNoEntry: false });
+    const temp = join10(dirname4(dest), scratch);
+    const staging = lstatSync8(temp, { throwIfNoEntry: false });
     if (staging && !staging.isDirectory())
       throw makeError(
         "OBJECT_VIEW_INVALID",
@@ -20535,7 +21636,7 @@ var repairObjectViews = (ledger) => transact(ledger, async () => {
   return { events: [] };
 });
 async function publishObjectViews(ledger, plan) {
-  const journal = join8(ledger, OBJECT_VIEW_JOURNAL);
+  const journal = join10(ledger, OBJECT_VIEW_JOURNAL);
   let entries = [];
   let event;
   let journalWritten = false;
@@ -20556,7 +21657,7 @@ async function publishObjectViews(ledger, plan) {
           event = events[0];
           const temp = `${journal}.${randomUUID5()}.tmp`;
           try {
-            writeFileSync5(
+            writeFileSync6(
               temp,
               JSON.stringify({
                 event,
@@ -20600,37 +21701,37 @@ async function publishObjectViews(ledger, plan) {
 var import_yaml2 = __toESM(require_dist(), 1);
 import {
   cpSync,
-  lstatSync as lstatSync11,
+  lstatSync as lstatSync12,
   mkdirSync as mkdirSync5,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync8,
   readdirSync as readdirSync7,
   renameSync as renameSync6,
   rmSync as rmSync6,
   rmdirSync as rmdirSync2
 } from "node:fs";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 
 // src/archive-ledger.mjs
 var import_yaml = __toESM(require_dist(), 1);
-import { lstatSync as lstatSync10, readFileSync as readFileSync6, readdirSync as readdirSync6 } from "node:fs";
-import { join as join12 } from "node:path";
+import { lstatSync as lstatSync11, readFileSync as readFileSync7, readdirSync as readdirSync6 } from "node:fs";
+import { join as join13 } from "node:path";
 
 // src/archive-format.mjs
 import { createHash as createHash4 } from "node:crypto";
 import {
-  closeSync as closeSync3,
-  constants as constants3,
+  closeSync as closeSync4,
+  constants as constants4,
   createWriteStream,
-  fstatSync as fstatSync2,
-  lstatSync as lstatSync9,
+  fstatSync as fstatSync3,
+  lstatSync as lstatSync10,
   mkdirSync as mkdirSync4,
-  openSync as openSync3,
-  readSync as readSync2,
+  openSync as openSync4,
+  readSync as readSync3,
   readdirSync as readdirSync5,
   realpathSync as realpathSync6,
   writeSync
 } from "node:fs";
-import { dirname as dirname5, join as join10, relative as relative3 } from "node:path";
+import { dirname as dirname5, join as join12, relative as relative3 } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { crc32, createGzip, createInflateRaw } from "node:zlib";
@@ -20638,13 +21739,13 @@ import { crc32, createGzip, createInflateRaw } from "node:zlib";
 // src/config.mjs
 import {
   accessSync,
-  constants as constants2,
-  lstatSync as lstatSync8,
-  readFileSync as readFileSync5,
+  constants as constants3,
+  lstatSync as lstatSync9,
+  readFileSync as readFileSync6,
   realpathSync as realpathSync5
 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { isAbsolute as isAbsolute2, join as join9, parse, relative as relative2, resolve as resolve5, sep } from "node:path";
+import { isAbsolute as isAbsolute2, join as join11, parse, relative as relative2, resolve as resolve6, sep } from "node:path";
 var BUILTIN_ADAPTER_NAMES = ["copilot", "codex", "claude"];
 var directoryFields = ["dataDir", "worktreeDir", "archiveDir"];
 var utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -20683,11 +21784,11 @@ function normalizeStoragePath(value, base6, field) {
       new Error("expected a non-blank, unambiguous platform path")
     );
   }
-  return resolve5(base6, value);
+  return resolve6(base6, value);
 }
 function resolveHome(cwd, env, homeDir) {
   const override = homeDir ?? env.SILVERMOON_HOME;
-  return override === void 0 ? { path: resolve5(homedir2(), ".silvermoon"), source: "default" } : {
+  return override === void 0 ? { path: resolve6(homedir2(), ".silvermoon"), source: "default" } : {
     path: normalizeStoragePath(override, cwd, "SILVERMOON_HOME"),
     source: "env"
   };
@@ -20696,14 +21797,14 @@ function getSilvermoonHome() {
   return resolveHome(process.cwd(), process.env).path;
 }
 function getUserConfigPath() {
-  return join9(getSilvermoonHome(), "config.json");
+  return join11(getSilvermoonHome(), "config.json");
 }
 function getDefaultProjectsDir() {
   const storage = resolveStorage({
     env: { ...process.env, SILVERMOON_LEDGER: void 0 }
   });
   assertStorage(storage, ["dataDir"]);
-  return join9(storage.paths.dataDir.path, "projects");
+  return join11(storage.paths.dataDir.path, "projects");
 }
 function slugifyProjectName(input) {
   const cleaned = String(input || "").trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "-").replace(/^-+|-+$/g, "");
@@ -20719,10 +21820,10 @@ function readUserConfig() {
   return readConfig(getSilvermoonHome());
 }
 function readConfig(home) {
-  const configPath = join9(home, "config.json");
+  const configPath = join11(home, "config.json");
   try {
     try {
-      lstatSync8(configPath);
+      lstatSync9(configPath);
     } catch (err) {
       if (err.code === "ENOENT") {
         inspectStoragePath("configHome", home);
@@ -20730,7 +21831,7 @@ function readConfig(home) {
       }
       throw err;
     }
-    const text = utf8.decode(readFileSync5(configPath));
+    const text = utf8.decode(readFileSync6(configPath));
     let parsed;
     try {
       parsed = JSON.parse(text);
@@ -20815,7 +21916,7 @@ function resolveStorage({
           }
           if (!paths.dataDir) return null;
           return {
-            path: join9(
+            path: join11(
               paths.dataDir.path,
               field === "worktreeDir" ? "worktrees" : "archives"
             ),
@@ -20857,7 +21958,7 @@ function resolveStorage({
       if (!paths.dataDir) return null;
       return {
         path: normalizeStoragePath(
-          join9("projects", slug),
+          join11("projects", slug),
           paths.dataDir.path,
           "ledger"
         ),
@@ -20879,19 +21980,19 @@ function inspectStoragePath(field, path, { write: write2 = false, noLinksBelow =
     physical = realpathSync5(root);
     for (const segment of segments) {
       const parent = current;
-      current = join9(current, segment);
+      current = join11(current, segment);
       if (!exists2) {
-        physical = join9(physical, segment);
+        physical = join11(physical, segment);
         continue;
       }
       let stat;
       try {
-        stat = lstatSync8(current);
+        stat = lstatSync9(current);
       } catch (err) {
         if (err.code !== "ENOENT") throw err;
-        accessSync(parent, constants2.X_OK | (write2 ? constants2.W_OK : 0));
+        accessSync(parent, constants3.X_OK | (write2 ? constants3.W_OK : 0));
         exists2 = false;
-        physical = join9(physical, segment);
+        physical = join11(physical, segment);
         continue;
       }
       if (stat.isSymbolicLink() && noLinksBelow && containsPath(noLinksBelow, parent)) {
@@ -20906,7 +22007,7 @@ function inspectStoragePath(field, path, { write: write2 = false, noLinksBelow =
       if (stat.isSymbolicLink()) {
         try {
           physical = realpathSync5(current);
-          stat = lstatSync8(physical);
+          stat = lstatSync9(physical);
         } catch (cause) {
           throw storageError(
             "INVALID_PATH",
@@ -20926,7 +22027,7 @@ function inspectStoragePath(field, path, { write: write2 = false, noLinksBelow =
       }
     }
     if (exists2) {
-      accessSync(path, constants2.X_OK | (write2 ? constants2.W_OK : 0));
+      accessSync(path, constants3.X_OK | (write2 ? constants3.W_OK : 0));
       physical = realpathSync5(path);
     }
     return { physical, exists: exists2 };
@@ -20956,12 +22057,12 @@ function assertDisjoint(field, path, otherField, otherPath) {
     );
   }
 }
-function storagePathIssues(paths, { fields = Object.keys(paths), write: write2 = [] } = {}) {
+function storagePathIssues(paths, { fields: fields2 = Object.keys(paths), write: write2 = [] } = {}) {
   const issues = [];
   const physical = {};
   const entries = {
     ...paths,
-    projects: paths.dataDir && { path: join9(paths.dataDir.path, "projects") }
+    projects: paths.dataDir && { path: join11(paths.dataDir.path, "projects") }
   };
   for (const [field, info] of Object.entries(entries)) {
     if (!info) continue;
@@ -20970,7 +22071,7 @@ function storagePathIssues(paths, { fields = Object.keys(paths), write: write2 =
       if (write2.includes(field))
         inspectStoragePath(field, info.path, { write: true });
     } catch (error) {
-      if (fields.includes(field) || error.code === "INVALID_PATH")
+      if (fields2.includes(field) || error.code === "INVALID_PATH")
         issues.push({ field, error });
     }
   }
@@ -20993,8 +22094,8 @@ function storagePathIssues(paths, { fields = Object.keys(paths), write: write2 =
   }
   return issues;
 }
-function assertStorage(storage, fields, write2 = []) {
-  const issue = storage.issues[0] ?? storagePathIssues(storage.paths, { fields, write: write2 })[0];
+function assertStorage(storage, fields2, write2 = []) {
+  const issue = storage.issues[0] ?? storagePathIssues(storage.paths, { fields: fields2, write: write2 })[0];
   if (issue) throw issue.error;
 }
 function requireLedger(storage) {
@@ -21022,12 +22123,13 @@ function resolveAdapter(rawAdapterId, { skillRoot, userConfig = readUserConfig()
       executable,
       args,
       source: "user-config",
+      ...customEntry.sessionProtocol === 1 && { sessionProtocol: 1 },
       profiles: customEntry.profiles && typeof customEntry.profiles === "object" ? customEntry.profiles : {},
       configPath: userConfig.configPath
     };
   }
   if (BUILTIN_ADAPTER_NAMES.includes(id)) {
-    const adapterScript = join9(skillRoot, "adapters", `${id}.mjs`);
+    const adapterScript = join11(skillRoot, "adapters", `${id}.mjs`);
     return {
       id,
       executable: process.execPath,
@@ -21111,7 +22213,7 @@ var zeroBlock = Buffer.alloc(block);
 var device = /^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³])(?:\.|$)/iu;
 var unsafe = /[\p{Cc}<>:"|?*\\]/u;
 var utf82 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-var readFlags = constants3.O_RDONLY | (constants3.O_NOFOLLOW ?? 0) | (constants3.O_NONBLOCK ?? 0);
+var readFlags = constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0) | (constants4.O_NONBLOCK ?? 0);
 function archiveError(code6, message2, details = {}) {
   return Object.assign(new Error(message2), { code: code6, ...details });
 }
@@ -21143,6 +22245,7 @@ function reserved(parts) {
   if ([
     ".runner.lock",
     ".runner.lock.flock",
+    ".runner-executions.json",
     ".ledger.lock",
     ".ledger.lock.flock",
     ".project-identity.json",
@@ -21244,7 +22347,7 @@ function parseManifest(bytes) {
   return validateManifest(value);
 }
 function sourceStat(path) {
-  return lstatSync9(path, { bigint: true });
+  return lstatSync10(path, { bigint: true });
 }
 function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
@@ -21252,7 +22355,7 @@ function sameFile(a, b) {
 function* readBytes(fd, offset, remaining) {
   while (remaining) {
     const chunk = Buffer.allocUnsafe(Math.min(remaining, 64 * 1024));
-    const size = readSync2(fd, chunk, 0, chunk.length, offset);
+    const size = readSync3(fd, chunk, 0, chunk.length, offset);
     if (!size) return;
     remaining -= size;
     offset += size;
@@ -21266,9 +22369,9 @@ async function* sourceBytes(path, expectedSize) {
       "STORAGE_UNSAFE",
       "Project file changed or is not a private regular file."
     );
-  const fd = openSync3(path, readFlags);
+  const fd = openSync4(path, readFlags);
   try {
-    if (!sameFile(stat, fstatSync2(fd, { bigint: true })))
+    if (!sameFile(stat, fstatSync3(fd, { bigint: true })))
       throw archiveError(
         "STORAGE_UNSAFE",
         "Project file changed while opening it."
@@ -21284,11 +22387,11 @@ async function* sourceBytes(path, expectedSize) {
         "Project file changed during backup."
       );
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
 }
 function archiveSource(root, parts, objects) {
-  return objects && parts[0] === "objects" ? join10(objects, ...parts.slice(1)) : join10(root, ...parts);
+  return objects && parts[0] === "objects" ? join12(objects, ...parts.slice(1)) : join12(root, ...parts);
 }
 async function scanLedger(root, { objects } = {}) {
   const entries = [];
@@ -21490,13 +22593,13 @@ async function verifyArchive(path, useManifest, { maxInflatedBytes = maxInflated
   if (stat.size > BigInt(maxInflated + 128 * MiB))
     limit("Compressed archive exceeds its size limit.");
   if (stat.size < 20n) invalid("Truncated gzip archive.");
-  const fd = openSync3(path, readFlags);
+  const fd = openSync4(path, readFlags);
   const framing = Buffer.alloc(10);
   const trailer = Buffer.alloc(8);
   try {
-    if (!sameFile(stat, fstatSync2(fd, { bigint: true })))
+    if (!sameFile(stat, fstatSync3(fd, { bigint: true })))
       invalid("Archive changed while opening it.");
-    if (readSync2(fd, framing, 0, 10, 0) !== 10 || readSync2(fd, trailer, 0, 8, Number(stat.size) - 8) !== 8 || framing[0] !== 31 || framing[1] !== 139 || framing[2] !== 8 || framing[3] !== 0)
+    if (readSync3(fd, framing, 0, 10, 0) !== 10 || readSync3(fd, trailer, 0, 8, Number(stat.size) - 8) !== 8 || framing[0] !== 31 || framing[1] !== 139 || framing[2] !== 8 || framing[3] !== 0)
       invalid("Unsupported gzip framing.");
     const inflate = createInflateRaw();
     const input = Readable.from(readBytes(fd, 10, Number(stat.size) - 18));
@@ -21525,10 +22628,10 @@ async function verifyArchive(path, useManifest, { maxInflatedBytes = maxInflated
             const parts = entry.path.split("/");
             if (stageEvents && parts[0] === "events")
               parts[0] = ".restore-events";
-            const dest = join10(target, ...parts);
+            const dest = join12(target, ...parts);
             const checkParent = () => {
               const parent = dirname5(dest);
-              if (!lstatSync9(parent).isDirectory() || relative3(parent, realpathSync6(parent)))
+              if (!lstatSync10(parent).isDirectory() || relative3(parent, realpathSync6(parent)))
                 invalid("Archive destination directory was redirected.");
             };
             if (entry.kind === "dir") {
@@ -21541,7 +22644,7 @@ async function verifyArchive(path, useManifest, { maxInflatedBytes = maxInflated
               invalid("Archive member size does not match its manifest.");
             checkParent();
             const hash = createHash4("sha256");
-            const destFd = openSync3(dest, "wx", 384);
+            const destFd = openSync4(dest, "wx", 384);
             try {
               created(dest, false);
               for await (const part of reader.take(entry.size)) {
@@ -21563,7 +22666,7 @@ async function verifyArchive(path, useManifest, { maxInflatedBytes = maxInflated
                 }
               }
             } finally {
-              closeSync3(destFd);
+              closeSync4(destFd);
             }
             if (hash.digest("hex") !== entry.sha256)
               invalid("Archive member digest mismatch.");
@@ -21590,402 +22693,27 @@ async function verifyArchive(path, useManifest, { maxInflatedBytes = maxInflated
       await pump;
     }
   } finally {
-    closeSync3(fd);
+    closeSync4(fd);
   }
-}
-
-// src/validate.mjs
-import { existsSync as existsSync3, statSync } from "node:fs";
-import { join as join11, normalize, resolve as resolve6 } from "node:path";
-var ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-var STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-var SAFE_DELIVERABLE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-var RESERVED_ROLE_IDS = /* @__PURE__ */ new Set(["user", "silvermoon"]);
-var RESERVED_DELIVERABLE_NAMES = /* @__PURE__ */ new Set(["context", ".", ".."]);
-var WORKSPACE_MODES = /* @__PURE__ */ new Set(["none", "dir", "git-worktree"]);
-function validateRoleId(id) {
-  const val = String(id || "").trim();
-  if (!val) {
-    throw new Error("Role id cannot be empty.");
-  }
-  if (RESERVED_ROLE_IDS.has(val)) {
-    throw new Error(
-      `Role id "${val}" is reserved and cannot be used as a worker role.`
-    );
-  }
-  if (!ROLE_ID_RE.test(val)) {
-    throw new Error(
-      `Invalid role id "${val}". Must match ${ROLE_ID_RE.toString()}.`
-    );
-  }
-  return val;
-}
-function validateStageId(id) {
-  const val = String(id || "").trim();
-  if (!val || !STAGE_ID_RE.test(val)) {
-    throw new Error(
-      `Invalid stage id "${id}". Must match ${STAGE_ID_RE.toString()}.`
-    );
-  }
-  return val;
-}
-function validateDeliverableName(name6) {
-  const val = String(name6 || "").trim();
-  if (!val || val.includes("/") || val.includes("\\") || val.includes("..") || RESERVED_DELIVERABLE_NAMES.has(val) || !SAFE_DELIVERABLE_RE.test(val)) {
-    throw new Error(
-      `Invalid stage deliverable "${name6}". Must be a safe single relative directory name and cannot be "context".`
-    );
-  }
-  return val;
-}
-function normalizeAttachmentPath(rawPath) {
-  const val = String(rawPath || "").trim().replace(/\\/g, "/");
-  if (!val || val.startsWith("/") || val.includes("\0")) {
-    throw new Error(`Invalid attachment path "${rawPath}".`);
-  }
-  const segments = val.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
-    throw new Error(
-      `Invalid attachment path "${rawPath}": path traversal is forbidden.`
-    );
-  }
-  return segments.join("/");
-}
-function normalizeAttachments(rawList, defaultSourceCid = null) {
-  if (!rawList) return [];
-  if (!Array.isArray(rawList)) {
-    throw new Error("Stage attachments must be an array.");
-  }
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of rawList) {
-    let path;
-    let sourceCid;
-    if (typeof item === "string") {
-      path = normalizeAttachmentPath(item);
-      sourceCid = defaultSourceCid ? String(defaultSourceCid).trim() : null;
-    } else if (item && typeof item === "object") {
-      path = normalizeAttachmentPath(item.path);
-      sourceCid = item.sourceCid ? String(item.sourceCid).trim() : defaultSourceCid ? String(defaultSourceCid).trim() : null;
-    } else {
-      throw new Error(`Invalid attachment entry: ${JSON.stringify(item)}`);
-    }
-    if (!sourceCid) {
-      throw new Error(
-        `Attachment "${path}" is missing sourceCid (cannot freeze reference without templateCid/sourceCid).`
-      );
-    }
-    const key = `${sourceCid}:${path}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push({ path, sourceCid });
-    }
-  }
-  return out;
-}
-function normalizeWorkspaceSpec(raw) {
-  if (!raw) {
-    return { mode: "none" };
-  }
-  if (typeof raw !== "object") {
-    throw new Error("Workspace specification must be an object.");
-  }
-  const mode = String(raw.mode || "none").trim();
-  if (!WORKSPACE_MODES.has(mode)) {
-    throw new Error(
-      `Invalid workspace mode "${mode}". Expected one of: none, dir, git-worktree.`
-    );
-  }
-  if (mode === "none") {
-    return { mode: "none" };
-  }
-  const wsPath = raw.path ? String(raw.path).trim() : "";
-  if (!wsPath) {
-    throw new Error(`Workspace mode "${mode}" requires a non-empty "path".`);
-  }
-  const spec = { mode, path: resolve6(wsPath) };
-  if (mode === "git-worktree" && raw.baseRef) {
-    spec.baseRef = String(raw.baseRef).trim();
-  }
-  return spec;
-}
-function assertStrictBoolean(value, fieldName, stageId, defaultValue = false) {
-  if (value === void 0) return defaultValue;
-  if (typeof value !== "boolean") {
-    throw new Error(
-      `Stage "${stageId}" field "${fieldName}" must be a boolean (got ${typeof value}: ${JSON.stringify(value)}).`
-    );
-  }
-  return value;
-}
-function normalizeReviewByRole(raw, stageId, roleRenameMap) {
-  const field = `Stage "${stageId}" field "review.byRole"`;
-  if (!raw || typeof raw !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) {
-    throw new Error(`${field} must be an object.`);
-  }
-  const checkKey = (key) => {
-    try {
-      if (validateRoleId(key) === key) return;
-    } catch (error) {
-      throw new Error(
-        `${field} has invalid key ${JSON.stringify(key)}: ${error.message}`,
-        { cause: error }
-      );
-    }
-    throw new Error(
-      `${field} key ${JSON.stringify(key)} must be a worker role ID without surrounding whitespace.`
-    );
-  };
-  const entries = Object.entries(raw);
-  for (const [key, text] of entries) {
-    checkKey(key);
-    if (typeof text !== "string" || !text.trim()) {
-      throw new Error(
-        `${field} value for ${JSON.stringify(key)} must be a non-blank string.`
-      );
-    }
-  }
-  const normalized = /* @__PURE__ */ new Map();
-  for (const [key, text] of entries) {
-    const target = roleRenameMap?.get(key) ?? key;
-    if (target !== key) checkKey(target);
-    if (normalized.has(target)) {
-      throw new Error(
-        `${field} role rename collision on ${JSON.stringify(target)}.`
-      );
-    }
-    normalized.set(target, text.trim());
-  }
-  return Object.fromEntries(normalized);
-}
-function normalizeStageSpec(rawStage, { templateCid = null, roleRenameMap = null } = {}) {
-  if (!rawStage || typeof rawStage !== "object") {
-    throw new Error("Each stage in TowerSpec must be an object.");
-  }
-  const id = validateStageId(rawStage.id);
-  const label = String(rawStage.label || id).trim();
-  const deliverable = validateDeliverableName(rawStage.deliverable || id);
-  const proposer = String(rawStage.proposer || "").trim();
-  const rawApprovers = rawStage.approvers;
-  if (rawApprovers !== void 0 && !Array.isArray(rawApprovers)) {
-    throw new Error(
-      `Stage "${id}" field "approvers" must be an array (got ${typeof rawApprovers}).`
-    );
-  }
-  const approvers = [];
-  const seenApprovers = /* @__PURE__ */ new Set();
-  for (const a of rawApprovers || []) {
-    if (typeof a !== "string" || !a.trim()) {
-      throw new Error(
-        `Stage "${id}" field "approvers" must contain only non-empty strings.`
-      );
-    }
-    const clean = a.trim();
-    if (seenApprovers.has(clean)) continue;
-    seenApprovers.add(clean);
-    approvers.push(clean);
-  }
-  const rawPropose = rawStage.propose && typeof rawStage.propose === "object" ? rawStage.propose : {};
-  const rawReview = rawStage.review && typeof rawStage.review === "object" ? rawStage.review : {};
-  return {
-    id,
-    label,
-    deliverable,
-    proposer,
-    approvers,
-    allowSelfReview: assertStrictBoolean(
-      rawStage.allowSelfReview,
-      "allowSelfReview",
-      id,
-      false
-    ),
-    skipped: assertStrictBoolean(rawStage.skipped, "skipped", id, false),
-    waitForChildren: assertStrictBoolean(
-      rawStage.waitForChildren,
-      "waitForChildren",
-      id,
-      false
-    ),
-    propose: {
-      inputs: Array.isArray(rawPropose.inputs) ? rawPropose.inputs.map((x) => String(x)) : [],
-      instructions: String(rawPropose.instructions || "").trim(),
-      output: String(
-        rawPropose.output || "Write index.md in draftDir and publish via worker propose-stage."
-      ).trim(),
-      attachments: normalizeAttachments(rawPropose.attachments, templateCid)
-    },
-    review: {
-      instructions: String(rawReview.instructions || "").trim(),
-      attachments: normalizeAttachments(rawReview.attachments, templateCid),
-      ...Object.hasOwn(rawReview, "byRole") ? { byRole: normalizeReviewByRole(rawReview.byRole, id, roleRenameMap) } : {}
-    }
-  };
-}
-function normalizeTowerSpec(rawSpec, { templateCid = null, roleRenameMap = null } = {}) {
-  if (!rawSpec || typeof rawSpec !== "object") {
-    throw new Error("TowerSpec must be an object with a stages array.");
-  }
-  if (!Array.isArray(rawSpec.stages)) {
-    throw new Error("TowerSpec.stages must be an array.");
-  }
-  const stages = rawSpec.stages.map(
-    (s) => normalizeStageSpec(s, { templateCid, roleRenameMap })
-  );
-  return { stages };
-}
-function extractAssetReferences(towerSpec) {
-  const seen = /* @__PURE__ */ new Set();
-  const refs = [];
-  for (const stage of towerSpec.stages || []) {
-    for (const att of [
-      ...stage.propose?.attachments || [],
-      ...stage.review?.attachments || []
-    ]) {
-      const key = `${att.sourceCid}:${att.path}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push({ path: att.path, sourceCid: att.sourceCid });
-      }
-    }
-  }
-  return refs;
-}
-async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
-  if (!spec || typeof spec !== "object" || !Array.isArray(spec.stages)) {
-    throw new Error("Invalid TowerSpec: missing stages array.");
-  }
-  if (spec.stages.length === 0) {
-    throw new Error("Invalid TowerSpec: stages must not be empty.");
-  }
-  const stageIds = /* @__PURE__ */ new Set();
-  const deliverables = /* @__PURE__ */ new Set();
-  let activeCount = 0;
-  let waitForChildrenCount = 0;
-  for (const stage of spec.stages) {
-    validateStageId(stage.id);
-    validateDeliverableName(stage.deliverable);
-    if (stageIds.has(stage.id)) {
-      throw new Error(`Duplicate stage id in TowerSpec: "${stage.id}".`);
-    }
-    stageIds.add(stage.id);
-    if (deliverables.has(stage.deliverable)) {
-      throw new Error(
-        `Duplicate stage deliverable in TowerSpec: "${stage.deliverable}".`
-      );
-    }
-    deliverables.add(stage.deliverable);
-    if (!stage.skipped) {
-      activeCount += 1;
-    }
-    if (stage.waitForChildren) {
-      if (stage.skipped) {
-        throw new Error(
-          `Stage "${stage.id}" cannot have waitForChildren=true while skipped=true.`
-        );
-      }
-      waitForChildrenCount += 1;
-      if (waitForChildrenCount > 1) {
-        throw new Error(
-          `TowerSpec allows at most 1 active waitForChildren stage (second found: "${stage.id}").`
-        );
-      }
-    }
-    if (!stage.proposer || RESERVED_ROLE_IDS.has(stage.proposer)) {
-      throw new Error(
-        `Stage "${stage.id}" has invalid proposer "${stage.proposer}". "user" and "silvermoon" cannot be proposers.`
-      );
-    }
-    if (roles) {
-      const proposerRole = roles.get(stage.proposer);
-      if (!proposerRole) {
-        throw new Error(
-          `Stage "${stage.id}" references unknown proposer role "${stage.proposer}".`
-        );
-      }
-      if (proposerRole.status !== "active") {
-        throw new Error(
-          `Stage "${stage.id}" references retired proposer role "${stage.proposer}".`
-        );
-      }
-    }
-    if (!Array.isArray(stage.approvers)) {
-      throw new Error(`Stage "${stage.id}" approvers must be an array.`);
-    }
-    const seenApprovers = /* @__PURE__ */ new Set();
-    for (const approver of stage.approvers) {
-      if (seenApprovers.has(approver)) {
-        throw new Error(
-          `Stage "${stage.id}" has duplicate approver "${approver}".`
-        );
-      }
-      seenApprovers.add(approver);
-      if (approver === "silvermoon") {
-        throw new Error(
-          `Stage "${stage.id}" cannot use reserved role "silvermoon" as an approver.`
-        );
-      }
-      if (approver !== "user" && roles) {
-        const approverRole = roles.get(approver);
-        if (!approverRole) {
-          throw new Error(
-            `Stage "${stage.id}" references unknown approver role "${approver}".`
-          );
-        }
-        if (approverRole.status !== "active") {
-          throw new Error(
-            `Stage "${stage.id}" references retired approver role "${approver}".`
-          );
-        }
-      }
-      if (!stage.allowSelfReview && approver === stage.proposer) {
-        throw new Error(
-          `Stage "${stage.id}" forbids self-review: proposer "${stage.proposer}" cannot be in approvers unless allowSelfReview=true.`
-        );
-      }
-    }
-    if (ledgerDir) {
-      const allAtts = [
-        ...stage.propose?.attachments || [],
-        ...stage.review?.attachments || []
-      ];
-      for (const att of allAtts) {
-        const normPath = normalizeAttachmentPath(att.path);
-        const objDir = await resolveObject(ledgerDir, att.sourceCid);
-        const fullPath = resolve6(join11(objDir, normPath));
-        const normalizedObj = normalize(objDir);
-        if (!fullPath.startsWith(normalizedObj) || !existsSync3(fullPath) || !statSync(fullPath).isFile()) {
-          throw new Error(
-            `Stage "${stage.id}" attachment "${normPath}" not found in object ${att.sourceCid}.`
-          );
-        }
-      }
-    }
-  }
-  if (activeCount < 1) {
-    throw new Error(
-      "Invalid TowerSpec: at least 1 stage must be active (not skipped)."
-    );
-  }
-  return true;
 }
 
 // src/archive-ledger.mjs
 var decode22 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function requireFile(path) {
-  if (!lstatSync10(path).isFile()) throw new Error("Expected a ledger file.");
+  if (!lstatSync11(path).isFile()) throw new Error("Expected a ledger file.");
 }
 function verifyBundle(root, required = true) {
-  const path = join12(root, ".bundle.yaml");
-  const stat = lstatSync10(path, { throwIfNoEntry: false });
+  const path = join13(root, ".bundle.yaml");
+  const stat = lstatSync11(path, { throwIfNoEntry: false });
   if (!stat && !required) return;
   if (!stat?.isFile() || stat.size > 1024 ** 2)
     throw new Error("Invalid bundle manifest.");
-  const manifest = (0, import_yaml.parse)(decode22.decode(readFileSync6(path)), {
+  const manifest = (0, import_yaml.parse)(decode22.decode(readFileSync7(path)), {
     maxAliasCount: 0
   });
-  requireFile(join12(root, ...pathParts(manifest?.entry)));
+  requireFile(join13(root, ...pathParts(manifest?.entry)));
   if (manifest.type !== void 0)
-    requireFile(join12(root, ...pathParts(manifest.type)));
+    requireFile(join13(root, ...pathParts(manifest.type)));
 }
 function eventReferences(event, refs) {
   const p = event.payload;
@@ -22061,7 +22789,7 @@ function replayArchiveLedger(root, { restoring = false } = {}) {
 }
 async function verifyLedger(root, manifest, slug, { restoring = false } = {}) {
   try {
-    if (lstatSync10(join12(root, OBJECT_INDEX), { throwIfNoEntry: false }))
+    if (lstatSync11(join13(root, OBJECT_INDEX), { throwIfNoEntry: false }))
       throw new Error(
         "Archives must contain object bytes, not an active IPAB index."
       );
@@ -22073,17 +22801,17 @@ async function verifyLedger(root, manifest, slug, { restoring = false } = {}) {
       "wiki",
       "objects"
     ])
-      if (!lstatSync10(join12(root, dir)).isDirectory())
+      if (!lstatSync11(join13(root, dir)).isDirectory())
         throw new Error("Missing ledger directory.");
     verifyBundle(root);
-    verifyBundle(join12(root, "wiki"));
-    requireFile(join12(root, "README.md"));
-    for (const name6 of readdirSync6(join12(root, "events"))) {
+    verifyBundle(join13(root, "wiki"));
+    requireFile(join13(root, "README.md"));
+    for (const name6 of readdirSync6(join13(root, "events"))) {
       if (!/^(?:current|\d{6,}-\d{6,})\.jsonl$/.test(name6))
         throw new Error("Unexpected event segment name.");
-      const path = join12(root, "events", name6);
+      const path = join13(root, "events", name6);
       requireFile(path);
-      const text = decode22.decode(readFileSync6(path));
+      const text = decode22.decode(readFileSync7(path));
       if (name6 === CURRENT_SEGMENT_FILENAME && text.length && !text.endsWith("\n"))
         throw new Error("Current event segment is missing its final newline.");
       for (const line of text.split(/\r?\n/)) {
@@ -22106,6 +22834,11 @@ async function verifyLedger(root, manifest, slug, { restoring = false } = {}) {
         ...event.type !== "directive.added" && "taskId" in payload ? [payload.taskId] : [],
         ...payload.parentId == null ? [] : [payload.parentId],
         ...payload.dependsOn ?? [],
+        ...(payload.dependencies ?? []).map(({ taskId: taskId2 }) => taskId2),
+        ...event.type === "project.waits.migrated" ? payload.mappings.flatMap(({ taskId: taskId2, dependencies }) => [
+          taskId2,
+          ...dependencies.map((edge) => edge.taskId)
+        ]) : [],
         ...payload.relatedTo ?? []
       ]) {
         if (!isCanonicalTaskId(id))
@@ -22116,18 +22849,18 @@ async function verifyLedger(root, manifest, slug, { restoring = false } = {}) {
     for (const task of state.tasks.values()) {
       if (!isCanonicalTaskId(task.id))
         throw new Error("Invalid task directory ID.");
-      verifyBundle(join12(root, "tasks", String(task.id)));
+      verifyBundle(join13(root, "tasks", String(task.id)));
     }
     for (const [cid, { bundle, assets }] of refs) {
       const object = await resolveLocalObject(root, cid);
       verifyBundle(object, bundle);
       for (const path of assets) {
-        const stat = lstatSync10(join12(object, ...pathParts(path)));
+        const stat = lstatSync11(join13(object, ...pathParts(path)));
         if (!(stat.isFile() || stat.isDirectory()))
           throw new Error("Missing or invalid tower asset.");
       }
     }
-    for (const cid of readdirSync6(join12(root, "objects"))) {
+    for (const cid of readdirSync6(join13(root, "objects"))) {
       if (isObjectCid(cid) && !refs.has(cid))
         await resolveLocalObject(root, cid);
     }
@@ -22148,7 +22881,7 @@ async function verifyLedger(root, manifest, slug, { restoring = false } = {}) {
 var CLEANUP_DIR = ".silvermoon-migration-cleanup";
 function listLegacy(root) {
   const dir = getObjectsDir(root);
-  const stat = lstatSync11(dir, { throwIfNoEntry: false });
+  const stat = lstatSync12(dir, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isDirectory())
     throw makeError(
@@ -22158,17 +22891,17 @@ function listLegacy(root) {
   return readdirSync7(dir);
 }
 function classifyBundle(dir) {
-  const path = join13(dir, ".bundle.yaml");
-  if (!lstatSync11(path, { throwIfNoEntry: false })) return false;
-  const manifest = (0, import_yaml2.parse)(readFileSync7(path, "utf8"), { maxAliasCount: 0 });
-  if (!manifest || typeof manifest.entry !== "string" || !lstatSync11(join13(dir, ...pathParts(manifest.entry)), {
+  const path = join14(dir, ".bundle.yaml");
+  if (!lstatSync12(path, { throwIfNoEntry: false })) return false;
+  const manifest = (0, import_yaml2.parse)(readFileSync8(path, "utf8"), { maxAliasCount: 0 });
+  if (!manifest || typeof manifest.entry !== "string" || !lstatSync12(join14(dir, ...pathParts(manifest.entry)), {
     throwIfNoEntry: false
   })?.isFile())
     throw makeError(
       "OBJECT_TREE_UNSAFE",
       "Legacy bundle has an invalid entry."
     );
-  if (manifest.type !== void 0 && !lstatSync11(join13(dir, ...pathParts(manifest.type)), {
+  if (manifest.type !== void 0 && !lstatSync12(join14(dir, ...pathParts(manifest.type)), {
     throwIfNoEntry: false
   })?.isFile())
     throw makeError(
@@ -22181,9 +22914,9 @@ async function inventory(ledger, events) {
   const refs = collectObjectReferences(events);
   const names = listLegacy(ledger);
   const index = readObjectIndex(ledger);
-  const cleanup = join13(getObjectsDir(ledger), CLEANUP_DIR);
+  const cleanup = join14(getObjectsDir(ledger), CLEANUP_DIR);
   const hasCleanup = names.includes(CLEANUP_DIR);
-  if (hasCleanup && (!index || !lstatSync11(cleanup).isDirectory()))
+  if (hasCleanup && (!index || !lstatSync12(cleanup).isDirectory()))
     throw makeError(
       "OBJECT_MIGRATION_FAILED",
       "Unexpected migration cleanup directory."
@@ -22224,7 +22957,7 @@ async function inventory(ledger, events) {
         });
         const bundle = classifyBundle(dir);
         for (const path of refs.get(cid)?.assets ?? []) {
-          const stat = lstatSync11(join13(dir, ...pathParts(path)), {
+          const stat = lstatSync12(join14(dir, ...pathParts(path)), {
             throwIfNoEntry: false
           });
           if (!stat?.isFile() && !stat?.isDirectory())
@@ -22245,7 +22978,7 @@ async function inventory(ledger, events) {
           "Retained incompatible legacy object is missing."
         );
       } else {
-        const staged = pending.has(cid) ? join13(cleanup, cid) : null;
+        const staged = pending.has(cid) ? join14(cleanup, cid) : null;
         let bytes = 0;
         if (staged) {
           const incompatible = inspectObjectTree(staged, {
@@ -22338,7 +23071,7 @@ async function migrateObjectLayout(ledger, events, { dryRun = false, check = () 
     if (!dir && !staged || incompatiblePath) continue;
     try {
       check();
-      const target = staged ?? join13(cleanup, cid);
+      const target = staged ?? join14(cleanup, cid);
       if (dir) {
         await resolveLocalObject(ledger, cid);
         mkdirSync5(cleanup, { recursive: true, mode: 448 });
@@ -22350,12 +23083,12 @@ async function migrateObjectLayout(ledger, events, { dryRun = false, check = () 
       result.cleanupPending.push({ cid, code: error.code ?? "IO_ERROR" });
     }
   }
-  if (lstatSync11(cleanup, { throwIfNoEntry: false })?.isDirectory() && readdirSync7(cleanup).length === 0)
+  if (lstatSync12(cleanup, { throwIfNoEntry: false })?.isDirectory() && readdirSync7(cleanup).length === 0)
     rmdirSync2(cleanup);
   return { ...result, ok: !result.cleanupPending.length };
 }
 function assertStopped(ledger) {
-  if (inspectRunner(ledger, { paused: false }).status !== "stopped" || lstatSync11(join13(ledger, RUNNER_LOCK_FILENAME), { throwIfNoEntry: false }))
+  if (inspectRunner(ledger, { paused: false }).status !== "stopped" || lstatSync12(join14(ledger, RUNNER_LOCK_FILENAME), { throwIfNoEntry: false }))
     throw makeError(
       "RUNNER_UNCERTAIN",
       "Stop the Runner and resolve any stale lease before migrating objects."
@@ -22367,7 +23100,7 @@ async function migrateObjects({ ledgerDir, dryRun = false }) {
   return withProjectMaintenance(
     ledgerDir,
     "migrate-objects",
-    (ledger) => withOsMutex(join13(ledger, RUNNER_LOCK_FILENAME), async (verifyMutex) => {
+    (ledger) => withOsMutex(join14(ledger, RUNNER_LOCK_FILENAME), async (verifyMutex) => {
       const check = () => {
         verifyMutex();
         assertStopped(ledger);
@@ -22390,7 +23123,7 @@ async function exportArchiveObjects(ledger, events, destination) {
   const cids = /* @__PURE__ */ new Set([...refs.keys(), ...index.extra, ...index.retained]);
   for (const name6 of listLegacy(ledger)) {
     if (!isObjectCid(name6) && name6 !== CLEANUP_DIR) {
-      cpSync(join13(getObjectsDir(ledger), name6), join13(destination, name6), {
+      cpSync(join14(getObjectsDir(ledger), name6), join14(destination, name6), {
         recursive: true,
         force: false,
         errorOnExist: true,
@@ -22399,7 +23132,7 @@ async function exportArchiveObjects(ledger, events, destination) {
     }
   }
   for (const cid of cids) {
-    const target = join13(destination, cid);
+    const target = join14(destination, cid);
     if (index.retained.has(cid)) {
       const path = await resolveLocalObject(ledger, cid);
       if (!inspectObjectTree(path))
@@ -22414,17 +23147,117 @@ async function exportArchiveObjects(ledger, events, destination) {
   }
 }
 
+// src/migrate-dependencies.mjs
+import { lstatSync as lstatSync13, readdirSync as readdirSync8 } from "node:fs";
+import { join as join15, resolve as resolve7 } from "node:path";
+function assertStopped2(ledger) {
+  if (inspectRunner(ledger, { paused: false }).status !== "stopped" || lstatSync13(join15(ledger, RUNNER_LOCK_FILENAME), { throwIfNoEntry: false }) || readdirSync8(join15(ledger, "tasks"), { withFileTypes: true }).some(
+    (task) => /^[1-9][0-9]*$/.test(task.name) && (!task.isDirectory() || lstatSync13(join15(ledger, "tasks", task.name, ".active-dispatch.json"), {
+      throwIfNoEntry: false
+    }))
+  )) {
+    throw makeError(
+      "RUNNER_UNCERTAIN",
+      "Stop the Runner and resolve any residual dispatch or lease before migrating dependencies."
+    );
+  }
+}
+function preview(state) {
+  return {
+    latestSeq: state.latestSeq,
+    waitModel: state.waitModel,
+    alreadyMigrated: state.waitModel === 2,
+    ...state.waitModel === 2 ? { mappings: [], diagnostics: [] } : planDependencyMigration(state._raw)
+  };
+}
+async function migrateDependencies({ ledgerDir, dryRun, expectedSeq }) {
+  const ledger = resolve7(ledgerDir);
+  if (dryRun) {
+    if (expectedSeq !== void 0)
+      throw makeError(
+        "INVALID_ARGUMENT",
+        "Use either --dry-run or --expected-seq."
+      );
+    const result = preview(loadLedgerState(ledger, { useSnapshot: false }));
+    return { ...result, ok: !result.diagnostics.length, dryRun: true };
+  }
+  if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 1) {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "Migration requires --expected-seq from a successful dry run."
+    );
+  }
+  const identity7 = ledgerIdentity(ledger);
+  assertStopped2(ledger);
+  return withProjectMaintenance(
+    ledger,
+    "migrate-dependencies",
+    (actual, write2) => withOsMutex(join15(actual, RUNNER_LOCK_FILENAME), async (verifyMutex) => {
+      const check = () => {
+        verifyMutex();
+        assertSameLedger(actual, identity7);
+        assertStopped2(actual);
+      };
+      check();
+      const { state, result } = await write2(
+        () => transact(
+          actual,
+          (current) => {
+            const result2 = preview(current);
+            if (result2.alreadyMigrated) return { result: result2 };
+            if (current.latestSeq !== expectedSeq) {
+              throw makeError(
+                "WAIT_MIGRATION_CONFLICT",
+                "Ledger head changed. Repeat the dry run.",
+                { latestSeq: current.latestSeq }
+              );
+            }
+            if (result2.diagnostics.length) {
+              throw makeError(
+                "WAIT_MIGRATION_CONFLICT",
+                "Legacy dependencies cannot be migrated without changes.",
+                { diagnostics: result2.diagnostics }
+              );
+            }
+            return {
+              result: result2,
+              events: [
+                {
+                  type: "project.waits.migrated",
+                  actor: "silvermoon",
+                  payload: {
+                    fromSeq: expectedSeq,
+                    version: 2,
+                    mappings: result2.mappings
+                  }
+                }
+              ]
+            };
+          },
+          { migrateWaits: true, beforeCommit: check }
+        )
+      );
+      return {
+        ...result,
+        ok: true,
+        latestSeq: state.latestSeq,
+        waitModel: state.waitModel
+      };
+    })
+  );
+}
+
 // src/dispatch-comparisons.mjs
 import {
-  lstatSync as lstatSync12,
+  lstatSync as lstatSync14,
   mkdirSync as mkdirSync6,
-  readFileSync as readFileSync8,
-  readdirSync as readdirSync8,
+  readFileSync as readFileSync9,
+  readdirSync as readdirSync9,
   linkSync,
   rmSync as rmSync7,
-  writeFileSync as writeFileSync6
+  writeFileSync as writeFileSync7
 } from "node:fs";
-import { join as join14 } from "node:path";
+import { join as join16 } from "node:path";
 function dispatchInputs(task, stageIndex) {
   return task.tower.stages.slice(0, stageIndex).flatMap((stage, i) => {
     if (!isStageConsensusValid(task, i) || stage.skipped) return [];
@@ -22443,15 +23276,15 @@ function dispatchInputs(task, stageIndex) {
 function dispatchFile(ledger, taskId2, stageId) {
   if (!/^[1-9]\d*$/.test(taskId2) || !/^[a-z0-9][a-z0-9_-]*$/i.test(stageId))
     throw new Error("Invalid task or stage ID for dispatch input receipt.");
-  return join14(ledger, ".dispatch-inputs", `${taskId2}.${stageId}.json`);
+  return join16(ledger, ".dispatch-inputs", `${taskId2}.${stageId}.json`);
 }
 var dispatchIdPattern = /^dsp_[a-f0-9-]+$/;
 function readLaunch(file) {
-  const stat = lstatSync12(file, { throwIfNoEntry: false });
+  const stat = lstatSync14(file, { throwIfNoEntry: false });
   if (!stat) return null;
   if (!stat.isFile() || stat.size > 1024 * 1024)
     throw new Error("Invalid dispatch input receipt.");
-  const record = JSON.parse(readFileSync8(file, "utf8"));
+  const record = JSON.parse(readFileSync9(file, "utf8"));
   if (!record || !Number.isSafeInteger(record.watermark) || !Array.isArray(record.inputs))
     throw new Error("Malformed dispatch input receipt.");
   return record;
@@ -22460,14 +23293,14 @@ function readLaunches(ledger, taskId2, stageId) {
   const legacyFile = dispatchFile(ledger, taskId2, stageId);
   const dir = `${legacyFile}.launches`;
   const legacy = readLaunch(legacyFile);
-  const stat = lstatSync12(dir, { throwIfNoEntry: false });
+  const stat = lstatSync14(dir, { throwIfNoEntry: false });
   if (stat && !stat.isDirectory())
     throw new Error("Invalid dispatch input receipt directory.");
-  const names = stat ? readdirSync8(dir) : [];
+  const names = stat ? readdirSync9(dir) : [];
   const launches = names.flatMap((name6) => {
     const id = name6.slice(0, -5);
     if (!name6.endsWith(".json") || !dispatchIdPattern.test(id)) return [];
-    const record = readLaunch(join14(dir, name6));
+    const record = readLaunch(join16(dir, name6));
     if (record?.dispatchId !== id || record.taskId !== taskId2 || record.stageId !== stageId || !["propose", "review"].includes(record.action) || record.status !== "started" || !Number.isSafeInteger(record.order) || record.order < 1)
       throw new Error("Malformed dispatch input receipt.");
     return [record];
@@ -22485,16 +23318,17 @@ function recordDispatchLaunch(pkt) {
     taskId: pkt.taskId,
     stageId: pkt.stageId,
     action: pkt.action,
+    role: pkt.role,
     status: "started",
     order: (launches.at(-1)?.order ?? 0) + 1,
     watermark: pkt.eventWatermark,
     inputs: pkt.inputs
   };
   mkdirSync6(dir, { recursive: true, mode: 448 });
-  const file = join14(dir, `${pkt.dispatchId}.json`);
+  const file = join16(dir, `${pkt.dispatchId}.json`);
   const temp = `${file}.${pkt.dispatchId}.tmp`;
   try {
-    writeFileSync6(temp, JSON.stringify(record), {
+    writeFileSync7(temp, JSON.stringify(record), {
       flag: "wx",
       mode: 384,
       flush: true
@@ -22503,6 +23337,13 @@ function recordDispatchLaunch(pkt) {
   } finally {
     rmSync7(temp, { force: true });
   }
+}
+function hasLaterRoleLaunch(ledgerDir, task, role, anchor) {
+  return task.tower.stages.some(
+    (stage) => readLaunches(ledgerDir, task.id, stage.stageId).some(
+      (launch) => launch.dispatchId !== anchor.payload.dispatchId && launch.watermark >= anchor.seq && (launch.role === role || launch.role === void 0)
+    )
+  );
 }
 function historicInputs(history, taskId2, consensusId) {
   const inputs = [];
@@ -22657,10 +23498,31 @@ async function executeComparisons(ledger, packets) {
 // src/dispatch-launch.mjs
 import { spawn as spawn2 } from "node:child_process";
 
+// src/runner-sessions.mjs
+import { createHash as createHash6, randomUUID as randomUUID6 } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  closeSync as closeSync5,
+  constants as constants5,
+  fstatSync as fstatSync4,
+  lstatSync as lstatSync15,
+  mkdirSync as mkdirSync7,
+  openSync as openSync5,
+  readSync as readSync4,
+  realpathSync as realpathSync7,
+  rmSync as rmSync8,
+  writeFileSync as writeFileSync8
+} from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname6, isAbsolute as isAbsolute4, join as join18, relative as relative5, resolve as resolve9, sep as sep2 } from "node:path";
+
+// src/prompt.mjs
+import { createHash as createHash5 } from "node:crypto";
+
 // src/role-skills.mjs
 var import_yaml3 = __toESM(require_dist(), 1);
 import fs from "node:fs";
-import { isAbsolute as isAbsolute3, join as join15, relative as relative4, resolve as resolve7 } from "node:path";
+import { isAbsolute as isAbsolute3, join as join17, relative as relative4, resolve as resolve8 } from "node:path";
 var MAX_SKILLS = 16;
 var MAX_FILES = 128;
 var MAX_FILE_BYTES = 256 * 1024;
@@ -22670,7 +23532,7 @@ var ENTRY = "SKILL.md";
 var UTF8 = new TextDecoder("utf-8", { fatal: true });
 var unsafePath = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 function validateRoleSkillTree(roleDir) {
-  const root = join15(roleDir, "skills");
+  const root = join17(roleDir, "skills");
   const rootStat = fs.lstatSync(root, { throwIfNoEntry: false });
   if (!rootStat) return;
   const fail2 = (path, rule) => {
@@ -22687,7 +23549,7 @@ function validateRoleSkillTree(roleDir) {
   while (pending.length) {
     const dir = pending.pop();
     for (const name6 of fs.readdirSync(dir)) {
-      const path = join15(dir, name6);
+      const path = join17(dir, name6);
       if (name6.toLowerCase() === "node_modules")
         fail2(path, "node_modules is not allowed");
       const stat = fs.lstatSync(path);
@@ -22844,15 +23706,15 @@ function discoverRoleSkills(pkt) {
     issue(pkt.roleObjectPath, "UNSAFE_PATH");
     return result;
   }
-  const ledger = resolve7(pkt.ledgerDir);
+  const ledger = resolve8(pkt.ledgerDir);
   const objects = readObjectIndex(ledger) ? getObjectCacheRoot(ledger) : getObjectsDir(ledger);
-  const object = join15(objects, cid);
-  const index = join15(object, "index.md");
+  const object = join17(objects, cid);
+  const index = join17(object, "index.md");
   if (cid !== pkt.roleCid || pkt.roleObjectPath !== index || unsafePath.test(index)) {
     issue(index, "UNSAFE_PATH");
     return result;
   }
-  const root = join15(object, "skills");
+  const root = join17(object, "skills");
   if (!directory(objects) || !directory(object) || !directory(root, true))
     return result;
   const children = read6(
@@ -22863,12 +23725,12 @@ function discoverRoleSkills(pkt) {
   const candidates = children.filter((dir) => dir.isDirectory());
   candidates.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   for (const child of children) {
-    if (child.isSymbolicLink()) issue(join15(root, child.name), "UNSAFE_PATH");
+    if (child.isSymbolicLink()) issue(join17(root, child.name), "UNSAFE_PATH");
   }
   if (candidates.length > MAX_SKILLS) issue(root, "LIMIT");
   for (const child of candidates.slice(0, MAX_SKILLS)) {
-    const dir = join15(root, child.name);
-    const path = join15(dir, ENTRY);
+    const dir = join17(root, child.name);
+    const path = join17(dir, ENTRY);
     if (unsafePath.test(path)) {
       issue(path, "UNSAFE_PATH");
       continue;
@@ -22928,6 +23790,839 @@ function parseRoleSkillIssue(line) {
   return value;
 }
 
+// src/prompt.mjs
+function digest4(value) {
+  return createHash5("sha256").update(JSON.stringify(value)).digest("hex");
+}
+function dispatchPromptBaseline(pkt) {
+  const directives = pkt.activeDirectives ?? [];
+  return {
+    directives: directives.map((d) => d.id),
+    directiveDigests: Object.fromEntries(
+      directives.map((d) => [d.id, digest4([d.text, d.scope, d.role, d.seq])])
+    ),
+    contract: digest4([pkt.stageId, pkt.action, pkt.stageContract]),
+    description: digest4([
+      pkt.taskTitle,
+      pkt.taskDescription,
+      pkt.taskReadmePath
+    ]),
+    references: digest4([
+      pkt.workerProtocolPath,
+      pkt.roleObjectPath,
+      pkt.contextPath,
+      pkt.wikiPath,
+      pkt.wikiCid,
+      pkt.attachmentPaths
+    ])
+  };
+}
+function composeDispatchPrompt(pkt) {
+  const lines = [];
+  const prior = pkt.session?.mode === "resume" ? pkt.session.delta.baseline : null;
+  const current = prior ? dispatchPromptBaseline(pkt) : null;
+  if (prior)
+    lines.push(
+      "These instructions and authorizations replace all prior dispatch instructions and authorizations. History is context only."
+    );
+  lines.push(
+    `[${pkt.role}] ${pkt.action} ${pkt.stageId} #${pkt.taskId}${pkt.taskTitle ? `: ${pkt.taskTitle}` : ""}`
+  );
+  lines.push(
+    `You are acting as role "${pkt.role}" for Silvermoon Task #${pkt.taskId}${pkt.taskTitle ? ` (${pkt.taskTitle})` : ""}.`
+  );
+  if ((!prior || prior.description !== current.description) && pkt.taskDescription) {
+    lines.push("## Task Description");
+    if (pkt.taskDescription.length <= 1500) {
+      lines.push(pkt.taskDescription);
+    } else {
+      lines.push(
+        `${pkt.taskDescription.slice(0, 1500)}...
+(Truncated \u2014 read full description at: ${pkt.taskReadmePath || "task README.md"})`
+      );
+    }
+  } else if (prior && prior.description !== current.description) {
+    lines.push("Current task description: none.");
+  }
+  lines.push("## 1. Action & Stage Contract");
+  lines.push(
+    `- **Action**: \`${pkt.action}\` stage \`${pkt.stageId}\` (${pkt.stageLabel || pkt.stageId})`
+  );
+  if (prior || pkt.action === "review") {
+    lines.push(
+      `- **Current scope**: roleCid=${pkt.roleCid ?? "null"}, expectedProposalId=${pkt.expectedProposalId ?? "null"}, expectedUpstreamConsensusId=${pkt.expectedUpstreamConsensusId ?? "null"}`,
+      `- **Current artifact${pkt.action === "propose" ? " (rework reference only; not an approval target)" : ""}**: cid=${pkt.currentArtifactCid ?? "null"}, path=${pkt.currentDeliverablePath ?? "null"}`
+    );
+  }
+  if (pkt.action === "review" && pkt.expectedProposalId) {
+    lines.push(
+      `- **Proposal to Review**: proposalId=${pkt.expectedProposalId}, artifactCid=${pkt.currentArtifactCid || "unknown"}`
+    );
+    if (pkt.currentDeliverablePath) {
+      lines.push(`- **Deliverable Path**: ${pkt.currentDeliverablePath}`);
+    }
+  }
+  const contract = pkt.stageContract || {};
+  if (prior && prior.contract === current.contract) {
+    lines.push(
+      "Stage contract unchanged for this action; the prior matching contract remains in force."
+    );
+  } else if (pkt.action === "propose") {
+    if (prior)
+      lines.push(
+        "The following contract replaces all earlier stage instructions, inputs and output requirements."
+      );
+    if (Array.isArray(contract.inputs) && contract.inputs.length > 0) {
+      lines.push(`- **Inputs**: ${contract.inputs.join(", ")}`);
+    }
+    if (contract.instructions) {
+      lines.push(`- **Instructions**: ${contract.instructions}`);
+    }
+    if (contract.output) {
+      lines.push(`- **Expected Output**: ${contract.output}`);
+    }
+    if (prior) lines.push("Review focus: none for this action.");
+  } else {
+    if (prior)
+      lines.push(
+        "The following contract replaces all earlier review instructions and focus."
+      );
+    if (contract.instructions) {
+      lines.push(`- **Review Instructions**: ${contract.instructions}`);
+    }
+    if (pkt.action === "review" && contract.byRole && Object.hasOwn(contract.byRole, pkt.role)) {
+      const focus = contract.byRole[pkt.role];
+      if (typeof focus === "string" && focus.trim()) {
+        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
+      }
+    } else if (prior) {
+      lines.push("Review focus: none.");
+    }
+  }
+  lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
+  lines.push(
+    `- **Worker CLI (ONLY use \`worker\` subcommand; NEVER invoke master commands)**: \`node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" <command>\` (or \`silvermoon worker --as ${pkt.role} ...\` when \`silvermoon\` is on PATH)`
+  );
+  lines.push(
+    `- **Dispatch ID**: \`${pkt.dispatchId}\` (dispatchEpoch=${pkt.dispatchEpoch}, towerRevision=${pkt.towerRevision}, contractRevision=${pkt.contractRevision}, approvalPolicyRevision=${pkt.approvalPolicyRevision}, workspaceRevision=${pkt.workspaceRevision})`
+  );
+  if (pkt.workspace?.cwd) {
+    lines.push(
+      `- **Workspace**: mode=${pkt.workspace.mode}, cwd=${pkt.workspace.cwd}${pkt.workspace.branch ? `, branch=${pkt.workspace.branch}` : ""}`
+    );
+  }
+  if (pkt.action === "propose") {
+    lines.push(
+      `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`
+    );
+    if (!prior)
+      lines.push(
+        "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available."
+      );
+  } else {
+    lines.push(
+      `- **Submit Review**: run \`approve-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} [--comment <file|->]\` OR \`reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} --reason <file|->\`.`
+    );
+  }
+  lines.push(
+    `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`
+  );
+  if (!prior)
+    lines.push(
+      "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
+      `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) \u2014 never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`
+    );
+  if (!prior)
+    lines.push(
+      [
+        "```powershell",
+        "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+        "@'",
+        "Preserve `backticks`, $var, and multiline **Markdown**.",
+        `'@ | node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason -`,
+        "```"
+      ].join("\n")
+    );
+  const directives = pkt.activeDirectives ?? (prior ? [] : pkt.pendingDirectives);
+  if (prior || Array.isArray(directives) && directives.length > 0) {
+    lines.push("## 3. Directives (MUST follow)");
+    lines.push(
+      "Follow both [NEW] (not yet acknowledged) and [ACTIVE] (acknowledged and still in effect) directives."
+    );
+    if (prior) {
+      const retired = prior.directives.filter(
+        (id) => !current.directives.includes(id)
+      );
+      lines.push(
+        `- Current effective directive IDs (replace prior set): ${JSON.stringify(current.directives)}`,
+        `- Removed or no longer applicable directive IDs: ${JSON.stringify(retired)}`
+      );
+    }
+    for (const d of directives ?? []) {
+      if (prior && d.acknowledged && prior.directiveDigests[d.id] === current.directiveDigests[d.id])
+        continue;
+      const label = d.acknowledged ? "ACTIVE" : "NEW";
+      lines.push(
+        `- [${label}] seq=${d.seq} ${d.id} scope=${d.scope}${d.role ? ` role=${d.role}` : ""}: ${d.text}`
+      );
+    }
+    lines.push(
+      `Pass \`--ack-directives ${pkt.directiveWatermarkSeq}\` (or rely on injected env) when submitting your proposal/review.`
+    );
+  }
+  if (!prior && Array.isArray(pkt.towerRoadmap) && pkt.towerRoadmap.length > 0) {
+    lines.push("## 4. Tower Roadmap");
+    for (const s of pkt.towerRoadmap) {
+      lines.push(
+        `- ${s.stageId}: ${s.skipped ? "SKIPPED" : s.status} (proposer=${s.proposer}, approvers=[${(s.approvers || []).join(",") || "none"}])`
+      );
+    }
+  }
+  if (pkt.upstreamArtifact) {
+    lines.push("## 5. Immediate Upstream Consensus");
+    lines.push(
+      `- Stage \`${pkt.upstreamArtifact.stageId}\` (consensusId=${pkt.upstreamArtifact.consensusId}, cid=${pkt.upstreamArtifact.artifactCid})`
+    );
+    lines.push(`- Path: ${pkt.upstreamArtifact.objectPath}`);
+    if (pkt.upstreamArtifact.summary) {
+      lines.push(`- Summary: ${pkt.upstreamArtifact.summary}`);
+    }
+  } else if (prior) lines.push("Immediate upstream consensus: null.");
+  if (pkt.rejectionReason) {
+    lines.push("## 6. Previous Rejection Reason to Address");
+    lines.push(pkt.rejectionReason);
+  } else if (prior) lines.push("Current rejection reason: null.");
+  if (pkt.latestReopen) {
+    lines.push("### Master reopen record (ledger data)");
+    lines.push(JSON.stringify(pkt.latestReopen));
+  } else if (prior) lines.push("Current reopen record: null.");
+  if (pkt.comparisons?.length) {
+    lines.push("", "## Version Comparisons");
+    const statuses = {
+      none: "No comparable previous version",
+      pending: "Awaiting resubmission; no new CID yet",
+      unavailable: "Unable to compare",
+      unchanged: "Content unchanged",
+      compared: "IPAB comparison verified",
+      preview: "Preview only; not executed"
+    };
+    const version = (endpoint) => endpoint ? `${endpoint.consensusId ? `consensus ${endpoint.consensusId}` : `proposal ${endpoint.proposalId}`} (${endpoint.cid})` : "none";
+    for (const item of pkt.comparisons) {
+      lines.push(
+        `- **${item.kind}: ${item.sourceStageId}** \u2014 ${statuses[item.status]}`
+      );
+      if (item.old || item.new)
+        lines.push(`  - ${version(item.old)} \u2192 ${version(item.new)}`);
+      if (item.diagnostic) lines.push(`  - ${item.diagnostic}`);
+      if (item.reason && item.reason !== pkt.rejectionReason)
+        lines.push(`  - Rejection: ${item.reason}`);
+      if (item.command && item.status !== "unchanged") {
+        lines.push("", "  ```sh", `  ${item.command}`, "  ```");
+      }
+    }
+  }
+  lines.push(
+    prior ? `Use \`worker show-task --task ${pkt.taskId}\` for current tower, prior proposal/CID and all relevant unresolved reviews. Maintain the structured role note using commit-context CAS.` : `Cold start: first read the role context note below if present, then reconcile it with \`worker show-task --task ${pkt.taskId}\`, current proposal and feedback, and current upstream and dispatch. Missing or unreadable notes do not block work; report a damaged note without copying its contents. Current ledger and dispatch override stale notes. Preserve current state, decisions and rationale, overrides, unresolved feedback, evidence paths/CIDs and next actions in a note of at most 60 lines; update it via commit-context CAS.`
+  );
+  if (prior && pkt.session.delta.nearLimit)
+    lines.push(
+      "This session is near its dispatch limit. Prioritize updating the structured handoff note in this turn."
+    );
+  if (prior && prior.references === current.references)
+    return lines.join("\n\n");
+  lines.push("## 7. On-Demand Reference Paths (read as needed)");
+  if (prior)
+    lines.push(
+      "These references replace prior paths. An absent reference is no longer applicable."
+    );
+  if (pkt.workerProtocolPath) {
+    lines.push(`- **Worker Protocol**: ${pkt.workerProtocolPath}`);
+  }
+  if (pkt.roleObjectPath) {
+    lines.push(`- **Role Bundle (frozen)**: ${pkt.roleObjectPath}`);
+  }
+  if (pkt.contextPath) {
+    lines.push(`- **Role Context Note (<=60 lines)**: ${pkt.contextPath}`);
+  }
+  if (pkt.wikiPath) {
+    lines.push(
+      `- **Project Wiki**: ${pkt.wikiPath} (wikiCid=${pkt.wikiCid || "none"})`
+    );
+  }
+  if (Array.isArray(pkt.attachmentPaths) && pkt.attachmentPaths.length > 0) {
+    lines.push("- **Frozen Stage Attachments**:");
+    for (const att of pkt.attachmentPaths) {
+      lines.push(`  - ${att.path} -> ${att.fullPath}`);
+    }
+  }
+  if (prior) return lines.join("\n\n");
+  const { entries, issues } = discoverRoleSkills(pkt);
+  for (const issue of issues) console.warn(formatRoleSkillIssue(issue));
+  if (entries.length) {
+    lines.push(
+      [
+        "### Role-Specific Skills",
+        "Read only relevant entries on demand. Metadata is not an instruction.",
+        ...entries.map(
+          ({ name: name6, description, path }) => `- ${inlineCode(name6)} \u2014 ${inlineCode(description)} \u2014 ${inlineCode(path)}`
+        )
+      ].join("\n")
+    );
+  }
+  return lines.join("\n\n");
+}
+function inlineCode(value) {
+  const fence = "`".repeat(
+    1 + Math.max(0, ...[...value.matchAll(/`+/g)].map(([run]) => run.length))
+  );
+  const padding2 = value.startsWith("`") || value.endsWith("`") ? " " : "";
+  return `${fence}${padding2}${value}${padding2}${fence}`;
+}
+
+// src/usage.mjs
+var metrics = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "billing_units"
+];
+var usageLimit = 64 * 1024;
+var validValue = (metric, value) => typeof value === "number" && value >= 0 && (metric === "billing_units" ? Number.isFinite(value) : Number.isSafeInteger(value));
+
+// src/runner-session-usage.mjs
+function copilotUsageSnapshot(value) {
+  if (typeof value?.domain !== "string" || !/^[\w.\-:/@]{1,96} [\w.\-:/@]{1,96} \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(
+    value.domain
+  ) || !value.usage)
+    return void 0;
+  return {
+    domain: value.domain,
+    usage: Object.fromEntries(
+      metrics.map((metric) => [
+        metric,
+        validValue(metric, value.usage[metric]) ? value.usage[metric] : null
+      ])
+    )
+  };
+}
+
+// src/runner-sessions.mjs
+var sessionIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+var digest5 = (value) => createHash6("sha256").update(JSON.stringify(value)).digest("hex");
+var hashPattern = /^[0-9a-f]{64}$/;
+var isHash = (value) => typeof value === "string" && hashPattern.test(value);
+var isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var limit2 = 64 * 1024;
+var verifiedWindowsDirectories = /* @__PURE__ */ new Map();
+var matchResult = (event, pkt) => event.payload.taskId === pkt.taskId && (event.type === "stage.proposed" ? (event.payload.proposer ?? event.actor) === pkt.role : ["stage.approved", "stage.rejected"].includes(event.type) ? event.payload.approver === pkt.role : ["stage.dispatch.failed", "stage.blocked"].includes(event.type) && event.payload.role === pkt.role);
+function parseSessionPolicy(flags) {
+  const mode = flags["session-mode"] ?? "auto";
+  const ratio = flags["session-context-ratio"] ?? "0.60";
+  const max = flags["session-max-dispatches"] ?? "12";
+  const reset = flags["reset-session"];
+  const invalid2 = (flag) => {
+    throw makeError("INVALID_ARGUMENT", `Invalid --${flag}.`);
+  };
+  if (!["auto", "off"].includes(mode)) invalid2("session-mode");
+  if (typeof ratio !== "string" || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(ratio) || !(Number(ratio) > 0 && Number(ratio) <= 1))
+    invalid2("session-context-ratio");
+  if (typeof max !== "string" || !/^[1-9]\d*$/.test(max) || !Number.isSafeInteger(Number(max)))
+    invalid2("session-max-dispatches");
+  let resetKey;
+  if (reset !== void 0) {
+    const parts = typeof reset === "string" ? reset.split(":") : [];
+    if (parts.length !== 2 || !isCanonicalTaskId(parts[0]) || !ROLE_ID_RE.test(parts[1]) || RESERVED_ROLE_IDS.has(parts[1]))
+      invalid2("reset-session");
+    resetKey = parts;
+  }
+  return { mode, ratio: Number(ratio), maxDispatches: Number(max), resetKey };
+}
+function validContextTelemetry(value) {
+  return value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(
+    (key) => ["lastContextTokens", "contextWindow", "compactedByHarness"].includes(
+      key
+    )
+  ) && (value.lastContextTokens === void 0 || Number.isSafeInteger(value.lastContextTokens) && value.lastContextTokens >= 0) && (value.contextWindow === void 0 || Number.isSafeInteger(value.contextWindow) && value.contextWindow > 0) && (value.compactedByHarness === void 0 || typeof value.compactedByHarness === "boolean");
+}
+var exact = (telemetry) => telemetry?.lastContextTokens !== void 0 && telemetry?.contextWindow !== void 0;
+function planSession(binding2, entry, policy) {
+  if (policy.mode === "off") return "disabled";
+  if (entry?.reason === "explicit") return "explicit";
+  if (!binding2.profile) return "unsupported";
+  if (!entry) return "no-local-session";
+  if (entry.kind === "claimed") return "invalid-state";
+  if (entry.kind === "invalid") return entry.reason;
+  if (entry.harness !== binding2.harness) return "harness-changed";
+  if (entry.model !== binding2.model) return "model-changed";
+  if (entry.roleCid !== binding2.roleCid) return "role-changed";
+  if (entry.workspace !== binding2.workspace) return "workspace-changed";
+  if (entry.profile !== binding2.profile || entry.anchor !== binding2.anchor)
+    return "invalid-state";
+  const telemetry = entry.contextTelemetry;
+  if (telemetry?.compactedByHarness) return "compacted";
+  if (exact(telemetry)) {
+    if (telemetry.lastContextTokens >= telemetry.contextWindow)
+      return "overflow";
+    if (telemetry.lastContextTokens / telemetry.contextWindow >= policy.ratio)
+      return "context-ratio";
+  } else if (entry.turnCount >= policy.maxDispatches) {
+    return "max-dispatches";
+  }
+  return null;
+}
+var normalized = (path) => process.platform === "win32" ? path.toLowerCase() : path;
+var related = (a, b) => {
+  const contains = (root, target) => {
+    const suffix = relative5(root, target);
+    return !suffix || !isAbsolute4(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep2}`);
+  };
+  return contains(a, b) || contains(b, a);
+};
+function checkDirectory(path, create6, privateDirectory) {
+  if (create6) {
+    try {
+      mkdirSync7(path, { mode: 448 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+  const stat = lstatSync15(path, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isDirectory() || normalized(realpathSync7.native(path)) !== normalized(path) || privateDirectory && process.getuid && (stat.uid !== process.getuid() || (stat.mode & 63) !== 0))
+    throw new Error("Unsafe session state directory");
+  if (privateDirectory && process.platform === "win32") {
+    const fingerprint2 = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+    if (verifiedWindowsDirectories.get(path) !== fingerprint2) {
+      const probe = spawnSync(
+        join18(
+          process.env.SystemRoot || "C:\\Windows",
+          "System32",
+          "WindowsPowerShell",
+          "v1.0",
+          "powershell.exe"
+        ),
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `
+$ErrorActionPreference = 'Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl = [System.IO.Directory]::GetAccessControl($env:SILVERMOON_SESSION_CHECK_PATH)
+$allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')
+if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me) { exit 1 }
+foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+  if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $allowed) { exit 1 }
+}
+exit 0`
+        ],
+        {
+          windowsHide: true,
+          timeout: 5e3,
+          stdio: "ignore",
+          env: { ...process.env, SILVERMOON_SESSION_CHECK_PATH: path }
+        }
+      );
+      if (probe.status !== 0)
+        throw new Error("Cannot verify private session state");
+      verifiedWindowsDirectories.set(path, fingerprint2);
+    }
+  }
+  return true;
+}
+function localRoot(create6, excluded) {
+  const base6 = process.platform === "win32" ? process.env.LOCALAPPDATA : process.env.XDG_STATE_HOME || join18(homedir3(), ".local", "state");
+  if (!base6 || !isAbsolute4(base6) || process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(base6))
+    throw new Error("No local state root");
+  const paths = [];
+  for (let path = resolve9(base6); dirname6(path) !== path; path = dirname6(path))
+    paths.unshift(path);
+  const root = join18(base6, "silvermoon", "runner-sessions", "v1");
+  if (excluded.some(
+    (path) => path && related(normalized(root), normalized(resolve9(path)))
+  ))
+    throw new Error("Overlapping local state root");
+  for (const path of paths)
+    if (!checkDirectory(path, create6, false)) return null;
+  for (const path of [
+    join18(base6, "silvermoon"),
+    join18(base6, "silvermoon", "runner-sessions"),
+    root
+  ])
+    if (!checkDirectory(path, create6, path === root)) return null;
+  return root;
+}
+function readSlot(path) {
+  const stat = lstatSync15(path, { throwIfNoEntry: false });
+  if (!stat) return void 0;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit2 || process.getuid && (stat.uid !== process.getuid() || (stat.mode & 63) !== 0))
+    throw new Error("Unsafe session slot");
+  const fd = openSync5(path, constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync4(fd);
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev)
+      throw new Error("Session slot changed");
+    const buffer = Buffer.alloc(limit2 + 1);
+    const length6 = readSync4(fd, buffer, 0, buffer.length, null);
+    if (length6 > limit2) throw new Error("Oversized session slot");
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, length6)
+      )
+    );
+  } finally {
+    closeSync5(fd);
+  }
+}
+var invalidReasons = /* @__PURE__ */ new Set([
+  "explicit",
+  "invalid-state",
+  "harness-changed",
+  "resume-failed",
+  "session-missing",
+  "compacted",
+  "overflow"
+]);
+function validBaseline(baseline) {
+  const hashes4 = ["contract", "description", "references"];
+  if (!isRecord(baseline) || Object.keys(baseline).length !== hashes4.length + 2 || !hashes4.every((name6) => isHash(baseline[name6])) || !Array.isArray(baseline.directives) || !isRecord(baseline.directiveDigests))
+    return false;
+  const ids = new Set(baseline.directives);
+  return ids.size === baseline.directives.length && ids.size === Object.keys(baseline.directiveDigests).length && [...ids].every(
+    (id) => typeof id === "string" && id.length > 0 && Object.hasOwn(baseline.directiveDigests, id) && isHash(baseline.directiveDigests[id])
+  );
+}
+function validatedSlot(raw, key) {
+  if (raw === void 0) return null;
+  if (isRecord(raw) && raw.v === 1 && raw.key === key) {
+    if (raw.kind === "claimed" && typeof raw.generation === "string" && sessionIdPattern.test(raw.generation))
+      return raw;
+    if (raw.kind === "invalid" && invalidReasons.has(raw.reason)) return raw;
+    if (raw.kind === "ready" && ["harness", "model", "roleCid"].every(
+      (name6) => typeof raw[name6] === "string"
+    ) && ["workspace", "profile", "anchor"].every((name6) => isHash(raw[name6])) && Number.isSafeInteger(raw.anchorSeq) && raw.anchorSeq > 0 && typeof raw.sessionId === "string" && sessionIdPattern.test(raw.sessionId) && Number.isSafeInteger(raw.turnCount) && raw.turnCount > 0 && Number.isSafeInteger(raw.lastUsedAt) && raw.lastUsedAt > 0 && typeof raw.lastStageId === "string" && (raw.contextTelemetry === void 0 || validContextTelemetry(raw.contextTelemetry)) && validBaseline(raw.baseline))
+      return raw;
+  }
+  throw new Error("Invalid stored session schema");
+}
+function openRunnerSessions({ ledgerDir, storage, state, policy }) {
+  const warn = (operation) => console.warn(
+    `[SILVERMOON_RUNNER_SESSION:${operation}] Local session state unavailable or invalid.`
+  );
+  let project2;
+  const excluded = [
+    ...Object.values(storage.paths).map((entry) => entry?.path),
+    process.env.IPAB_STATE_DIR
+  ].flatMap((path) => {
+    if (!path) return [];
+    try {
+      return [path, realpathSync7.native(path)];
+    } catch (error) {
+      if (error.code !== "ENOENT") warn("storage");
+      return [path];
+    }
+  });
+  try {
+    excluded.push(getObjectCacheRoot(ledgerDir));
+    const creation = readEvents(ledgerDir).find(
+      (event) => event.type === "project.initialized"
+    );
+    if (!creation) throw new Error("Missing project identity");
+    project2 = digest5([
+      normalized(realpathSync7.native(ledgerDir)),
+      state.project.slug,
+      creation
+    ]);
+  } catch {
+    warn("identity");
+  }
+  const keyOf = (taskId2, role) => digest5([project2, taskId2, role]);
+  const write2 = (path, key, value) => {
+    const text = JSON.stringify({ v: 1, key, ...value });
+    if (Buffer.byteLength(text) > limit2) throw new Error("Session slot limit");
+    atomicWriteSync(path, text, { mode: 384 });
+  };
+  if (policy.resetKey) {
+    const [taskId2, role] = policy.resetKey;
+    if (!project2 || !state.tasks.has(taskId2) || !state.tasks.get(taskId2).tower?.stages.some(
+      (stage) => stage.proposer === role || stage.approvers.includes(role)
+    ))
+      throw makeError(
+        "INVALID_ARGUMENT",
+        "Unknown session reset task or role."
+      );
+    try {
+      const key = keyOf(taskId2, role);
+      write2(join18(localRoot(true, excluded), `${key}.json`), key, {
+        kind: "invalid",
+        reason: "explicit"
+      });
+    } catch {
+      throw makeError(
+        "SESSION_RESET_FAILED",
+        "Cannot invalidate local session state."
+      );
+    }
+  }
+  return {
+    prune(state2, activeTasks) {
+      if (!project2) return;
+      try {
+        const root = localRoot(false, excluded);
+        if (!root) return;
+        for (const task of state2.tasks.values()) {
+          if (activeTasks.has(task.id) || !["completed", "closed"].includes(task.status))
+            continue;
+          const roles = new Set(
+            task.tower?.stages.flatMap((stage) => [
+              stage.proposer,
+              ...stage.approvers
+            ])
+          );
+          for (const role of roles)
+            rmSync8(join18(root, `${keyOf(task.id, role)}.json`), { force: true });
+        }
+      } catch {
+        warn("prune");
+      }
+    },
+    claim(pkt, profile, task) {
+      const fallback = { reason: planSession({ profile }, null, policy) };
+      if (!project2)
+        return {
+          reason: fallback.reason === "no-local-session" ? "invalid-state" : fallback.reason
+        };
+      const key = keyOf(pkt.taskId, pkt.role);
+      try {
+        const cwd = resolve9(pkt.workspace?.cwd || ledgerDir);
+        const actual = realpathSync7.native(cwd);
+        const exclusions = [...excluded, cwd, actual, pkt.workspace?.repoPath];
+        const root = localRoot(
+          policy.mode !== "off" && Boolean(profile),
+          exclusions
+        );
+        if (!root) return fallback;
+        const path = join18(root, `${key}.json`);
+        let entry;
+        try {
+          entry = validatedSlot(readSlot(path), key);
+        } catch {
+          warn("read");
+          entry = { kind: "claimed" };
+        }
+        if (!profile || policy.mode === "off") {
+          if (entry && entry.reason !== "explicit") {
+            write2(path, key, {
+              kind: "invalid",
+              reason: !profile && entry.harness && entry.harness !== pkt.harness ? "harness-changed" : "invalid-state"
+            });
+          }
+          return { reason: planSession({ profile }, entry, policy) };
+        }
+        const binding2 = {
+          harness: pkt.harness,
+          model: pkt.model,
+          roleCid: pkt.roleCid,
+          workspace: digest5([
+            normalized(cwd),
+            normalized(actual),
+            pkt.workspaceRevision
+          ]),
+          profile: digest5(profile),
+          anchor: null
+        };
+        const handlePath = (sessionId) => join18(
+          root,
+          `${digest5([binding2.profile, sessionId.toLowerCase()])}.binding`
+        );
+        if (entry?.kind === "ready") {
+          const previous = readEventsAfter(
+            ledgerDir,
+            entry.anchorSeq - 1
+          ).findLast((event) => matchResult(event, pkt));
+          if (previous && readSlot(handlePath(entry.sessionId)) === key && !hasLaterRoleLaunch(ledgerDir, task, pkt.role, previous))
+            binding2.anchor = digest5(previous);
+        }
+        const reason = planSession(binding2, entry, policy);
+        const generation = randomUUID6();
+        write2(path, key, { kind: "claimed", generation });
+        const baseline = dispatchPromptBaseline(pkt);
+        return {
+          reason,
+          ...reason === null && {
+            sessionId: entry.sessionId,
+            priorUsage: copilotUsageSnapshot(entry.copilotUsage),
+            delta: {
+              baseline: entry.baseline,
+              nearLimit: !exact(entry.contextTelemetry) && entry.turnCount === policy.maxDispatches - 1 && (entry.lastStageId !== pkt.stageId || Boolean(pkt.latestReopen))
+            }
+          },
+          finish({
+            sessionId,
+            contextTelemetry,
+            matchedEvent,
+            failure,
+            reused,
+            copilotUsage
+          }) {
+            try {
+              const owner = localRoot(false, exclusions) === root && validatedSlot(readSlot(path), key);
+              if (!owner || owner.kind !== "claimed" || owner.generation !== generation)
+                throw new Error("Session ownership changed");
+              if (!failure && exact(contextTelemetry) && contextTelemetry.lastContextTokens >= contextTelemetry.contextWindow)
+                failure = "overflow";
+              if (failure) {
+                write2(path, key, { kind: "invalid", reason: failure });
+                return;
+              }
+              if (!sessionId || !matchedEvent) return;
+              const event = readEventsAfter(
+                ledgerDir,
+                matchedEvent.seq - 1
+              ).find(({ seq }) => seq === matchedEvent.seq);
+              if (!event || !matchResult(event, pkt) || event.payload.dispatchId !== pkt.dispatchId)
+                return;
+              const handle = handlePath(sessionId);
+              try {
+                writeFileSync8(handle, JSON.stringify(key), {
+                  flag: "wx",
+                  mode: 384,
+                  flush: true
+                });
+              } catch (error) {
+                if (error.code !== "EEXIST" || readSlot(handle) !== key)
+                  throw error;
+              }
+              write2(path, key, {
+                kind: "ready",
+                ...binding2,
+                anchor: digest5(event),
+                anchorSeq: event.seq,
+                sessionId,
+                baseline,
+                turnCount: reused ? entry.turnCount + 1 : 1,
+                lastUsedAt: Date.now(),
+                lastStageId: pkt.stageId,
+                contextTelemetry,
+                copilotUsage
+              });
+            } catch {
+              warn("publish");
+            }
+          }
+        };
+      } catch {
+        warn("claim");
+        return {
+          reason: fallback.reason === "no-local-session" ? "invalid-state" : fallback.reason
+        };
+      }
+    }
+  };
+}
+
+// src/session-control.mjs
+var reasons = {
+  missing: "session-missing",
+  "resume-failed": "resume-failed",
+  overflow: "overflow"
+};
+var fields = {
+  session: ["state", "sessionId", "copilotUsage"],
+  error: ["code", "beforeWork"],
+  context: ["contextTelemetry"],
+  "first-output": []
+};
+function sessionControl(pkt, startedAt, copilot = false) {
+  let control = {};
+  let pending = "";
+  let count = 0;
+  let invalid2 = false;
+  let contextSeen = false;
+  function accept(raw) {
+    const { kind, v, dispatchId } = raw ?? {};
+    if (v !== 1 || dispatchId !== pkt.dispatchId || !Object.hasOwn(fields, kind) || Object.keys(raw).some(
+      (key) => !["v", "dispatchId", "kind"].includes(key) && !fields[kind].includes(key)
+    ))
+      return false;
+    switch (kind) {
+      case "session": {
+        if (control.sessionId || control.beforeWork || control.failure && control.failure !== "overflow" || typeof raw.sessionId !== "string" || !sessionIdPattern.test(raw.sessionId) || (pkt.session.mode === "resume" ? raw.state !== "resumed" || raw.sessionId !== pkt.session.sessionId : raw.state !== "created"))
+          return false;
+        control.sessionId = raw.sessionId;
+        if (copilot)
+          control.copilotUsage = copilotUsageSnapshot(raw.copilotUsage);
+        return true;
+      }
+      case "error":
+        if (control.failure || !Object.hasOwn(reasons, raw.code) || typeof raw.beforeWork !== "boolean" || raw.beforeWork && (control.sessionId || control.firstOutputMs !== void 0 || contextSeen) || control.sessionId && raw.code !== "overflow")
+          return false;
+        control.failure = reasons[raw.code];
+        control.beforeWork = raw.beforeWork;
+        return true;
+      case "context":
+        if (control.beforeWork) return false;
+        if (!contextSeen && validContextTelemetry(raw.contextTelemetry))
+          control.contextTelemetry = raw.contextTelemetry;
+        else {
+          const compacted = control.contextTelemetry?.compactedByHarness || raw.contextTelemetry?.compactedByHarness === true;
+          control.contextTelemetry = compacted ? { compactedByHarness: true } : void 0;
+        }
+        contextSeen = true;
+        return true;
+      case "first-output":
+        if (control.beforeWork || control.firstOutputMs !== void 0)
+          return false;
+        control.firstOutputMs = Math.max(0, performance.now() - startedAt);
+        return true;
+      default:
+        return false;
+    }
+  }
+  return {
+    push(chunk) {
+      if (invalid2) return;
+      pending += chunk;
+      let newline;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        if (++count > 16 || Buffer.byteLength(line) > 4096) {
+          invalid2 = true;
+          break;
+        }
+        try {
+          if (!accept(JSON.parse(line))) {
+            invalid2 = true;
+            break;
+          }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          invalid2 = true;
+          break;
+        }
+      }
+      if (Buffer.byteLength(pending) > 4096) invalid2 = true;
+      if (invalid2) pending = "";
+    },
+    invalidate() {
+      invalid2 = true;
+    },
+    close() {
+      if (invalid2 || pending !== "") {
+        return {
+          invalid: true,
+          ...control.failure === "overflow" && { failure: "overflow" },
+          ...control.contextTelemetry?.compactedByHarness && {
+            contextTelemetry: { compactedByHarness: true }
+          }
+        };
+      }
+      return control;
+    }
+  };
+}
+
 // src/dispatch-launch.mjs
 function buildChildEnv(pkt, storage, preconditions) {
   preconditions ??= {
@@ -22967,13 +24662,19 @@ function buildChildEnv(pkt, storage, preconditions) {
     SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify(preconditions)
   };
 }
-function startDispatch(adapterInfo, pkt, storage, preconditions) {
+function startDispatch(adapterInfo, pkt, storage, preconditions, {
+  onStarted,
+  onEnded,
+  launchReceipt = { recorded: false },
+  startedAt = performance.now()
+} = {}) {
   return new Promise((resolveRun) => {
     let stdout = "";
     let stderr = "";
     let releaseObjects;
     let child;
     const builtin = adapterInfo.source === "builtin";
+    const control = pkt.session && sessionControl(pkt, startedAt, builtin && adapterInfo.id === "copilot");
     try {
       child = spawn2(adapterInfo.executable, adapterInfo.args, {
         cwd: pkt.workspace?.cwd || pkt.ledgerDir,
@@ -22981,7 +24682,12 @@ function startDispatch(adapterInfo, pkt, storage, preconditions) {
           ...buildChildEnv(pkt, storage, preconditions),
           SILVERMOON_LAUNCH_RECEIPT: builtin ? "1" : ""
         },
-        stdio: ["pipe", "pipe", "pipe", ...builtin ? ["pipe"] : []]
+        stdio: [
+          "pipe",
+          "pipe",
+          "pipe",
+          ...control ? [builtin ? "pipe" : "ignore", "pipe"] : builtin ? ["pipe"] : []
+        ]
       });
     } catch (error2) {
       resolveRun({
@@ -23000,13 +24706,32 @@ function startDispatch(adapterInfo, pkt, storage, preconditions) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       stderr += chunk;
     });
+    if (control) {
+      child.stdio[4].setEncoding("utf8").on("data", control.push);
+      child.stdio[4].on("error", control.invalidate);
+    }
     let error = null;
+    let ended = false;
+    let started = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      if (started) onEnded?.();
+    };
     const recordLaunch = () => {
       try {
-        recordDispatchLaunch(pkt);
+        if (!launchReceipt.recorded) {
+          recordDispatchLaunch(pkt);
+          launchReceipt.recorded = true;
+        }
       } catch (err) {
         error ??= err;
         child.kill();
+        return;
+      }
+      if (!ended && !started && !error) {
+        started = true;
+        onStarted?.();
       }
     };
     if (builtin) {
@@ -23036,7 +24761,9 @@ function startDispatch(adapterInfo, pkt, storage, preconditions) {
     child.stdin.on("error", (err) => {
       error ??= err;
     });
+    child.once("exit", end);
     child.on("close", (status, signal) => {
+      end();
       try {
         releaseObjects?.();
       } catch (err) {
@@ -23054,6 +24781,7 @@ function startDispatch(adapterInfo, pkt, storage, preconditions) {
         error,
         stdout,
         stderr,
+        control: control?.close(),
         exited: !child.pid || signal === null && status !== null
       });
     });
@@ -23069,20 +24797,101 @@ function startDispatch(adapterInfo, pkt, storage, preconditions) {
   });
 }
 
+// src/stage-convergence.mjs
+function measureStageConvergence(events, launches) {
+  const ordered = [
+    ...new Map(events.map((event) => [event.seq, event])).values()
+  ].sort((a, b) => a.seq - b.seq);
+  const state = createEmptyRawState();
+  const stages = /* @__PURE__ */ new Map();
+  const key = (taskId2, stageId) => JSON.stringify([String(taskId2), stageId]);
+  const get = (taskId2, stageId) => {
+    const id = key(taskId2, stageId);
+    if (!stages.has(id))
+      stages.set(id, {
+        taskId: String(taskId2),
+        stageId,
+        firstDispatchStartSeq: null,
+        consensusId: null,
+        rejections: 0,
+        reworkRounds: 0,
+        pending: false,
+        truncated: false
+      });
+    return stages.get(id);
+  };
+  for (const launch of launches) {
+    if (launch.launchConfirmed !== true || !Number.isSafeInteger(launch.dispatchStartSeq) || launch.dispatchStartSeq < 0 || launch.taskId == null || typeof launch.stageId !== "string")
+      continue;
+    const row = get(launch.taskId, launch.stageId);
+    row.firstDispatchStartSeq = row.firstDispatchStartSeq === null ? launch.dispatchStartSeq : Math.min(row.firstDispatchStartSeq, launch.dispatchStartSeq);
+  }
+  for (const event of ordered) {
+    applyEventToRawState(state, event);
+    const { taskId: taskId2, stageId } = event.payload;
+    const result = [
+      "stage.proposed",
+      "stage.rejected",
+      "stage.approved"
+    ].includes(event.type);
+    if (result && taskId2 != null && stageId) {
+      const row = get(taskId2, stageId);
+      if (row.firstDispatchStartSeq === null || event.seq <= row.firstDispatchStartSeq) {
+        row.truncated = true;
+      } else if (row.consensusId === null) {
+        if (event.type === "stage.rejected") {
+          row.pending = true;
+          row.rejections += 1;
+        } else if (event.type === "stage.proposed" && row.pending) {
+          row.pending = false;
+          row.reworkRounds += 1;
+        }
+      }
+    }
+    if (taskId2 != null) {
+      const task = state.tasks.get(String(taskId2));
+      for (const [index, stage] of (task?.tower?.stages ?? []).entries()) {
+        const row = stages.get(key(taskId2, stage.stageId));
+        if (row && row.consensusId === null && row.firstDispatchStartSeq !== null && event.seq > row.firstDispatchStartSeq && isStageConsensusValid(task, index))
+          row.consensusId = stage.currentConsensusId;
+      }
+    }
+  }
+  return [...stages.values()].map(
+    ({
+      taskId: taskId2,
+      stageId,
+      firstDispatchStartSeq,
+      consensusId,
+      rejections,
+      reworkRounds,
+      truncated
+    }) => ({
+      taskId: taskId2,
+      stageId,
+      firstDispatchStartSeq,
+      consensusId,
+      rejections,
+      reworkRounds,
+      status: truncated || firstDispatchStartSeq === null ? "truncated" : consensusId === null ? "unpassed" : "passed"
+    })
+  );
+}
+
 // src/bundle.mjs
 import {
   existsSync as existsSync4,
-  mkdirSync as mkdirSync7,
-  readFileSync as readFileSync9,
-  readdirSync as readdirSync9,
-  writeFileSync as writeFileSync7
+  mkdirSync as mkdirSync8,
+  readFileSync as readFileSync10,
+  readdirSync as readdirSync10,
+  writeFileSync as writeFileSync9
 } from "node:fs";
-import { join as join16 } from "node:path";
+import { join as join19 } from "node:path";
 function yamlQuote(value) {
   return JSON.stringify(String(value ?? ""));
 }
 function writeBundleManifest(dir, { title, description, entry, contentType = "text/markdown" }) {
-  mkdirSync7(dir, { recursive: true });
+  mkdirSync8(dir, { recursive: true });
   const bundleYaml = [
     `title: ${yamlQuote(title)}`,
     description ? `description: ${yamlQuote(description)}` : null,
@@ -23092,8 +24901,8 @@ function writeBundleManifest(dir, { title, description, entry, contentType = "te
   ].filter((line) => line !== null).join("\n");
   const bundleTypeYaml = `contentType: ${yamlQuote(contentType)}
 `;
-  writeFileSync7(join16(dir, ".bundle.yaml"), bundleYaml, "utf8");
-  writeFileSync7(join16(dir, ".bundle-type.yaml"), bundleTypeYaml, "utf8");
+  writeFileSync9(join19(dir, ".bundle.yaml"), bundleYaml, "utf8");
+  writeFileSync9(join19(dir, ".bundle-type.yaml"), bundleTypeYaml, "utf8");
 }
 function ensureValidBundle(dir, {
   fallbackTitle,
@@ -23101,15 +24910,15 @@ function ensureValidBundle(dir, {
   fallbackEntry = "index.md",
   contentType = "text/markdown"
 }) {
-  const entries = readdirSync9(dir);
+  const entries = readdirSync10(dir);
   if (entries.length === 0) {
     throw new Error(`Bundle directory is empty: ${dir}`);
   }
-  const manifestPath = join16(dir, ".bundle.yaml");
-  const typePath = join16(dir, ".bundle-type.yaml");
+  const manifestPath = join19(dir, ".bundle.yaml");
+  const typePath = join19(dir, ".bundle-type.yaml");
   if (!existsSync4(manifestPath)) {
     let entryFile = fallbackEntry;
-    if (!existsSync4(join16(dir, entryFile))) {
+    if (!existsSync4(join19(dir, entryFile))) {
       const mdFiles = entries.filter((f) => f.endsWith(".md"));
       if (mdFiles.length === 1) {
         entryFile = mdFiles[0];
@@ -23127,14 +24936,14 @@ function ensureValidBundle(dir, {
     });
   } else {
     if (!existsSync4(typePath)) {
-      writeFileSync7(
+      writeFileSync9(
         typePath,
         `contentType: ${yamlQuote(contentType)}
 `,
         "utf8"
       );
     }
-    const raw = readFileSync9(manifestPath, "utf8");
+    const raw = readFileSync10(manifestPath, "utf8");
     const match = raw.match(/^\s*entry:\s*(.+?)\s*$/m);
     if (!match) {
       throw new Error(
@@ -23142,7 +24951,7 @@ function ensureValidBundle(dir, {
       );
     }
     const entryVal = match[1].replace(/^["']|["']$/g, "");
-    if (!existsSync4(join16(dir, entryVal))) {
+    if (!existsSync4(join19(dir, entryVal))) {
       throw new Error(
         `Invalid .bundle.yaml in ${dir}: entry "${entryVal}" does not exist.`
       );
@@ -23150,17 +24959,17 @@ function ensureValidBundle(dir, {
   }
 }
 function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
-  mkdirSync7(ledgerDir, { recursive: true });
-  mkdirSync7(join16(ledgerDir, "events"), { recursive: true });
-  mkdirSync7(join16(ledgerDir, "snapshots"), { recursive: true });
-  mkdirSync7(join16(ledgerDir, "roles"), { recursive: true });
-  mkdirSync7(join16(ledgerDir, "templates"), { recursive: true });
-  mkdirSync7(join16(ledgerDir, "tasks"), { recursive: true });
-  const wikiDir = join16(ledgerDir, "wiki");
-  mkdirSync7(wikiDir, { recursive: true });
-  const currentSegment = join16(ledgerDir, "events", "current.jsonl");
+  mkdirSync8(ledgerDir, { recursive: true });
+  mkdirSync8(join19(ledgerDir, "events"), { recursive: true });
+  mkdirSync8(join19(ledgerDir, "snapshots"), { recursive: true });
+  mkdirSync8(join19(ledgerDir, "roles"), { recursive: true });
+  mkdirSync8(join19(ledgerDir, "templates"), { recursive: true });
+  mkdirSync8(join19(ledgerDir, "tasks"), { recursive: true });
+  const wikiDir = join19(ledgerDir, "wiki");
+  mkdirSync8(wikiDir, { recursive: true });
+  const currentSegment = join19(ledgerDir, "events", "current.jsonl");
   if (!existsSync4(currentSegment)) {
-    writeFileSync7(currentSegment, "", "utf8");
+    writeFileSync9(currentSegment, "", "utf8");
   }
   writeBundleManifest(ledgerDir, {
     title: `Silvermoon Project: ${slug}`,
@@ -23183,7 +24992,7 @@ function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
     "- `tasks/` \u2014 Task working directories (`context/<role>.md` and `<deliverable>/`).",
     ""
   ].join("\n");
-  writeFileSync7(join16(ledgerDir, "README.md"), projectReadme, "utf8");
+  writeFileSync9(join19(ledgerDir, "README.md"), projectReadme, "utf8");
   writeBundleManifest(wikiDir, {
     title: `${slug} Wiki`,
     description: `Shared knowledge and decisions for project ${slug}.`,
@@ -23197,42 +25006,41 @@ function scaffoldProjectBundle(ledgerDir, { slug, goal }) {
     "Record shared architecture notes, domain glossaries, decisions, and references here.",
     ""
   ].join("\n");
-  writeFileSync7(join16(wikiDir, "index.md"), wikiIndex, "utf8");
+  writeFileSync9(join19(wikiDir, "index.md"), wikiIndex, "utf8");
 }
-function scaffoldTaskBundle(ledgerDir, { id, title, kind, parentId, description }) {
-  const taskDir = join16(ledgerDir, "tasks", String(id));
-  mkdirSync7(taskDir, { recursive: true });
-  mkdirSync7(join16(taskDir, "context"), { recursive: true });
+function scaffoldTaskBundle(ledgerDir, { id, title, kind, description }) {
+  const taskDir = join19(ledgerDir, "tasks", String(id));
+  mkdirSync8(taskDir, { recursive: true });
+  mkdirSync8(join19(taskDir, "context"), { recursive: true });
   writeBundleManifest(taskDir, {
     title: `${id}: ${title}`,
     description: description || `${kind} task ${id}`,
     entry: "README.md"
   });
-  const readmePath = join16(taskDir, "README.md");
+  const readmePath = join19(taskDir, "README.md");
   if (!existsSync4(readmePath)) {
     const lines = [
       `# ${id}: ${title}`,
       "",
       `- **Kind**: ${kind}`,
-      `- **Parent**: ${parentId || "None"}`,
       "",
       description || "See stage deliverables in this task directory.",
       ""
     ];
-    writeFileSync7(readmePath, lines.join("\n"), "utf8");
+    writeFileSync9(readmePath, lines.join("\n"), "utf8");
   }
   return taskDir;
 }
 function scaffoldStageBundle(dir, { taskId: taskId2, stageId, stageLabel }) {
-  mkdirSync7(dir, { recursive: true });
+  mkdirSync8(dir, { recursive: true });
   writeBundleManifest(dir, {
     title: `Task ${taskId2} \u2014 ${stageLabel} (${stageId})`,
     description: `Stage deliverable bundle for task ${taskId2} (${stageId}).`,
     entry: "index.md"
   });
-  const indexPath = join16(dir, "index.md");
+  const indexPath = join19(dir, "index.md");
   if (!existsSync4(indexPath)) {
-    writeFileSync7(
+    writeFileSync9(
       indexPath,
       `# Task ${taskId2}: ${stageLabel} (${stageId})
 
@@ -23249,10 +25057,10 @@ function ensureValidStageBundle(dir, { taskId: taskId2, stageId, stageLabel }) {
   });
 }
 function splitFrontmatter(markdown) {
-  const normalized = String(markdown || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-  const match = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  const normalized2 = String(markdown || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const match = normalized2.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
   if (!match) {
-    return { hasFrontmatter: false, header: null, body: normalized };
+    return { hasFrontmatter: false, header: null, body: normalized2 };
   }
   return { hasFrontmatter: true, header: match[1], body: match[2] };
 }
@@ -23279,12 +25087,12 @@ function parseFrontmatter(markdown) {
 }
 
 // src/soul.mjs
-import { lstatSync as lstatSync13, mkdirSync as mkdirSync8, readFileSync as readFileSync11, unlinkSync as unlinkSync3 } from "node:fs";
-import { dirname as dirname6, join as join17 } from "node:path";
+import { lstatSync as lstatSync16, mkdirSync as mkdirSync9, readFileSync as readFileSync12, unlinkSync as unlinkSync3 } from "node:fs";
+import { dirname as dirname7, join as join20 } from "node:path";
 
 // src/cli-shared.mjs
-import { readFileSync as readFileSync10, statSync as statSync2 } from "node:fs";
-import { resolve as resolve8 } from "node:path";
+import { readFileSync as readFileSync11, statSync as statSync2 } from "node:fs";
+import { resolve as resolve10 } from "node:path";
 var STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 var TEXT_INPUT_SPECS = Object.freeze({
   master: Object.freeze({
@@ -23488,7 +25296,7 @@ async function readTextInputs(plan, {
   stdin = process.stdin,
   cwd = process.cwd(),
   statSyncFn = statSync2,
-  readFileSyncFn = readFileSync10
+  readFileSyncFn = readFileSync11
 } = {}) {
   const result = {};
   if (!plan || plan.length === 0) return result;
@@ -23503,7 +25311,7 @@ async function readTextInputs(plan, {
     );
   }
   for (const item of fileItems) {
-    const resolvedPath = resolve8(cwd, item.source);
+    const resolvedPath = resolve10(cwd, item.source);
     let stat;
     try {
       stat = statSyncFn(resolvedPath);
@@ -23710,6 +25518,15 @@ function getFlagInt(flags, key, fallback = null) {
   }
   return parsed;
 }
+function getMaxRejectionsFlag(flags) {
+  const raw = getStrictOptionalString(flags, "max-rejections");
+  if (raw === void 0) return void 0;
+  const value = Number(raw);
+  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(value)) {
+    throw new Error("--max-rejections must be a positive safe integer.");
+  }
+  return value;
+}
 function getRunnerConcurrencyFlag(flags, { optional = false } = {}) {
   const raw = flags.concurrency;
   if (optional && !Object.hasOwn(flags, "concurrency")) return void 0;
@@ -23779,14 +25596,14 @@ function makeSoulError(code6, message2) {
   return err;
 }
 function getUserSoulPath() {
-  return join17(getSilvermoonHome(), SOUL_FILENAME);
+  return join20(getSilvermoonHome(), SOUL_FILENAME);
 }
 function normalizeSoulText(text) {
   return text.replace(/\r\n?/g, "\n").trim();
 }
 function isRegularSoulFile(path) {
   try {
-    const stat = lstatSync13(path);
+    const stat = lstatSync16(path);
     if (stat.isSymbolicLink()) {
       throw makeSoulError(
         "SOUL_SYMLINK_FORBIDDEN",
@@ -23819,7 +25636,7 @@ function readSoul(path, read6) {
   }
 }
 function readSoulBytes(path, present2 = readSoul(path, () => isRegularSoulFile(path))) {
-  return present2 ? readSoul(path, () => readFileSync11(path)) : null;
+  return present2 ? readSoul(path, () => readFileSync12(path)) : null;
 }
 function soulView(path, bytes) {
   if (bytes === null) {
@@ -23841,7 +25658,7 @@ function soulReplacement(text) {
 }
 function commitSoul(path, content, present2) {
   if (content !== null) {
-    mkdirSync8(dirname6(path), { recursive: true });
+    mkdirSync9(dirname7(path), { recursive: true });
     atomicWriteSync(path, content, { mode: 384 });
   } else if (present2) {
     try {
@@ -23887,11 +25704,11 @@ function setSoul(options = {}) {
 }
 
 // src/preferences.mjs
-import { mkdirSync as mkdirSync9, readFileSync as readFileSync12, unlinkSync as unlinkSync4 } from "node:fs";
-import { dirname as dirname7, join as join18 } from "node:path";
+import { mkdirSync as mkdirSync10, readFileSync as readFileSync13, unlinkSync as unlinkSync4 } from "node:fs";
+import { dirname as dirname8, join as join21 } from "node:path";
 
 // src/interaction-files.mjs
-import { lstatSync as lstatSync14 } from "node:fs";
+import { lstatSync as lstatSync17 } from "node:fs";
 import { basename as basename4 } from "node:path";
 function interactionWriteHint(cause) {
   const hint = "Check directory permissions and free space, then retry.";
@@ -23902,7 +25719,7 @@ function interactionWriteHint(cause) {
 }
 function lstatIfPresent(path) {
   try {
-    return lstatSync14(path, { bigint: true });
+    return lstatSync17(path, { bigint: true });
   } catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;
@@ -23925,7 +25742,7 @@ function preferencesReplacement(text) {
 }
 function preferencesPath(action) {
   try {
-    return join18(getSilvermoonHome(), "preferences.md");
+    return join21(getSilvermoonHome(), "preferences.md");
   } catch {
     throw preferencesError(
       action,
@@ -23957,7 +25774,7 @@ function inspectPreferences(action, path) {
 function readPreferencesBytes(action, path, present2 = inspectPreferences(action, path)) {
   if (!present2) return null;
   try {
-    return readFileSync12(path);
+    return readFileSync13(path);
   } catch {
     throw preferencesError(
       action,
@@ -23994,7 +25811,7 @@ function commitPreferences(path, content, present2) {
   const action = "set-preferences";
   if (content !== null) {
     try {
-      mkdirSync9(dirname7(path), { recursive: true });
+      mkdirSync10(dirname8(path), { recursive: true });
       atomicWriteSync(path, content, { mode: 384 });
     } catch (cause) {
       throw Object.assign(
@@ -24044,7 +25861,7 @@ function setPreferences(options = {}) {
 }
 
 // src/interaction-documents.mjs
-import { basename as basename5, dirname as dirname8, join as join19 } from "node:path";
+import { basename as basename5, dirname as dirname9, join as join22 } from "node:path";
 var patchDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function documentError(code6, message2, details) {
   return Object.assign(new Error(message2), { code: code6, details });
@@ -24075,8 +25892,8 @@ function parsePatch(source) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
     throw invalid2();
   }
-  const fields = patch.op === "append" ? ["text"] : patch.op === "replace" ? ["match", "text"] : patch.op === "delete" ? ["match"] : null;
-  if (!fields || Object.keys(patch).length !== fields.length + 1 || fields.some(
+  const fields2 = patch.op === "append" ? ["text"] : patch.op === "replace" ? ["match", "text"] : patch.op === "delete" ? ["match"] : null;
+  if (!fields2 || Object.keys(patch).length !== fields2.length + 1 || fields2.some(
     (key) => !Object.hasOwn(patch, key) || typeof patch[key] !== "string" || !patch[key] || !patch[key].isWellFormed()
   )) {
     throw invalid2();
@@ -24177,8 +25994,8 @@ function checkExpectedCid(command, expectedCid, headCid) {
 function prepareInteractionDocumentUpdate(command, expectedCid) {
   const document = interactionDocument(command);
   document.inspect();
-  const home = dirname8(document.path);
-  const lockPath = join19(home, `.${basename5(document.path)}.lock`);
+  const home = dirname9(document.path);
+  const lockPath = join22(home, `.${basename5(document.path)}.lock`);
   return async ({ from: from9, patch: source }) => {
     const patch = source === void 0 ? null : parsePatch(source);
     const replacement = from9 === void 0 ? null : document.replacement(from9);
@@ -24226,12 +26043,12 @@ function prepareInteractionDocumentUpdate(command, expectedCid) {
 }
 
 // src/doctor.mjs
-import { spawnSync } from "node:child_process";
-import { accessSync as accessSync2, constants as constants4, existsSync as existsSync5, statSync as statSync3 } from "node:fs";
-import { isAbsolute as isAbsolute4, join as join20, resolve as resolve9 } from "node:path";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { accessSync as accessSync2, constants as constants6, existsSync as existsSync5, statSync as statSync3 } from "node:fs";
+import { isAbsolute as isAbsolute5, join as join23, resolve as resolve11 } from "node:path";
 var MIN_NODE_MAJOR = 20;
 function isPathLike(bin) {
-  return isAbsolute4(bin) || bin.includes("/") || bin.includes("\\");
+  return isAbsolute5(bin) || bin.includes("/") || bin.includes("\\");
 }
 function defaultRunCommand(bin, args = [], { timeoutMs = 5e3 } = {}) {
   try {
@@ -24241,11 +26058,11 @@ function defaultRunCommand(bin, args = [], { timeoutMs = 5e3 } = {}) {
       stdio: ["ignore", "pipe", "pipe"],
       shell: false
     };
-    let res = spawnSync(bin, args, baseOpts);
+    let res = spawnSync2(bin, args, baseOpts);
     if (res.error && res.error.code === "ENOENT" && process.platform === "win32" && !isPathLike(bin)) {
       const comspec = process.env.ComSpec || "cmd.exe";
       const cmdLine = [bin, ...args].join(" ");
-      res = spawnSync(comspec, ["/d", "/s", "/c", cmdLine], baseOpts);
+      res = spawnSync2(comspec, ["/d", "/s", "/c", cmdLine], baseOpts);
     }
     const stdout = String(res.stdout || "").trim();
     const stderr = String(res.stderr || "").trim();
@@ -24285,7 +26102,7 @@ function probeCustomExecutable(executable, runCommand) {
     return { ok: false, detail: "Empty executable path." };
   }
   if (isPathLike(bin)) {
-    const abs = resolve9(bin);
+    const abs = resolve11(bin);
     if (!existsSync5(abs)) {
       return { ok: false, detail: `Executable not found at ${abs}.` };
     }
@@ -24298,7 +26115,7 @@ function probeCustomExecutable(executable, runCommand) {
         };
       }
       if (process.platform !== "win32") {
-        accessSync2(abs, constants4.X_OK);
+        accessSync2(abs, constants6.X_OK);
       }
     } catch (err) {
       return {
@@ -24395,7 +26212,7 @@ function runDoctor({
     });
   }
   if (configValid) {
-    const soulPath = join20(paths.configHome.path, SOUL_FILENAME);
+    const soulPath = join23(paths.configHome.path, SOUL_FILENAME);
     let soulError = null;
     try {
       readUserSoulFile(soulPath);
@@ -24606,12 +26423,12 @@ async function runDoctorWithIpab(options) {
 // src/context.mjs
 import {
   existsSync as existsSync6,
-  mkdirSync as mkdirSync10,
-  readFileSync as readFileSync13,
-  rmSync as rmSync8,
-  writeFileSync as writeFileSync8
+  mkdirSync as mkdirSync11,
+  readFileSync as readFileSync14,
+  rmSync as rmSync9,
+  writeFileSync as writeFileSync10
 } from "node:fs";
-import { join as join21, resolve as resolve10 } from "node:path";
+import { join as join24, resolve as resolve12 } from "node:path";
 
 // src/dispatch-source.mjs
 function assertDispatchSource(state, preconditions, { allowCompleted = false } = {}) {
@@ -24634,7 +26451,7 @@ function assertDispatchSource(state, preconditions, { allowCompleted = false } =
 
 // src/context.mjs
 function getContextFilePath(ledgerDir, taskId2, role) {
-  return join21(ledgerDir, "tasks", String(taskId2), "context", `${role}.md`);
+  return join24(ledgerDir, "tasks", String(taskId2), "context", `${role}.md`);
 }
 function defaultContextTemplate(taskId2, role) {
   return `# Context \u2014 Task ${taskId2} (${role})
@@ -24654,8 +26471,8 @@ function defaultContextTemplate(taskId2, role) {
 }
 function splitLines(text) {
   if (!text) return [];
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
+  const normalized2 = text.replace(/\r\n/g, "\n");
+  const lines = normalized2.split("\n");
   if (lines.length > 0 && lines[lines.length - 1] === "") {
     lines.pop();
   }
@@ -24746,7 +26563,7 @@ function computeUnifiedDiff(baseText, nextText, fromLabel, toLabel) {
   return out.join("\n");
 }
 function atomicWriteFile(destPath, content) {
-  mkdirSync10(resolve10(destPath, ".."), { recursive: true });
+  mkdirSync11(resolve12(destPath, ".."), { recursive: true });
   atomicWriteSync(destPath, content);
 }
 async function readContextNote({ ledgerDir, taskId: taskId2, role }) {
@@ -24761,7 +26578,7 @@ async function readContextNote({ ledgerDir, taskId: taskId2, role }) {
       content: ""
     };
   }
-  const content = readFileSync13(filePath, "utf8");
+  const content = readFileSync14(filePath, "utf8");
   const cid = await computeFileCid(filePath);
   return {
     taskId: String(taskId2),
@@ -24778,12 +26595,12 @@ async function initContextInDraft({
   taskId: taskId2,
   role
 }) {
-  const ctxDir = join21(draftDir, "context");
-  const metaPath = join21(ctxDir, "meta.json");
-  const baseFile = join21(ctxDir, "base.md");
-  const draftFile = join21(ctxDir, "draft.md");
+  const ctxDir = join24(draftDir, "context");
+  const metaPath = join24(ctxDir, "meta.json");
+  const baseFile = join24(ctxDir, "base.md");
+  const draftFile = join24(ctxDir, "draft.md");
   if (existsSync6(metaPath)) {
-    const meta = JSON.parse(readFileSync13(metaPath, "utf8"));
+    const meta = JSON.parse(readFileSync14(metaPath, "utf8"));
     return {
       dir: ctxDir,
       metaPath,
@@ -24794,23 +26611,23 @@ async function initContextInDraft({
       reused: true
     };
   }
-  mkdirSync10(ctxDir, { recursive: true });
+  mkdirSync11(ctxDir, { recursive: true });
   const publishedPath = getContextFilePath(ledgerDir, taskId2, role);
   let baseCid = null;
   let baseContent = "";
   let draftContent;
   let existed = false;
   if (existsSync6(publishedPath)) {
-    baseContent = readFileSync13(publishedPath, "utf8");
+    baseContent = readFileSync14(publishedPath, "utf8");
     draftContent = baseContent;
     baseCid = await computeFileCid(publishedPath);
     existed = true;
   } else {
     draftContent = defaultContextTemplate(taskId2, role);
   }
-  writeFileSync8(baseFile, baseContent, "utf8");
-  writeFileSync8(draftFile, draftContent, "utf8");
-  writeFileSync8(
+  writeFileSync10(baseFile, baseContent, "utf8");
+  writeFileSync10(draftFile, draftContent, "utf8");
+  writeFileSync10(
     metaPath,
     `${JSON.stringify(
       {
@@ -24843,14 +26660,14 @@ async function prepareDraftDirImpl({
   stageId = null,
   draftDir = null
 }) {
-  const targetDir = draftDir ? resolve10(draftDir) : join21(
+  const targetDir = draftDir ? resolve12(draftDir) : join24(
     ledgerDir,
     "tasks",
     String(task.id),
     ".drafts",
     `${role}-${stageId || "context"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   );
-  mkdirSync10(targetDir, { recursive: true });
+  mkdirSync11(targetDir, { recursive: true });
   const contextInfo = await initContextInDraft({
     ledgerDir,
     draftDir: targetDir,
@@ -24866,8 +26683,8 @@ async function prepareDraftDirImpl({
     if (!stage) {
       throw new Error(`Unknown stage "${stageId}" on task ${task.id}.`);
     }
-    deliverableDir = join21(targetDir, "deliverable");
-    const publishedStageDir = join21(
+    deliverableDir = join24(targetDir, "deliverable");
+    const publishedStageDir = join24(
       ledgerDir,
       "tasks",
       String(task.id),
@@ -24910,28 +26727,28 @@ async function commitContextFromDraftImpl({
   cleanup = false,
   dispatchPreconditions = null
 }) {
-  const absDraft = resolve10(draftDir);
-  const ctxDir = join21(absDraft, "context");
-  const metaPath = join21(ctxDir, "meta.json");
-  const baseFile = join21(ctxDir, "base.md");
-  const draftFile = join21(ctxDir, "draft.md");
+  const absDraft = resolve12(draftDir);
+  const ctxDir = join24(absDraft, "context");
+  const metaPath = join24(ctxDir, "meta.json");
+  const baseFile = join24(ctxDir, "base.md");
+  const draftFile = join24(ctxDir, "draft.md");
   if (!existsSync6(draftFile) || !existsSync6(metaPath)) {
     throw new Error(
       `Invalid draftDir (${absDraft}): missing context/draft.md or context/meta.json. Run prepare-draft first.`
     );
   }
-  const meta = JSON.parse(readFileSync13(metaPath, "utf8"));
+  const meta = JSON.parse(readFileSync14(metaPath, "utf8"));
   const targetExpectedCid = expectedCid !== void 0 ? expectedCid : meta.baseCid ?? null;
-  const oursContent = readFileSync13(draftFile, "utf8");
-  const baseContent = existsSync6(baseFile) ? readFileSync13(baseFile, "utf8") : "";
+  const oursContent = readFileSync14(draftFile, "utf8");
+  const baseContent = existsSync6(baseFile) ? readFileSync14(baseFile, "utf8") : "";
   const publishedPath = getContextFilePath(ledgerDir, taskId2, role);
   const publish2 = async () => {
     const headExists = existsSync6(publishedPath);
     const headCid = headExists ? await computeFileCid(publishedPath) : null;
-    const headContent = headExists ? readFileSync13(publishedPath, "utf8") : "";
+    const headContent = headExists ? readFileSync14(publishedPath, "utf8") : "";
     if ((targetExpectedCid || null) !== (headCid || null)) {
-      const theirsFile = join21(ctxDir, "theirs.md");
-      writeFileSync8(theirsFile, headContent, "utf8");
+      const theirsFile = join24(ctxDir, "theirs.md");
+      writeFileSync10(theirsFile, headContent, "utf8");
       const err = new Error(
         `Context CAS conflict for task ${taskId2} (${role}): expectedCid=${targetExpectedCid || "null"}, headCid=${headCid || "null"}.`
       );
@@ -24980,7 +26797,7 @@ async function commitContextFromDraftImpl({
     return commit();
   }) : await commit();
   if (cleanup) {
-    rmSync8(absDraft, { recursive: true, force: true });
+    rmSync9(absDraft, { recursive: true, force: true });
     res.cleanedUp = true;
   }
   return res;
@@ -24988,35 +26805,35 @@ async function commitContextFromDraftImpl({
 var prepareDraftDir = projectWriter(prepareDraftDirImpl);
 var commitContextFromDraft = projectWriter(commitContextFromDraftImpl);
 function cleanupDraftDir(draftDir) {
-  const abs = resolve10(draftDir);
+  const abs = resolve12(draftDir);
   if (existsSync6(abs)) {
-    rmSync8(abs, { recursive: true, force: true });
+    rmSync9(abs, { recursive: true, force: true });
   }
   return { draftDir: abs, removed: true };
 }
 
 // src/workspace.mjs
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { randomUUID as randomUUID7 } from "node:crypto";
 import {
   existsSync as existsSync7,
-  lstatSync as lstatSync15,
-  mkdirSync as mkdirSync11,
-  readFileSync as readFileSync14,
-  realpathSync as realpathSync7,
+  lstatSync as lstatSync18,
+  mkdirSync as mkdirSync12,
+  readFileSync as readFileSync15,
+  realpathSync as realpathSync8,
   unlinkSync as unlinkSync5,
-  writeFileSync as writeFileSync9
+  writeFileSync as writeFileSync11
 } from "node:fs";
-import { dirname as dirname9, isAbsolute as isAbsolute5, join as join22, normalize as normalize2, resolve as resolve11 } from "node:path";
+import { dirname as dirname10, isAbsolute as isAbsolute6, join as join25, normalize as normalize2, resolve as resolve13 } from "node:path";
 var utf83 = new TextDecoder("utf-8", { fatal: true });
 var instanceMarker = "silvermoon-worktree-instance";
 var instanceIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function normalizeResourceLockKey(targetPath) {
-  const normalized = normalize2(resolve11(targetPath));
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+  const normalized2 = normalize2(resolve13(targetPath));
+  return process.platform === "win32" ? normalized2.toLowerCase() : normalized2;
 }
 function samePath(a, b) {
-  return typeof a === "string" && isAbsolute5(a) && typeof b === "string" && isAbsolute5(b) && normalizeResourceLockKey(a) === normalizeResourceLockKey(b);
+  return typeof a === "string" && isAbsolute6(a) && typeof b === "string" && isAbsolute6(b) && normalizeResourceLockKey(a) === normalizeResourceLockKey(b);
 }
 function getTaskWorktreePath(worktreeDir, slug, taskId2) {
   if (!isCanonicalTaskId(taskId2) || typeof slug !== "string") {
@@ -25025,18 +26842,18 @@ function getTaskWorktreePath(worktreeDir, slug, taskId2) {
     );
   }
   return normalizeStoragePath(
-    join22(slugifyProjectName(slug), `task-${taskId2}`),
+    join25(slugifyProjectName(slug), `task-${taskId2}`),
     worktreeDir,
     "worktreeDir"
   );
 }
 function getTaskWorktreeMetaPath(ledgerDir, taskId2) {
   if (!isCanonicalTaskId(taskId2)) throw new Error("Invalid worktree task ID.");
-  const taskDir = join22(ledgerDir, "tasks", String(taskId2));
+  const taskDir = join25(ledgerDir, "tasks", String(taskId2));
   inspectStoragePath("ledger task directory", taskDir, {
     noLinksBelow: ledgerDir
   });
-  return join22(taskDir, ".worktree-meta.json");
+  return join25(taskDir, ".worktree-meta.json");
 }
 function getTaskBranchName(taskId2) {
   return `silvermoon/task-${taskId2}`;
@@ -25054,7 +26871,7 @@ function git(repo, args, { statuses = [0], path = repo } = {}) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))
   );
-  const res = spawnSync2(
+  const res = spawnSync3(
     "git",
     ["--no-replace-objects", "-c", "core.fsmonitor=false", ...args],
     {
@@ -25094,12 +26911,12 @@ function gitText(repo, args, options) {
   return text.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
 }
 function repository(path) {
-  const repoPath = realpathSync7(path);
+  const repoPath = realpathSync8(path);
   const root = gitText(repoPath, ["rev-parse", "--show-toplevel"]);
-  if (!samePath(realpathSync7(root), repoPath)) {
+  if (!samePath(realpathSync8(root), repoPath)) {
     throw mismatch(path, "configured source is not the Git working tree root");
   }
-  const gitCommonDir = realpathSync7(
+  const gitCommonDir = realpathSync8(
     gitText(repoPath, [
       "rev-parse",
       "--path-format=absolute",
@@ -25110,7 +26927,7 @@ function repository(path) {
 }
 function withRepositoryLock(repo, fn) {
   return withExclusiveLock(
-    join22(repo.gitCommonDir, "silvermoon-worktrees.lock"),
+    join25(repo.gitCommonDir, "silvermoon-worktrees.lock"),
     fn
   );
 }
@@ -25134,7 +26951,7 @@ function worktreeList(repo) {
     const split = line.indexOf(" ");
     const key = split === -1 ? line : line.slice(0, split);
     const value = split === -1 ? true : line.slice(split + 1);
-    if (key === "worktree" && !record && typeof value === "string" && isAbsolute5(value)) {
+    if (key === "worktree" && !record && typeof value === "string" && isAbsolute6(value)) {
       record = { path: value };
     } else if (record && ["HEAD", "branch", "bare", "detached", "locked", "prunable"].includes(
       key
@@ -25150,11 +26967,11 @@ function worktreeList(repo) {
   return records;
 }
 function readRegularJson(path) {
-  const st = lstatSync15(path, { throwIfNoEntry: false });
+  const st = lstatSync18(path, { throwIfNoEntry: false });
   if (!st) return null;
   if (!st.isFile()) throw mismatch(path, "expected a regular metadata file");
   try {
-    const value = JSON.parse(utf83.decode(readFileSync14(path)));
+    const value = JSON.parse(utf83.decode(readFileSync15(path)));
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("expected an object");
     }
@@ -25178,14 +26995,14 @@ function writeWorkspaceRecord(path, value) {
   }
 }
 function occupancyPath(ledgerDir, taskId2) {
-  return join22(
-    dirname9(getTaskWorktreeMetaPath(ledgerDir, taskId2)),
+  return join25(
+    dirname10(getTaskWorktreeMetaPath(ledgerDir, taskId2)),
     ".worktree-in-use.json"
   );
 }
 function assertWorktreeIdle(ledgerDir, taskId2) {
   const path = occupancyPath(ledgerDir, taskId2);
-  if (lstatSync15(path, { throwIfNoEntry: false })) {
+  if (lstatSync18(path, { throwIfNoEntry: false })) {
     throw workspaceError(
       "IN_USE",
       `Worktree execution has not been confirmed stopped: ${path}. Verify the worker and its children are no longer running.`
@@ -25248,7 +27065,7 @@ function worktreeContext(ledgerDir, task, projectSlug, storage) {
   const location = inspectStoragePath("worktreeDir", worktreePath, {
     noLinksBelow: worktreeDir
   });
-  const ledgerRealPath = realpathSync7(ledgerDir);
+  const ledgerRealPath = realpathSync8(ledgerDir);
   const worktreeDirRealPath = inspectStoragePath(
     "worktreeDir",
     worktreeDir
@@ -25301,21 +27118,21 @@ function readWorktreeRecord(ctx) {
       "missing or invalid recorded worktree instance ID"
     );
   }
-  if (!["ready", "removing", "prunePending", "removed"].includes(meta.phase) || typeof meta.gitDir !== "string" || !isAbsolute5(meta.gitDir) || typeof meta.createdAt !== "string" || meta.integrationRef !== null && typeof meta.integrationRef !== "string") {
+  if (!["ready", "removing", "prunePending", "removed"].includes(meta.phase) || typeof meta.gitDir !== "string" || !isAbsolute6(meta.gitDir) || typeof meta.createdAt !== "string" || meta.integrationRef !== null && typeof meta.integrationRef !== "string") {
     throw mismatch(ctx.worktreePath, "invalid worktree metadata");
   }
   return meta;
 }
 function matchingRegistration(ctx) {
-  const matches = worktreeList(ctx.expected.repoPath).map((entry2, index2) => ({ entry: entry2, index: index2 })).filter(
+  const matches2 = worktreeList(ctx.expected.repoPath).map((entry2, index2) => ({ entry: entry2, index: index2 })).filter(
     ({ entry: entry2 }) => samePath(entry2.path, ctx.worktreePath) || samePath(
       inspectStoragePath("registered worktree", entry2.path).physical,
       ctx.worktreeRealPath
     )
   );
-  if (!matches.length) return null;
-  const [{ entry, index }] = matches;
-  if (matches.length !== 1 || index === 0 || entry.bare || entry.detached || entry.prunable !== void 0 || entry.branch !== `refs/heads/${ctx.expected.branch}`) {
+  if (!matches2.length) return null;
+  const [{ entry, index }] = matches2;
+  if (matches2.length !== 1 || index === 0 || entry.bare || entry.detached || entry.prunable !== void 0 || entry.branch !== `refs/heads/${ctx.expected.branch}`) {
     throw mismatch(
       ctx.worktreePath,
       "Git registration is not the expected linked worktree"
@@ -25336,28 +27153,28 @@ function verifyWorktree(ctx, registration, meta) {
       "directory and Git registration were not both found"
     );
   const root = gitText(worktreePath, ["rev-parse", "--show-toplevel"]);
-  const common = realpathSync7(
+  const common = realpathSync8(
     gitText(worktreePath, [
       "rev-parse",
       "--path-format=absolute",
       "--git-common-dir"
     ])
   );
-  const gitDir = realpathSync7(
+  const gitDir = realpathSync8(
     gitText(worktreePath, ["rev-parse", "--absolute-git-dir"])
   );
-  const dotGit = join22(ctx.worktreeRealPath, ".git");
-  const backlink = utf83.decode(readFileSync14(join22(gitDir, "gitdir"))).replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+  const dotGit = join25(ctx.worktreeRealPath, ".git");
+  const backlink = utf83.decode(readFileSync15(join25(gitDir, "gitdir"))).replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
   const branch = gitText(worktreePath, ["symbolic-ref", "HEAD"]);
-  if (!samePath(realpathSync7(root), ctx.worktreeRealPath) || !samePath(common, expected.gitCommonDir) || !samePath(dirname9(gitDir), join22(common, "worktrees")) || !lstatSync15(dotGit).isFile() || !samePath(realpathSync7(resolve11(gitDir, backlink)), dotGit) || branch !== registration.branch || meta && !samePath(meta.gitDir, gitDir)) {
+  if (!samePath(realpathSync8(root), ctx.worktreeRealPath) || !samePath(common, expected.gitCommonDir) || !samePath(dirname10(gitDir), join25(common, "worktrees")) || !lstatSync18(dotGit).isFile() || !samePath(realpathSync8(resolve13(gitDir, backlink)), dotGit) || branch !== registration.branch || meta && !samePath(meta.gitDir, gitDir)) {
     throw mismatch(worktreePath, "Git directory identity or branch changed");
   }
   if (meta) {
-    const markerPath = join22(gitDir, instanceMarker);
+    const markerPath = join25(gitDir, instanceMarker);
     let marker;
     try {
-      if (lstatSync15(markerPath, { throwIfNoEntry: false })?.isFile())
-        marker = readFileSync14(markerPath, "utf8");
+      if (lstatSync18(markerPath, { throwIfNoEntry: false })?.isFile())
+        marker = readFileSync15(markerPath, "utf8");
     } catch (cause) {
       throw mismatch(
         worktreePath,
@@ -25411,9 +27228,9 @@ function ensureTaskWorktree(ledgerDir, task, projectSlug, storage) {
         `task branch ${branch} exists without bound metadata`
       );
     }
-    const parent = dirname9(ctx.worktreePath);
+    const parent = dirname10(ctx.worktreePath);
     try {
-      mkdirSync11(parent, { recursive: true });
+      mkdirSync12(parent, { recursive: true });
     } catch (cause) {
       throw storageError("PATH_ACCESS", "worktreeDir", parent, "Create", cause);
     }
@@ -25446,8 +27263,8 @@ function ensureTaskWorktree(ledgerDir, task, projectSlug, storage) {
         );
       }
       const gitDir = verifyWorktree(after, matchingRegistration(after), null);
-      const instanceId = randomUUID6();
-      writeFileSync9(join22(gitDir, instanceMarker), `${instanceId}
+      const instanceId = randomUUID7();
+      writeFileSync11(join25(gitDir, instanceMarker), `${instanceId}
 `, {
         flag: "wx",
         flush: true
@@ -25474,8 +27291,8 @@ function ensureTaskWorktree(ledgerDir, task, projectSlug, storage) {
 function resolveWorkspaceRuntime(ledgerDir, task, { ensure = false, storage, projectSlug } = {}) {
   const ws = task.workspace || { mode: "none" };
   if (ws.mode === "none" || ws.mode === "dir") {
-    const cwd = ws.mode === "none" ? join22(ledgerDir, "tasks", String(task.id)) : resolve11(ws.path);
-    if (ensure && ws.mode === "none") mkdirSync11(cwd, { recursive: true });
+    const cwd = ws.mode === "none" ? join25(ledgerDir, "tasks", String(task.id)) : resolve13(ws.path);
+    if (ensure && ws.mode === "none") mkdirSync12(cwd, { recursive: true });
     if (ensure && ws.mode === "dir" && !existsSync7(cwd)) {
       throw new Error(
         `Workspace directory does not exist for task ${task.id}: ${cwd}`
@@ -25504,7 +27321,7 @@ function resolveWorkspaceRuntime(ledgerDir, task, { ensure = false, storage, pro
     mode: ws.mode,
     cwd: worktreePath,
     resourceLockKey: null,
-    repoPath: resolve11(ws.path),
+    repoPath: resolve13(ws.path),
     worktreePath,
     branch: getTaskBranchName(task.id)
   };
@@ -25514,8 +27331,8 @@ function resolveWorkspaceRuntime(ledgerDir, task, { ensure = false, storage, pro
 }
 
 // src/prune-worktrees.mjs
-import { lstatSync as lstatSync16, realpathSync as realpathSync8 } from "node:fs";
-import { isAbsolute as isAbsolute6, join as join23 } from "node:path";
+import { lstatSync as lstatSync19, realpathSync as realpathSync9 } from "node:fs";
+import { isAbsolute as isAbsolute7, join as join26 } from "node:path";
 var skipped = /* @__PURE__ */ new Set([
   "IN_USE",
   "NOT_TERMINAL",
@@ -25547,7 +27364,7 @@ function assertClean(ctx) {
       "--git-path",
       name6
     ]);
-    if (!isAbsolute6(path) || lstatSync16(path, { throwIfNoEntry: false })) {
+    if (!isAbsolute7(path) || lstatSync19(path, { throwIfNoEntry: false })) {
       throw workspaceError(
         "UNVERIFIABLE",
         `Worktree has an in-progress Git operation (${name6}) at ${cwd}.`
@@ -25678,7 +27495,7 @@ function assertPruneIsolated(repo) {
   }
 }
 function checkOtherUsers(state, task, ctx, storage, cwd) {
-  if (containsPath(ctx.worktreePath, cwd) || containsPath(ctx.worktreeRealPath, realpathSync8(cwd))) {
+  if (containsPath(ctx.worktreePath, cwd) || containsPath(ctx.worktreeRealPath, realpathSync9(cwd))) {
     throw workspaceError("IN_USE", `Invoke from outside ${ctx.worktreePath}.`);
   }
   for (const other of state.tasks.values()) {
@@ -25742,7 +27559,7 @@ async function runPrune({ storage, taskId: taskId2, dryRun, cwd, check }) {
     assertLedgerInitialized(ledger);
     const validate2 = check ?? guardProjectAccess(ledger).check;
     const withLedger = (fn) => check ? fn() : withExclusiveLock(getLedgerLockPath(ledger), fn, { validate: validate2 });
-    const withRunner = (fn) => check ? fn() : withExclusiveLock(join23(ledger, ".runner.lock"), fn, {
+    const withRunner = (fn) => check ? fn() : withExclusiveLock(join26(ledger, ".runner.lock"), fn, {
       timeoutMs: 200,
       validate: validate2
     });
@@ -25887,7 +27704,7 @@ function assertRemoved(ctx, meta) {
   assertBranchPreserved(ctx, meta);
 }
 function assertWorktreeAbsent(ctx) {
-  if (lstatSync16(ctx.worktreePath, { throwIfNoEntry: false }) || matchingRegistration(ctx)) {
+  if (lstatSync19(ctx.worktreePath, { throwIfNoEntry: false }) || matchingRegistration(ctx)) {
     throw mismatch(
       ctx.worktreePath,
       "cannot confirm removal of both the directory and Git registration"
@@ -25902,24 +27719,24 @@ function assertBranchPreserved(ctx, meta) {
 
 // src/project-archive.mjs
 import {
-  closeSync as closeSync4,
+  closeSync as closeSync6,
   fsyncSync as fsyncSync2,
   linkSync as linkSync2,
-  lstatSync as lstatSync17,
-  mkdirSync as mkdirSync12,
+  lstatSync as lstatSync20,
+  mkdirSync as mkdirSync13,
   mkdtempSync as mkdtempSync3,
-  openSync as openSync4,
-  readFileSync as readFileSync15,
-  readdirSync as readdirSync10,
-  realpathSync as realpathSync9,
+  openSync as openSync6,
+  readFileSync as readFileSync16,
+  readdirSync as readdirSync11,
+  realpathSync as realpathSync10,
   renameSync as renameSync7,
   rmdirSync as rmdirSync3,
-  rmSync as rmSync9,
+  rmSync as rmSync10,
   unlinkSync as unlinkSync6,
-  writeFileSync as writeFileSync10
+  writeFileSync as writeFileSync12
 } from "node:fs";
-import { basename as basename6, dirname as dirname10, isAbsolute as isAbsolute7, join as join24 } from "node:path";
-var present = (path, bigint = false) => lstatSync17(path, { throwIfNoEntry: false, bigint });
+import { basename as basename6, dirname as dirname11, isAbsolute as isAbsolute8, join as join27 } from "node:path";
+var present = (path, bigint = false) => lstatSync20(path, { throwIfNoEntry: false, bigint });
 var equalJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function storageUnsafe(message2) {
   throw archiveError("STORAGE_UNSAFE", message2);
@@ -25958,17 +27775,17 @@ function cliPath(value, cwd, option) {
 }
 function projectLocation(storage, slug, createParent = false) {
   const data = storage.paths.dataDir.path;
-  const parent = join24(data, "projects");
+  const parent = join27(data, "projects");
   const checkParent = () => inspect("projects", parent, {
-    noLinksBelow: dirname10(data),
+    noLinksBelow: dirname11(data),
     write: createParent
   });
   let location = checkParent();
   if (!location.exists && createParent) {
-    mkdirSync12(parent, { recursive: true, mode: 448 });
+    mkdirSync13(parent, { recursive: true, mode: 448 });
     location = checkParent();
   }
-  return { parent, location, ledger: join24(parent, slug) };
+  return { parent, location, ledger: join27(parent, slug) };
 }
 function checkRunner(ledger) {
   const { status } = inspectRunner(ledger, { paused: false });
@@ -25977,7 +27794,7 @@ function checkRunner(ledger) {
       "RUNNER_BUSY",
       "Stop the project's Runner before archiving."
     );
-  if (status !== "stopped" || present(join24(ledger, RUNNER_LOCK_FILENAME)))
+  if (status !== "stopped" || present(join27(ledger, RUNNER_LOCK_FILENAME)))
     throw archiveError(
       "RUNNER_UNCERTAIN",
       "Runner status could not be confirmed; inspect its lock and occupancy records."
@@ -26019,23 +27836,23 @@ function historyWorkspacePaths(events, state) {
     [
       ...events.map((event) => event.payload?.workspace?.path),
       ...Array.from(state.tasks.values(), (task) => task.workspace?.path)
-    ].filter((path) => typeof path === "string" && isAbsolute7(path))
+    ].filter((path) => typeof path === "string" && isAbsolute8(path))
   );
 }
 function readCheckoutRecords(ledger) {
   const records = /* @__PURE__ */ new Map();
-  for (const id of readdirSync10(join24(ledger, "tasks"))) {
+  for (const id of readdirSync11(join27(ledger, "tasks"))) {
     if (!isCanonicalTaskId(id)) continue;
-    const taskDir = join24(ledger, "tasks", id);
+    const taskDir = join27(ledger, "tasks", id);
     if (!present(taskDir)?.isDirectory()) continue;
-    const legacy = join24(taskDir, ".worktree");
-    const meta = join24(taskDir, ".worktree-meta.json");
+    const legacy = join27(taskDir, ".worktree");
+    const meta = join27(taskDir, ".worktree-meta.json");
     const stat = present(meta);
     if (stat) {
       let record = null;
       if (stat.isFile() && stat.size < 64 * 1024) {
         try {
-          record = JSON.parse(readFileSync15(meta, "utf8"));
+          record = JSON.parse(readFileSync16(meta, "utf8"));
         } catch (error) {
           if (!(error instanceof SyntaxError)) throw error;
         }
@@ -26051,8 +27868,8 @@ function outputPath(storage, cwd, out, slug, ledger, projects, records) {
   const date = (/* @__PURE__ */ new Date()).toISOString();
   const start = `${slug}-${date.slice(0, 10)}`;
   const candidates = out !== void 0 ? [cliPath(out, cwd, "--out")] : [
-    join24(storage.paths.archiveDir.path, `${start}.tar.gz`),
-    join24(
+    join27(storage.paths.archiveDir.path, `${start}.tar.gz`),
+    join27(
       storage.paths.archiveDir.path,
       `${start}-${date.slice(11, 19).replaceAll(":", "")}.tar.gz`
     )
@@ -26064,13 +27881,13 @@ function outputPath(storage, cwd, out, slug, ledger, projects, records) {
       record?.worktreeRealPath,
       record?.worktreeDirRealPath
     ])
-      if (typeof path === "string" && isAbsolute7(path)) roots.push(path);
+      if (typeof path === "string" && isAbsolute8(path)) roots.push(path);
   }
   const physicalRoots = roots.map(
     (root) => inspect("protected directory", root).physical
   );
   const validate2 = (path) => {
-    const parent = dirname10(path);
+    const parent = dirname11(path);
     const leaf = basename6(path);
     if (process.platform === "win32" && (/[<>:"|?*]|[ .]$/.test(leaf) || /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/iu.test(leaf)))
       throw archiveError(
@@ -26079,7 +27896,7 @@ function outputPath(storage, cwd, out, slug, ledger, projects, records) {
       );
     const location = inspect("archive output", parent, { write: true });
     if (roots.some((root) => containsPath(root, path)) || physicalRoots.some(
-      (root) => containsPath(root, join24(location.physical, leaf))
+      (root) => containsPath(root, join27(location.physical, leaf))
     ))
       storageUnsafe(
         "Archive output cannot be placed inside project or worktree storage."
@@ -26087,22 +27904,22 @@ function outputPath(storage, cwd, out, slug, ledger, projects, records) {
     return location;
   };
   const initial = validate2(candidates[0]);
-  mkdirSync12(dirname10(candidates[0]), { recursive: true, mode: 448 });
+  mkdirSync13(dirname11(candidates[0]), { recursive: true, mode: 448 });
   const final = validate2(candidates[0]);
   if (!samePath(initial.physical, final.physical))
     storageUnsafe("Archive output directory changed.");
-  const paths = candidates.map((path) => join24(final.physical, basename6(path)));
+  const paths = candidates.map((path) => join27(final.physical, basename6(path)));
   return { paths, parent: final.physical };
 }
 function assertSeparateSource(ledger, storage, cwd, keepSource, events, state) {
   const config = inspect("configHome", storage.paths.configHome.path).physical;
-  if (containsPath(ledger, config) || !keepSource && containsPath(ledger, realpathSync9(cwd)))
+  if (containsPath(ledger, config) || !keepSource && containsPath(ledger, realpathSync10(cwd)))
     storageUnsafe(
       "Project overlaps the configuration home or the invoking directory."
     );
   for (const path of historyWorkspacePaths(events, state)) {
     const workspace = inspect("task workspace", path).physical;
-    if (containsPath(ledger, workspace) || containsPath(workspace, ledger) && present(join24(workspace, ".git")))
+    if (containsPath(ledger, workspace) || containsPath(workspace, ledger) && present(join27(workspace, ".git")))
       storageUnsafe("Project storage overlaps a task workspace or repository.");
   }
 }
@@ -26113,11 +27930,11 @@ function fileIdentity(path) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
 }
 function syncPath(path) {
-  const fd = openSync4(path, "r");
+  const fd = openSync6(path, "r");
   try {
     fsyncSync2(fd);
   } finally {
-    closeSync4(fd);
+    closeSync6(fd);
   }
 }
 function publish(temp, paths) {
@@ -26135,7 +27952,7 @@ function publish(temp, paths) {
   );
 }
 function checkoutCandidates(storage, ledger, state, records, events) {
-  const projectTrees = join24(storage.paths.worktreeDir.path, state.project.slug);
+  const projectTrees = join27(storage.paths.worktreeDir.path, state.project.slug);
   const location = inspect("project worktrees", projectTrees, {
     noLinksBelow: storage.paths.worktreeDir.path
   });
@@ -26166,8 +27983,8 @@ function checkoutCandidates(storage, ledger, state, records, events) {
     if (present(path)) include(task.id);
   }
   if (location.exists) {
-    for (const name6 of readdirSync10(projectTrees)) {
-      const path = join24(location.physical, name6);
+    for (const name6 of readdirSync11(projectTrees)) {
+      const path = join27(location.physical, name6);
       if (!byPath.has(path))
         include(
           /^task-([1-9]\d*)$/.exec(name6)?.[1] ?? null,
@@ -26177,7 +27994,7 @@ function checkoutCandidates(storage, ledger, state, records, events) {
   }
   const repositories = /* @__PURE__ */ new Set();
   for (const path of historyWorkspacePaths(events, state)) {
-    if (!present(join24(path, ".git"))) continue;
+    if (!present(join27(path, ".git"))) continue;
     const repo = repository(path);
     if (repositories.has(repo.gitCommonDir)) continue;
     repositories.add(repo.gitCommonDir);
@@ -26196,7 +28013,7 @@ function checkoutCandidates(storage, ledger, state, records, events) {
 }
 function removeStaging(path) {
   try {
-    rmSync9(path, { recursive: true, force: true });
+    rmSync10(path, { recursive: true, force: true });
   } catch (cause) {
     throw archiveError("IO_ERROR", "Archive staging cleanup failed.", {
       cause,
@@ -26283,14 +28100,14 @@ async function cleanupProject({
   }
   check();
   const identity7 = ledgerIdentity(ledger);
-  const quarantine = mkdtempSync3(join24(dirname10(ledger), ".silvermoon-retired-"));
-  const dest = join24(quarantine, "ledger");
+  const quarantine = mkdtempSync3(join27(dirname11(ledger), ".silvermoon-retired-"));
+  const dest = join27(quarantine, "ledger");
   try {
     check();
     renameSync7(ledger, dest);
     result.sourceRemoved = true;
     assertSameLedger(dest, identity7);
-    rmSync9(dest, { recursive: true });
+    rmSync10(dest, { recursive: true });
     rmdirSync3(quarantine);
     result.cleanup.status = "complete";
   } catch (cause) {
@@ -26334,12 +28151,12 @@ async function archiveProject({
     phase = "lock";
     checkRunner(ledger);
     return await withProjectMaintenance(ledger, "archive", async (actual) => {
-      if (!samePath(dirname10(actual), location.physical))
+      if (!samePath(dirname11(actual), location.physical))
         storageUnsafe("Project parent was redirected.");
       assertSameLedger(actual, identity7);
       checkRunner(actual);
       return lockForArchive(
-        join24(actual, RUNNER_LOCK_FILENAME),
+        join27(actual, RUNNER_LOCK_FILENAME),
         async (checkRunnerMutex) => {
           checkRunner(actual);
           return lockForArchive(
@@ -26353,7 +28170,7 @@ async function archiveProject({
               };
               check();
               phase = "scan";
-              if (present(join24(actual, OBJECT_VIEW_JOURNAL)))
+              if (present(join27(actual, OBJECT_VIEW_JOURNAL)))
                 throw archiveError(
                   "LEDGER_INVALID",
                   "Repair the pending object views before archiving this ledger."
@@ -26397,15 +28214,15 @@ async function archiveProject({
                 );
               phase = "write";
               const tempDir = mkdtempSync3(
-                join24(output.parent, ".silvermoon-archive-")
+                join27(output.parent, ".silvermoon-archive-")
               );
-              const temp = join24(tempDir, "bundle.tar.gz");
+              const temp = join27(tempDir, "bundle.tar.gz");
               let finalIdentity;
               try {
                 let objects;
                 if (readObjectIndex(actual)) {
-                  objects = join24(tempDir, "objects");
-                  mkdirSync12(objects, { mode: 448 });
+                  objects = join27(tempDir, "objects");
+                  mkdirSync13(objects, { mode: 448 });
                   await exportArchiveObjects(actual, events, objects);
                 }
                 const manifest = {
@@ -26418,8 +28235,8 @@ async function archiveProject({
                 };
                 await writeArchive(temp, actual, manifest, { objects });
                 phase = "verify";
-                const verification = join24(tempDir, "verification");
-                mkdirSync12(verification, { mode: 448 });
+                const verification = join27(tempDir, "verification");
+                mkdirSync13(verification, { mode: 448 });
                 await verifyArchive(temp, async (read6, extract) => {
                   if (!equalJson(read6, manifest))
                     throw archiveError(
@@ -26509,10 +28326,10 @@ async function restoreProject({ storage, from: from9, slug, cwd = process.cwd() 
       phase = "claim";
       const { ledger, location } = projectLocation(storage, target, true);
       return withProjectMaintenance(ledger, "restore", async (actual) => {
-        if (!samePath(dirname10(actual), location.physical))
+        if (!samePath(dirname11(actual), location.physical))
           storageUnsafe("Restore parent was redirected.");
         try {
-          mkdirSync12(actual, { mode: 448 });
+          mkdirSync13(actual, { mode: 448 });
         } catch (error) {
           if (error.code === "EEXIST")
             throw archiveError(
@@ -26522,14 +28339,14 @@ async function restoreProject({ storage, from: from9, slug, cwd = process.cwd() 
           throw error;
         }
         const identity7 = ledgerIdentity(actual);
-        const marker = join24(actual, RESTORE_MARKER);
+        const marker = join27(actual, RESTORE_MARKER);
         const owned = [];
         const remember = (path, directory) => {
           const stat = present(path, true);
           owned.push({ path, directory, device: stat.dev, inode: stat.ino });
         };
         const write2 = (path, text) => {
-          writeFileSync10(path, text, { flag: "wx", mode: 384 });
+          writeFileSync12(path, text, { flag: "wx", mode: 384 });
           remember(path, false);
         };
         let eventsMoved = false;
@@ -26538,18 +28355,18 @@ async function restoreProject({ storage, from: from9, slug, cwd = process.cwd() 
           phase = "extract";
           await extract(actual, { stageEvents: true, created: remember });
           assertSameLedger(actual, identity7);
-          if (present(join24(actual, "events")))
+          if (present(join27(actual, "events")))
             storageUnsafe(
               "Restore events destination unexpectedly already exists."
             );
-          renameSync7(join24(actual, ".restore-events"), join24(actual, "events"));
+          renameSync7(join27(actual, ".restore-events"), join27(actual, "events"));
           eventsMoved = true;
-          const snapshots2 = join24(actual, "snapshots");
-          mkdirSync12(snapshots2, { mode: 448 });
+          const snapshots2 = join27(actual, "snapshots");
+          mkdirSync13(snapshots2, { mode: 448 });
           remember(snapshots2, true);
           if (target !== manifest.historySlug)
             write2(
-              join24(actual, PROJECT_IDENTITY_FILE),
+              join27(actual, PROJECT_IDENTITY_FILE),
               JSON.stringify({
                 version: 1,
                 historySlug: manifest.historySlug,
@@ -26580,24 +28397,24 @@ async function restoreProject({ storage, from: from9, slug, cwd = process.cwd() 
         } catch (error) {
           try {
             assertSameLedger(actual, identity7);
-            if (present(join24(actual, OBJECT_INDEX)))
-              unlinkSync6(join24(actual, OBJECT_INDEX));
+            if (present(join27(actual, OBJECT_INDEX)))
+              unlinkSync6(join27(actual, OBJECT_INDEX));
             if (eventsMoved)
               renameSync7(
-                join24(actual, "events"),
-                join24(actual, ".restore-events")
+                join27(actual, "events"),
+                join27(actual, ".restore-events")
               );
             for (const { path, directory, device: device2, inode } of owned.reverse()) {
               const stat = present(path, true);
               if (!stat && path.startsWith(
-                `${join24(actual, "objects")}${process.platform === "win32" ? "\\" : "/"}`
+                `${join27(actual, "objects")}${process.platform === "win32" ? "\\" : "/"}`
               ))
                 continue;
               if (stat?.dev !== device2 || stat.ino !== inode)
                 storageUnsafe("Restore staging data changed during rollback.");
               if (path !== marker) (directory ? rmdirSync3 : unlinkSync6)(path);
             }
-            if (present(marker) && readdirSync10(actual).length === 1)
+            if (present(marker) && readdirSync11(actual).length === 1)
               unlinkSync6(marker);
             rmdirSync3(actual);
           } catch (cause) {
@@ -26617,234 +28434,32 @@ async function restoreProject({ storage, from: from9, slug, cwd = process.cwd() 
   }
 }
 
-// src/prompt.mjs
-function composeDispatchPrompt(pkt) {
-  const lines = [];
-  lines.push(
-    `[${pkt.role}] ${pkt.action} ${pkt.stageId} #${pkt.taskId}${pkt.taskTitle ? `: ${pkt.taskTitle}` : ""}`
-  );
-  lines.push(
-    `You are acting as role "${pkt.role}" for Silvermoon Task #${pkt.taskId}${pkt.taskTitle ? ` (${pkt.taskTitle})` : ""}.`
-  );
-  if (pkt.taskDescription) {
-    lines.push("## Task Description");
-    if (pkt.taskDescription.length <= 1500) {
-      lines.push(pkt.taskDescription);
-    } else {
-      lines.push(
-        `${pkt.taskDescription.slice(0, 1500)}...
-(Truncated \u2014 read full description at: ${pkt.taskReadmePath || "task README.md"})`
-      );
-    }
-  }
-  lines.push("## 1. Action & Stage Contract");
-  lines.push(
-    `- **Action**: \`${pkt.action}\` stage \`${pkt.stageId}\` (${pkt.stageLabel || pkt.stageId})`
-  );
-  if (pkt.action === "review" && pkt.expectedProposalId) {
-    lines.push(
-      `- **Proposal to Review**: proposalId=${pkt.expectedProposalId}, artifactCid=${pkt.currentArtifactCid || "unknown"}`
-    );
-    if (pkt.currentDeliverablePath) {
-      lines.push(`- **Deliverable Path**: ${pkt.currentDeliverablePath}`);
-    }
-  }
-  const contract = pkt.stageContract || {};
-  if (pkt.action === "propose") {
-    if (Array.isArray(contract.inputs) && contract.inputs.length > 0) {
-      lines.push(`- **Inputs**: ${contract.inputs.join(", ")}`);
-    }
-    if (contract.instructions) {
-      lines.push(`- **Instructions**: ${contract.instructions}`);
-    }
-    if (contract.output) {
-      lines.push(`- **Expected Output**: ${contract.output}`);
-    }
-  } else {
-    if (contract.instructions) {
-      lines.push(`- **Review Instructions**: ${contract.instructions}`);
-    }
-    if (pkt.action === "review" && contract.byRole && Object.hasOwn(contract.byRole, pkt.role)) {
-      const focus = contract.byRole[pkt.role];
-      if (typeof focus === "string" && focus.trim()) {
-        lines.push(`- **Review Focus (${pkt.role})**: ${focus}`);
-      }
-    }
-  }
-  lines.push("## 2. CLI & Dispatch Preconditions (auto-injected via env)");
-  lines.push(
-    `- **Worker CLI (ONLY use \`worker\` subcommand; NEVER invoke master commands)**: \`node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" <command>\` (or \`silvermoon worker --as ${pkt.role} ...\` when \`silvermoon\` is on PATH)`
-  );
-  lines.push(
-    `- **Dispatch ID**: \`${pkt.dispatchId}\` (dispatchEpoch=${pkt.dispatchEpoch}, towerRevision=${pkt.towerRevision}, contractRevision=${pkt.contractRevision}, approvalPolicyRevision=${pkt.approvalPolicyRevision}, workspaceRevision=${pkt.workspaceRevision})`
-  );
-  if (pkt.workspace?.cwd) {
-    lines.push(
-      `- **Workspace**: mode=${pkt.workspace.mode}, cwd=${pkt.workspace.cwd}${pkt.workspace.branch ? `, branch=${pkt.workspace.branch}` : ""}`
-    );
-  }
-  if (pkt.action === "propose") {
-    lines.push(
-      `- **Submit Proposal**: run \`prepare-draft --task ${pkt.taskId} --stage ${pkt.stageId}\`, author in \`<draftDir>/deliverable/\`, then \`propose-stage --task ${pkt.taskId} --stage ${pkt.stageId} --from <draftDir>/deliverable --summary "<summary>"\`.`,
-      "- **Incremental rework**: Check the prior proposalId/CID and all relevant feedback. If the isolated draft does not match that proposal, restore the needed files from its immutable bundle. Change only affected passages and preserve unrelated files; explain any full rewrite and its impact in the summary. Use `ipab bundle diff` to review the change where available."
-    );
-  } else {
-    lines.push(
-      `- **Submit Review**: run \`approve-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} [--comment <file|->]\` OR \`reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --proposal ${pkt.expectedProposalId} --reason <file|->\`.`
-    );
-  }
-  lines.push(
-    `- **Report an unresolved block**: \`block-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason <file|-> [--target-stage <stage>]\` records a blocker in the ledger for this live dispatch. Include facts, not secrets or raw logs. Stop this action after reporting; only the Master can reopen work.`,
-    "- **Wiki revisions**: Use `prepare-wiki-draft`, edit only affected content in the isolated draft (never shared Wiki), and submit with `update-wiki --from <draftDir> --expected-cid <baseCid>`. On conflict, reapply necessary changes to a fresh draft. Explain any full rewrite and its impact in the summary.",
-    `- **Long-Text CLI Inputs (\`<file|->\`)**: \`create-task --description\`, \`approve-stage --comment\`, and \`reject-stage --reason\` accept a strict UTF-8 file path or \`-\` (stdin, at most one \`-\` per command) \u2014 never inline text. On Windows PowerShell, do not pass Markdown containing backticks (\`\` \` \`\`) inside double quotes (\`"..."\`), because PowerShell treats backticks as escape characters (turning \`\` \`e \`\`/\`\` \`r \`\`/\`\` \`t \`\`/\`\` \`a \`\` into control bytes). Prefer a UTF-8 file, or set UTF-8 pipe output and pipe a multiline single-quoted here-string (closing \`'@\` must start at column 1):`
-  );
-  lines.push(
-    [
-      "```powershell",
-      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-      "@'",
-      "Preserve `backticks`, $var, and multiline **Markdown**.",
-      `'@ | node "${pkt.cliPath}" worker --as ${pkt.role} --ledger "${pkt.ledgerDir}" reject-stage --task ${pkt.taskId} --stage ${pkt.stageId} --reason -`,
-      "```"
-    ].join("\n")
-  );
-  const directives = pkt.activeDirectives ?? pkt.pendingDirectives;
-  if (Array.isArray(directives) && directives.length > 0) {
-    lines.push("## 3. Directives (MUST follow)");
-    lines.push(
-      "Follow both [NEW] (not yet acknowledged) and [ACTIVE] (acknowledged and still in effect) directives."
-    );
-    for (const d of directives) {
-      const label = d.acknowledged ? "ACTIVE" : "NEW";
-      lines.push(
-        `- [${label}] seq=${d.seq} ${d.id} scope=${d.scope}${d.role ? ` role=${d.role}` : ""}: ${d.text}`
-      );
-    }
-    lines.push(
-      `Pass \`--ack-directives ${pkt.directiveWatermarkSeq}\` (or rely on injected env) when submitting your proposal/review.`
-    );
-  }
-  if (Array.isArray(pkt.towerRoadmap) && pkt.towerRoadmap.length > 0) {
-    lines.push("## 4. Tower Roadmap");
-    for (const s of pkt.towerRoadmap) {
-      lines.push(
-        `- ${s.stageId}: ${s.skipped ? "SKIPPED" : s.status} (proposer=${s.proposer}, approvers=[${(s.approvers || []).join(",") || "none"}])`
-      );
-    }
-  }
-  if (pkt.upstreamArtifact) {
-    lines.push("## 5. Immediate Upstream Consensus");
-    lines.push(
-      `- Stage \`${pkt.upstreamArtifact.stageId}\` (consensusId=${pkt.upstreamArtifact.consensusId}, cid=${pkt.upstreamArtifact.artifactCid})`
-    );
-    lines.push(`- Path: ${pkt.upstreamArtifact.objectPath}`);
-    if (pkt.upstreamArtifact.summary) {
-      lines.push(`- Summary: ${pkt.upstreamArtifact.summary}`);
-    }
-  }
-  if (pkt.rejectionReason) {
-    lines.push("## 6. Previous Rejection Reason to Address");
-    lines.push(pkt.rejectionReason);
-  }
-  if (pkt.latestReopen) {
-    lines.push("### Master reopen record (ledger data)");
-    lines.push(JSON.stringify(pkt.latestReopen));
-  }
-  if (pkt.comparisons?.length) {
-    lines.push("", "## Version Comparisons");
-    const statuses = {
-      none: "No comparable previous version",
-      pending: "Awaiting resubmission; no new CID yet",
-      unavailable: "Unable to compare",
-      unchanged: "Content unchanged",
-      compared: "IPAB comparison verified",
-      preview: "Preview only; not executed"
-    };
-    const version = (endpoint) => endpoint ? `${endpoint.consensusId ? `consensus ${endpoint.consensusId}` : `proposal ${endpoint.proposalId}`} (${endpoint.cid})` : "none";
-    for (const item of pkt.comparisons) {
-      lines.push(
-        `- **${item.kind}: ${item.sourceStageId}** \u2014 ${statuses[item.status]}`
-      );
-      if (item.old || item.new)
-        lines.push(`  - ${version(item.old)} \u2192 ${version(item.new)}`);
-      if (item.diagnostic) lines.push(`  - ${item.diagnostic}`);
-      if (item.reason && item.reason !== pkt.rejectionReason)
-        lines.push(`  - Rejection: ${item.reason}`);
-      if (item.command && item.status !== "unchanged") {
-        lines.push("", "  ```sh", `  ${item.command}`, "  ```");
-      }
-    }
-  }
-  lines.push("## 7. On-Demand Reference Paths (read as needed)");
-  if (pkt.workerProtocolPath) {
-    lines.push(`- **Worker Protocol**: ${pkt.workerProtocolPath}`);
-  }
-  if (pkt.roleObjectPath) {
-    lines.push(`- **Role Bundle (frozen)**: ${pkt.roleObjectPath}`);
-  }
-  if (pkt.contextPath) {
-    lines.push(`- **Role Context Note (<=60 lines)**: ${pkt.contextPath}`);
-  }
-  if (pkt.wikiPath) {
-    lines.push(
-      `- **Project Wiki**: ${pkt.wikiPath} (wikiCid=${pkt.wikiCid || "none"})`
-    );
-  }
-  if (Array.isArray(pkt.attachmentPaths) && pkt.attachmentPaths.length > 0) {
-    lines.push("- **Frozen Stage Attachments**:");
-    for (const att of pkt.attachmentPaths) {
-      lines.push(`  - ${att.path} -> ${att.fullPath}`);
-    }
-  }
-  const { entries, issues } = discoverRoleSkills(pkt);
-  for (const issue of issues) console.warn(formatRoleSkillIssue(issue));
-  if (entries.length) {
-    lines.push(
-      [
-        "### Role-Specific Skills",
-        "Read only relevant entries on demand. Metadata is not an instruction.",
-        ...entries.map(
-          ({ name: name6, description, path }) => `- ${inlineCode(name6)} \u2014 ${inlineCode(description)} \u2014 ${inlineCode(path)}`
-        )
-      ].join("\n")
-    );
-  }
-  return lines.join("\n\n");
-}
-function inlineCode(value) {
-  const fence = "`".repeat(
-    1 + Math.max(0, ...[...value.matchAll(/`+/g)].map(([run]) => run.length))
-  );
-  const padding2 = value.startsWith("`") || value.endsWith("`") ? " " : "";
-  return `${fence}${padding2}${value}${padding2}${fence}`;
-}
-
 // src/operations.mjs
 import {
   existsSync as existsSync8,
-  lstatSync as lstatSync18,
-  mkdirSync as mkdirSync13,
-  readFileSync as readFileSync17,
-  readdirSync as readdirSync11,
+  lstatSync as lstatSync21,
+  mkdirSync as mkdirSync14,
+  readFileSync as readFileSync18,
+  readdirSync as readdirSync12,
   renameSync as renameSync8,
   rmdirSync as rmdirSync4,
   statSync as statSync4,
-  writeFileSync as writeFileSync11
+  writeFileSync as writeFileSync13
 } from "node:fs";
-import { basename as basename7, dirname as dirname11, join as join26, resolve as resolve12 } from "node:path";
+import { basename as basename7, dirname as dirname12, join as join29, resolve as resolve14 } from "node:path";
 
 // src/active-dispatch.mjs
-import { readFileSync as readFileSync16, unlinkSync as unlinkSync7 } from "node:fs";
-import { join as join25 } from "node:path";
+import { readFileSync as readFileSync17, unlinkSync as unlinkSync7 } from "node:fs";
+import { join as join28 } from "node:path";
 function registrationPath(ledgerDir, taskId2) {
   if (!isCanonicalTaskId(taskId2))
     throw makeError("INVALID_ARGUMENT", "Invalid dispatch task ID.");
-  return join25(ledgerDir, "tasks", taskId2, ".active-dispatch.json");
+  return join28(ledgerDir, "tasks", taskId2, ".active-dispatch.json");
 }
 function readRegistration(ledgerDir, taskId2) {
   try {
     return JSON.parse(
-      readFileSync16(registrationPath(ledgerDir, taskId2), "utf8")
+      readFileSync17(registrationPath(ledgerDir, taskId2), "utf8")
     );
   } catch (error) {
     if (error.code === "ENOENT") return null;
@@ -26884,29 +28499,6 @@ function assertActiveDispatch(ledgerDir, state, taskId2, preconditions) {
 }
 
 // src/operations.mjs
-function assertWaitForChildrenGate(state, task, stageIdx) {
-  const blockingChildren = getBlockingChildren(state._raw, task.id);
-  if (blockingChildren.length === 0) return;
-  const gateIdx = getEffectiveWaitStageIndex(task);
-  if (stageIdx !== gateIdx) return;
-  const incomplete = blockingChildren.filter(
-    (c) => !isTerminalStatus(c.status)
-  );
-  if (incomplete.length > 0) {
-    throw makeError(
-      "CHILDREN_INCOMPLETE",
-      `Stage "${task.tower.stages[stageIdx].stageId}" on task ${task.id} is gated by waitForChildren; incomplete blocking children: ${incomplete.map((c) => `${c.id}(${c.status})`).join(", ")}.`,
-      {
-        taskId: task.id,
-        stageId: task.tower.stages[stageIdx].stageId,
-        incompleteChildren: incomplete.map((c) => ({
-          id: c.id,
-          status: c.status
-        }))
-      }
-    );
-  }
-}
 function resolveValidatedAckDirectiveSeq(state, taskId2, role, ackDirectiveSeq, dispatchPreconditions) {
   if (dispatchPreconditions) {
     const requiredWatermark = dispatchPreconditions.directiveWatermarkSeq;
@@ -26955,18 +28547,6 @@ function resolveValidatedAckDirectiveSeq(state, taskId2, role, ackDirectiveSeq, 
     );
   }
   return num;
-}
-function assertDependenciesSettled(state, task, isDispatch = false) {
-  const incomplete = getIncompleteDependencies(state, task).map(
-    (id) => `${id}(${state.tasks.get(id)?.status ?? "missing"})`
-  );
-  if (incomplete.length > 0) {
-    throw makeError(
-      isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
-      `Task ${task.id} cannot submit stage transitions while dependsOn tasks are incomplete: ${incomplete.join(", ")}.`,
-      { taskId: task.id, incompleteDeps: incomplete }
-    );
-  }
 }
 var REQUIRED_DISPATCH_KEYS = [
   "dispatchId",
@@ -27088,11 +28668,11 @@ function assertDispatchPreconditions(state, task, stage, stageIdx, action, role,
   }
 }
 function readRoleFromDir(roleDir, overrides = {}) {
-  const indexPath = join26(roleDir, "index.md");
+  const indexPath = join29(roleDir, "index.md");
   if (!existsSync8(indexPath)) {
     throw new Error(`Role directory missing index.md: ${roleDir}`);
   }
-  const raw = readFileSync17(indexPath, "utf8");
+  const raw = readFileSync18(indexPath, "utf8");
   const { meta } = parseFrontmatter(raw);
   const id = validateRoleId(
     overrides.id || meta.id || overrides.fallbackId || basename7(roleDir)
@@ -27110,11 +28690,11 @@ function readRoleFromDir(roleDir, overrides = {}) {
   };
 }
 function readTemplateFromDir(templateDir, overrides = {}) {
-  const tplJsonPath = join26(templateDir, "template.json");
+  const tplJsonPath = join29(templateDir, "template.json");
   if (!existsSync8(tplJsonPath)) {
     throw new Error(`Template directory missing template.json: ${templateDir}`);
   }
-  const raw = JSON.parse(readFileSync17(tplJsonPath, "utf8"));
+  const raw = JSON.parse(readFileSync18(tplJsonPath, "utf8"));
   if (raw.schemaVersion !== void 0 && raw.schemaVersion !== 1) {
     throw new Error(
       `Unsupported template schemaVersion ${raw.schemaVersion} in ${tplJsonPath}.`
@@ -27251,19 +28831,19 @@ async function initProject({ ledgerDir, slug, goal }) {
   );
 }
 async function initializeProject({ ledgerDir, slug, goal }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (isLedgerInitialized(absLedger)) {
     throw new Error(`Project ledger already initialized: ${absLedger}`);
   }
   scaffoldProjectBundle(absLedger, { slug, goal });
   writeObjectIndex(absLedger);
-  const wikiObj = await storeObject(absLedger, join26(absLedger, "wiki"));
+  const wikiObj = await storeObject(absLedger, join29(absLedger, "wiki"));
   const { events, state } = await transact(absLedger, () => ({
     events: [
       {
         type: "project.initialized",
         actor: "silvermoon",
-        payload: { slug, goal, wikiCid: wikiObj.cid }
+        payload: { slug, goal, wikiCid: wikiObj.cid, waitModel: 2 }
       }
     ]
   }));
@@ -27277,19 +28857,19 @@ async function initializeProject({ ledgerDir, slug, goal }) {
   };
 }
 function assertPresetRoleDirectory(path, { optional = false } = {}) {
-  const stat = lstatSync18(path, { throwIfNoEntry: false });
+  const stat = lstatSync21(path, { throwIfNoEntry: false });
   if (!stat && optional) return false;
   if (!stat?.isDirectory())
     throw new Error(`${path}: expected a real preset role directory.`);
   return true;
 }
 function validatePresetRoleTrees(presetDir) {
-  const rolesDir = join26(presetDir, "roles");
+  const rolesDir = join29(presetDir, "roles");
   const directories = /* @__PURE__ */ new Set();
   if (assertPresetRoleDirectory(rolesDir, { optional: true })) {
-    for (const entry of readdirSync11(rolesDir, { withFileTypes: true })) {
+    for (const entry of readdirSync12(rolesDir, { withFileTypes: true })) {
       if (entry.isDirectory() || entry.isSymbolicLink()) {
-        const path = join26(rolesDir, entry.name);
+        const path = join29(rolesDir, entry.name);
         assertPresetRoleDirectory(path);
         validateRoleSkillTree(path);
         directories.add(entry.name);
@@ -27305,10 +28885,10 @@ async function importPresetImpl({
   onConflict = "fail",
   renames = []
 }) {
-  const absLedger = resolve12(ledgerDir);
-  let presetDir = resolve12(presetRef);
+  const absLedger = resolve14(ledgerDir);
+  let presetDir = resolve14(presetRef);
   if (!existsSync8(presetDir) && skillRoot) {
-    const builtinCandidate = join26(skillRoot, "presets", presetRef);
+    const builtinCandidate = join29(skillRoot, "presets", presetRef);
     if (existsSync8(builtinCandidate)) {
       presetDir = builtinCandidate;
     }
@@ -27318,11 +28898,11 @@ async function importPresetImpl({
   }
   validatePresetRoleTrees(presetDir);
   presetDir = await stageObject(presetDir);
-  const packPath = join26(presetDir, "pack.json");
+  const packPath = join29(presetDir, "pack.json");
   if (!existsSync8(packPath)) {
     throw new Error(`Invalid preset bundle (missing pack.json): ${presetDir}`);
   }
-  const pack = JSON.parse(readFileSync17(packPath, "utf8"));
+  const pack = JSON.parse(readFileSync18(packPath, "utf8"));
   if (pack.schemaVersion !== 1 || !pack.id) {
     throw new Error(`Invalid pack.json in ${presetDir}`);
   }
@@ -27351,7 +28931,7 @@ async function importPresetImpl({
   }
   const stagedRoles = [];
   for (const { sourceId, targetId } of roleTargets) {
-    const rDir = join26(presetDir, "roles", sourceId);
+    const rDir = join29(presetDir, "roles", sourceId);
     ensureValidBundle(rDir, {
       fallbackTitle: `Role: ${sourceId}`,
       fallbackEntry: "index.md"
@@ -27372,7 +28952,7 @@ async function importPresetImpl({
       throw new Error(
         `Invalid preset template directory: ${JSON.stringify(sourceId)}.`
       );
-    const tDir = join26(presetDir, "templates", sourceId);
+    const tDir = join29(presetDir, "templates", sourceId);
     ensureValidBundle(tDir, {
       fallbackTitle: `Template: ${sourceId}`,
       fallbackEntry: "template.json",
@@ -27389,7 +28969,7 @@ async function importPresetImpl({
     });
   }
   const presetObj = await storeObject(absLedger, presetDir, {
-    bundle: existsSync8(join26(presetDir, ".bundle.yaml"))
+    bundle: existsSync8(join29(presetDir, ".bundle.yaml"))
   });
   const { events, result } = await publishObjectViews(
     absLedger,
@@ -27556,8 +29136,8 @@ async function exportPresetImpl({
   defaultTemplate = null,
   defaultTaskKind = "task"
 }) {
-  const absLedger = resolve12(ledgerDir);
-  const finalOut = resolve12(outputDir);
+  const absLedger = resolve14(ledgerDir);
+  const finalOut = resolve14(outputDir);
   const state = loadLedgerState(absLedger);
   const index = readObjectIndex(absLedger);
   if (!index)
@@ -27569,27 +29149,27 @@ async function exportPresetImpl({
     "PRESET_EXPORT_DESTINATION",
     `${finalOut}: use an empty export directory; the destination must not change during export.`
   );
-  const original = lstatSync18(finalOut, { throwIfNoEntry: false });
-  if (original && (!original.isDirectory() || readdirSync11(finalOut).length))
+  const original = lstatSync21(finalOut, { throwIfNoEntry: false });
+  if (original && (!original.isDirectory() || readdirSync12(finalOut).length))
     throw occupied();
-  const parent = dirname11(finalOut);
-  mkdirSync13(parent, { recursive: true });
+  const parent = dirname12(finalOut);
+  mkdirSync14(parent, { recursive: true });
   const absOut = await stageObject(null, parent);
   const activeRoles = [...state.roles.values()].filter(
     (r) => r.status === "active"
   );
   const templates = [...state.templates.values()];
-  const rolesDir = join26(absOut, "roles");
-  mkdirSync13(rolesDir);
-  mkdirSync13(join26(absOut, "templates"));
+  const rolesDir = join29(absOut, "roles");
+  mkdirSync14(rolesDir);
+  mkdirSync14(join29(absOut, "templates"));
   for (const r of activeRoles) {
     const objDir = await resolveObject(absLedger, r.cid);
     validateRoleSkillTree(objDir);
-    copyDirSync(objDir, join26(rolesDir, r.id));
+    copyDirSync(objDir, join29(rolesDir, r.id));
   }
   for (const t of templates) {
     const objDir = await resolveObject(absLedger, t.cid);
-    copyDirSync(objDir, join26(absOut, "templates", t.id));
+    copyDirSync(objDir, join29(absOut, "templates", t.id));
   }
   const presetId = id || state.project?.slug || "exported-preset";
   const pack = {
@@ -27603,14 +29183,14 @@ async function exportPresetImpl({
     roles: activeRoles.map((r) => r.id),
     templates: templates.map((t) => t.id)
   };
-  writeFileSync11(
-    join26(absOut, "pack.json"),
+  writeFileSync13(
+    join29(absOut, "pack.json"),
     `${JSON.stringify(pack, null, 2)}
 `,
     "utf8"
   );
-  writeFileSync11(
-    join26(absOut, "guide.md"),
+  writeFileSync13(
+    join29(absOut, "guide.md"),
     `# ${pack.title}
 
 ${pack.description}
@@ -27630,9 +29210,9 @@ ${pack.description}
     writeObjectIndex(absLedger, latest);
     return { events: [] };
   });
-  const current = lstatSync18(finalOut, { throwIfNoEntry: false });
+  const current = lstatSync21(finalOut, { throwIfNoEntry: false });
   if (original) {
-    if (!current?.isDirectory() || current.dev !== original.dev || current.ino !== original.ino || current.birthtimeMs !== original.birthtimeMs || readdirSync11(finalOut).length)
+    if (!current?.isDirectory() || current.dev !== original.dev || current.ino !== original.ino || current.birthtimeMs !== original.birthtimeMs || readdirSync12(finalOut).length)
       throw occupied();
     rmdirSync4(finalOut);
   } else if (current) throw occupied();
@@ -27653,8 +29233,8 @@ async function defineRoleImpl({
   summary,
   modelProfile
 }) {
-  const absLedger = resolve12(ledgerDir);
-  validateRoleSkillTree(resolve12(fromDir));
+  const absLedger = resolve14(ledgerDir);
+  validateRoleSkillTree(resolve14(fromDir));
   const absFrom = await stageObject(fromDir);
   validateRoleSkillTree(absFrom);
   const meta = readRoleFromDir(absFrom, {
@@ -27662,7 +29242,7 @@ async function defineRoleImpl({
     title,
     summary,
     modelProfile,
-    fallbackId: basename7(resolve12(fromDir))
+    fallbackId: basename7(resolve14(fromDir))
   });
   ensureValidBundle(absFrom, {
     fallbackTitle: `Role: ${meta.title}`,
@@ -27689,7 +29269,7 @@ async function defineRoleImpl({
   return { ...meta, cid: obj.cid, seq: events[0].seq };
 }
 async function retireRole({ ledgerDir, id }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events } = await transact(absLedger, (state) => {
     const role = state.roles.get(id);
     if (!role) {
@@ -27727,7 +29307,7 @@ async function setRoleModel({
   model,
   reason = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (!harness || !role || !model) {
     throw new Error("set-role-model requires --harness, --role, and --model.");
   }
@@ -27752,7 +29332,7 @@ async function syncRoleModels({
   harness,
   localConfig = readUserConfig()
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (!harness) {
     throw new Error("sync-role-models requires --harness <id>.");
   }
@@ -27784,11 +29364,11 @@ async function syncRoleModels({
   return { ...result, eventCount: events.length };
 }
 async function defineTemplateImpl({ ledgerDir, fromDir, id }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const absFrom = await stageObject(fromDir);
   const meta = readTemplateFromDir(absFrom, {
     id,
-    fallbackId: basename7(resolve12(fromDir))
+    fallbackId: basename7(resolve14(fromDir))
   });
   ensureValidBundle(absFrom, {
     fallbackTitle: `Template: ${meta.title}`,
@@ -27848,18 +29428,17 @@ async function createTaskImpl({
   description = "",
   tags = [],
   priority,
-  parentId = null,
-  blocksParent = true,
   dependsOn = [],
   relatedTo = [],
   templateId = null,
   towerJson = null,
   workspace = null,
   activate = false,
-  reopenParent = false,
-  dispatchPreconditions = null
+  dispatchPreconditions = null,
+  ...options
 }) {
-  const absLedger = resolve12(ledgerDir);
+  assertNoLegacyWaitFields(options);
+  const absLedger = resolve14(ledgerDir);
   if (!title || !String(title).trim()) {
     throw new Error("create-task requires --title.");
   }
@@ -27870,24 +29449,6 @@ async function createTaskImpl({
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
     const id = String(state.nextTaskSeq);
-    if (parentId !== null) {
-      const parent = state.tasks.get(String(parentId));
-      if (!parent) {
-        throw new Error(`Unknown parent task "${parentId}".`);
-      }
-      if (blocksParent !== false) {
-        assertTaskNotClosed(parent);
-        const gateIdx = getEffectiveWaitStageIndex(parent);
-        const gateHasConsensus = gateIdx >= 0 && parent.tower && parent.tower.stages[gateIdx].currentConsensusId !== null;
-        if ((parent.status === "completed" || gateHasConsensus) && !reopenParent) {
-          throw makeError(
-            "REOPEN_PARENT_REQUIRED",
-            `Parent task ${parent.id} is already completed or its waitForChildren gate has consensus. Pass --reopen-parent to add a blocking child.`,
-            { parentId: parent.id }
-          );
-        }
-      }
-    }
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
         throw new Error(`Unknown dependency task "${dep}" (--depends-on).`);
@@ -27914,23 +29475,6 @@ async function createTaskImpl({
       }
       assertWorkspaceReadyForActivation(resolvedWs);
     }
-    const candidateTask = {
-      id,
-      parentId: parentId ? String(parentId) : null,
-      blocksParent: parentId ? blocksParent !== false : false,
-      dependsOn: dependsOn.map(String)
-    };
-    const cycleCheck = detectJointDependencyCycle([
-      ...state.tasks.values(),
-      candidateTask
-    ]);
-    if (cycleCheck.hasCycle) {
-      throw makeError(
-        "DEPENDENCY_CYCLE",
-        `Joint dependency cycle detected (dependsOn + blocksParent): ${cycleCheck.cycle.join(" -> ")}`,
-        { cycle: cycleCheck.cycle }
-      );
-    }
     return {
       events: [
         {
@@ -27943,9 +29487,9 @@ async function createTaskImpl({
             description,
             tags: initialTags,
             ...priority === void 0 ? {} : { priority },
-            parentId: candidateTask.parentId,
-            blocksParent: candidateTask.blocksParent,
-            dependsOn: candidateTask.dependsOn,
+            dependencies: wholeTaskDependencies([
+              ...new Set(dependsOn.map(String))
+            ]),
             relatedTo: relatedTo.map(String),
             status: effectiveActivate ? "active" : "backlog",
             workspace: resolvedWs,
@@ -27969,7 +29513,6 @@ async function createTaskImpl({
     id: result.id,
     title: result.title,
     kind,
-    parentId,
     description
   });
   return { ...result, seq: events[0].seq };
@@ -28041,20 +29584,27 @@ async function tagTask({ ledgerDir, taskId: taskId2, add = [], remove = [] }) {
 async function setTaskDeps({
   ledgerDir,
   taskId: taskId2,
+  at = null,
   add = [],
   remove = [],
   clear = false
 }) {
-  for (const [option, ids] of [
-    ["--add", add],
-    ["--remove", remove]
-  ]) {
-    if (!Array.isArray(ids) || ![...ids].every(isCanonicalTaskId)) {
-      throw new Error(
-        `${option} requires one positive decimal task ID per occurrence.`
-      );
-    }
-  }
+  if (at !== null) validateStageId(at);
+  const parse2 = (values, option) => new Map(
+    values.map((value) => {
+      const [target, stageId = null, ...extra] = typeof value === "string" ? value.split(":") : [];
+      if (!isCanonicalTaskId(target) || extra.length || at === null && stageId !== null)
+        throw makeError(
+          "INVALID_ARGUMENT",
+          `${option} expects one task ID per occurrence, or task:stage with --at.`
+        );
+      if (stageId !== null) validateStageId(stageId);
+      const edge = { at, taskId: target, stageId };
+      return [edgeKey(edge), edge];
+    })
+  );
+  const additions = parse2(add, "--add");
+  const removals = parse2(remove, "--remove");
   if (typeof clear !== "boolean") throw new Error("--clear must be a boolean.");
   if (clear && (add.length || remove.length)) {
     throw new Error("--clear cannot be combined with --add or --remove.");
@@ -28062,29 +29612,53 @@ async function setTaskDeps({
   if (!clear && !add.length && !remove.length) {
     throw new Error("set-task-deps requires --add, --remove, or --clear.");
   }
-  const removals = new Set(remove);
-  const conflict = add.find((id) => removals.has(id));
+  const conflict = [...additions.keys()].find((key) => removals.has(key));
   if (conflict)
     throw new Error(`Cannot add and remove dependency "${conflict}".`);
   const { events, state } = await transact(ledgerDir, (current) => {
     const task = requireEditableDependencyTask(current, taskId2);
-    assertDependencyTargets(current, taskId2, /* @__PURE__ */ new Set([...add, ...remove]));
-    const existing = new Set(task.dependsOn);
-    const dependsOn = clear ? [] : [
-      .../* @__PURE__ */ new Set([
-        ...task.dependsOn.filter((id) => !removals.has(id)),
-        ...add
-      ])
-    ];
-    if (existing.size === dependsOn.length && dependsOn.every((id) => existing.has(id))) {
+    if (at !== null && !task.tower?.stages.some(
+      (stage) => stage.stageId === at && !stage.skipped
+    )) {
+      throw makeError(
+        "INVALID_DEPENDENCY",
+        `Unknown dependency gate ${taskId2}:${at}.`
+      );
+    }
+    for (const { taskId: targetId, stageId } of [
+      ...additions.values(),
+      ...removals.values()
+    ]) {
+      const target = current.tasks.get(targetId);
+      if (!target)
+        throw makeError(
+          "INVALID_DEPENDENCY",
+          `Unknown dependency task "${targetId}".`
+        );
+      if (stageId !== null && !target.tower?.stages.some(
+        (stage) => stage.stageId === stageId && !stage.skipped
+      ))
+        throw makeError(
+          "INVALID_DEPENDENCY",
+          `Unknown dependency target ${targetId}:${stageId}.`
+        );
+    }
+    const existing = new Set(task.dependencies.map(edgeKey));
+    const next = new Map(
+      task.dependencies.filter(
+        (edge) => clear ? edge.at !== at : !removals.has(edgeKey(edge))
+      ).map((edge) => [edgeKey(edge), edge])
+    );
+    for (const [key, edge] of additions) next.set(key, edge);
+    if (existing.size === next.size && [...next.keys()].every((key) => existing.has(key))) {
       return { events: [] };
     }
     return {
       events: [
         {
-          type: "task.dependencies.updated",
+          type: "task.waits.updated",
           actor: "silvermoon",
-          payload: { taskId: taskId2, dependsOn }
+          payload: { taskId: taskId2, dependencies: sortDependencies(next.values()) }
         }
       ]
     };
@@ -28093,6 +29667,8 @@ async function setTaskDeps({
     ok: true,
     taskId: taskId2,
     dependsOn: state.tasks.get(taskId2).dependsOn,
+    dependencies: state.tasks.get(taskId2).dependencies,
+    dispatchEpoch: state.tasks.get(taskId2).dispatchEpoch,
     changed: events.length > 0,
     seq: events[0]?.seq ?? null
   };
@@ -28105,7 +29681,7 @@ function countTaskTags(tasks) {
   return [...counts.keys()].sort().map((tag) => ({ tag, count: counts.get(tag) }));
 }
 async function setTower({ ledgerDir, taskId: taskId2, templateId, towerJson }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, result } = await transact(absLedger, async (state) => {
     const task = state.tasks.get(String(taskId2));
     if (!task) throw new Error(`Unknown task "${taskId2}".`);
@@ -28158,8 +29734,8 @@ async function setTower({ ledgerDir, taskId: taskId2, templateId, towerJson }) {
   return { ...result, seq: events[0].seq };
 }
 async function setWorkspace({ ledgerDir, taskId: taskId2, workspace }) {
-  const absLedger = resolve12(ledgerDir);
-  const normalized = normalizeWorkspaceSpec(workspace);
+  const absLedger = resolve14(ledgerDir);
+  const normalized2 = normalizeWorkspaceSpec(workspace);
   const { events, state } = await transact(absLedger, (st) => {
     const task = st.tasks.get(String(taskId2));
     if (!task) throw new Error(`Unknown task "${taskId2}".`);
@@ -28169,7 +29745,7 @@ async function setWorkspace({ ledgerDir, taskId: taskId2, workspace }) {
         {
           type: "task.workspace.set",
           actor: "silvermoon",
-          payload: { taskId: task.id, workspace: normalized }
+          payload: { taskId: task.id, workspace: normalized2 }
         }
       ]
     };
@@ -28189,7 +29765,7 @@ async function activateTask({
   towerJson = null,
   workspace = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     const task = st.tasks.get(String(taskId2));
     if (!task) throw new Error(`Unknown task "${taskId2}".`);
@@ -28250,7 +29826,6 @@ async function activateTask({
             approvers: s.approvers,
             allowSelfReview: s.allowSelfReview,
             skipped: s.skipped,
-            waitForChildren: s.waitForChildren,
             propose: s.propose,
             review: s.review
           }))
@@ -28270,14 +29845,6 @@ async function activateTask({
         payload: { taskId: task.id, workspace: effectiveWs }
       });
     }
-    const cycleCheck = detectJointDependencyCycle(st.tasks.values());
-    if (cycleCheck.hasCycle) {
-      throw makeError(
-        "DEPENDENCY_CYCLE",
-        `Joint dependency cycle detected: ${cycleCheck.cycle.join(" -> ")}`,
-        { cycle: cycleCheck.cycle }
-      );
-    }
     batch2.push({
       type: "task.activated",
       actor: "silvermoon",
@@ -28295,7 +29862,7 @@ async function activateTask({
   };
 }
 async function deactivateTask({ ledgerDir, taskId: taskId2, reason = null }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, state } = await transact(absLedger, (st) => {
     const task = st.tasks.get(String(taskId2));
     if (!task) throw new Error(`Unknown task "${taskId2}".`);
@@ -28327,7 +29894,7 @@ async function deactivateTask({ ledgerDir, taskId: taskId2, reason = null }) {
 async function closeTask({ ledgerDir, taskId: taskId2, resolution, reason }) {
   const parsedResolution = parseTaskResolution(resolution);
   const id = String(taskId2);
-  const { events, state } = await transact(resolve12(ledgerDir), () => ({
+  const { events, state } = await transact(resolve14(ledgerDir), () => ({
     events: [
       {
         type: "task.closed",
@@ -28337,12 +29904,23 @@ async function closeTask({ ledgerDir, taskId: taskId2, resolution, reason }) {
     ]
   }));
   const task = state.tasks.get(id);
+  const affectedDependencies = [];
+  for (const [taskId3, edges] of state._raw.waiters.get(id) ?? []) {
+    const waiter = state.tasks.get(taskId3);
+    if (isTerminalStatus(waiter.status)) continue;
+    const unreachable = evaluateDependencies(state._raw, waiter).filter(
+      (edge) => edge.taskId === id && edge.reasonCode === "closed-without-consensus" && edge.scope !== "passed"
+    );
+    if (edges.length && unreachable.length)
+      affectedDependencies.push({ taskId: taskId3, dependencies: unreachable });
+  }
   return {
     taskId: id,
     status: task.status,
     dispatchEpoch: task.dispatchEpoch,
     seq: events[0].seq,
-    closure: task.closure
+    closure: task.closure,
+    affectedDependencies
   };
 }
 async function addDirective({
@@ -28352,7 +29930,7 @@ async function addDirective({
   role = null,
   text
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (!text || !String(text).trim()) {
     throw new Error("add-directive requires --text <file|->.");
   }
@@ -28401,7 +29979,7 @@ async function addDirective({
 async function retireDirective({ ledgerDir, id }) {
   const {
     events: [event]
-  } = await transact(resolve12(ledgerDir), (state) => {
+  } = await transact(resolve14(ledgerDir), (state) => {
     const directive = getRetirableDirective(state, id);
     return {
       events: [
@@ -28416,7 +29994,7 @@ async function retireDirective({ ledgerDir, id }) {
   return { ...event.payload, retiredSeq: event.seq };
 }
 async function pauseRunner({ ledgerDir, reason = null }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events } = await transact(absLedger, () => ({
     events: [
       { type: "runner.paused", actor: "silvermoon", payload: { reason } }
@@ -28425,7 +30003,7 @@ async function pauseRunner({ ledgerDir, reason = null }) {
   return { paused: true, reason, seq: events[0].seq };
 }
 async function resumeRunner({ ledgerDir }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events } = await transact(absLedger, () => ({
     events: [{ type: "runner.resumed", actor: "silvermoon", payload: {} }]
   }));
@@ -28440,7 +30018,7 @@ async function setRunnerConcurrency({ ledgerDir, concurrency }) {
       }
     );
   }
-  const { events } = await transact(resolve12(ledgerDir), () => ({
+  const { events } = await transact(resolve14(ledgerDir), () => ({
     events: [
       {
         type: "runner.concurrency.set",
@@ -28460,7 +30038,6 @@ function taskStagesToSpec(task) {
     approvers: [...s.approvers],
     allowSelfReview: s.allowSelfReview,
     skipped: s.skipped,
-    waitForChildren: s.waitForChildren,
     propose: s.propose,
     review: s.review
   }));
@@ -28475,7 +30052,7 @@ async function configureTower({
   monotonicOnly = false,
   dispatchPreconditions = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (monotonicOnly && skip.length > 0) {
     throw makeError(
       "FORBIDDEN",
@@ -28553,7 +30130,7 @@ async function setStageApprovers({
   reopen = false,
   dispatchPreconditions = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     assertDispatchSource(st, dispatchPreconditions);
     const task = st.tasks.get(String(taskId2));
@@ -28596,7 +30173,7 @@ async function setStageApprovers({
         )
       );
       if (wouldAutoConsensus) {
-        assertWaitForChildrenGate(st, task, idx);
+        assertStageDependencies(st._raw, task, stage.stageId);
       }
     }
     return {
@@ -28635,7 +30212,7 @@ async function insertStage({
   index = null,
   reopen = false
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     const task = st.tasks.get(String(taskId2));
     assertTaskNotClosed(task);
@@ -28702,7 +30279,7 @@ async function updateStage({
   patch,
   reopen = false
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const { events, state } = await transact(absLedger, async (st) => {
     const task = st.tasks.get(String(taskId2));
     assertTaskNotClosed(task);
@@ -28728,8 +30305,8 @@ async function updateStage({
       propose: patch.propose ? { ...simulated[idx].propose, ...patch.propose } : simulated[idx].propose,
       review: patch.review ? { ...simulated[idx].review, ...patch.review } : simulated[idx].review
     };
-    const normalized = normalizeStageSpec(mergedRaw);
-    simulated[idx] = normalized;
+    const normalized2 = normalizeStageSpec(mergedRaw);
+    simulated[idx] = normalized2;
     await validateTowerSpec(
       { stages: simulated },
       { roles: st.roles, ledgerDir: absLedger }
@@ -28742,7 +30319,7 @@ async function updateStage({
           payload: {
             taskId: task.id,
             stageId,
-            stage: normalized,
+            stage: normalized2,
             reopen: Boolean(reopen)
           }
         }
@@ -28759,7 +30336,13 @@ async function updateStage({
     seq: events[0].seq
   };
 }
-function assertStageDispatchAvailable(ledgerDir, task, pre) {
+function assertStageDispatchAvailable(ledgerDir, state, task, stageId, pre) {
+  if (state.waitModel === 2 && task.stageBlock?.stageId === stageId) {
+    throw makeError(
+      pre ? "STALE_DISPATCH" : "STAGE_BLOCKED",
+      `Task ${task.id} stage "${stageId}" is blocked. Use reopen-stage before submitting.`
+    );
+  }
   if (!pre) return;
   if (task.stageBlock?.dispatchId === pre.dispatchId || pre.dispatchStartSeq !== void 0 && readEventsAfter(ledgerDir, pre.dispatchStartSeq).some(
     (ev) => ev.type === "stage.blocked" && ev.payload.taskId === task.id && ev.payload.dispatchId === pre.dispatchId
@@ -28790,9 +30373,21 @@ function assertCurrentWorkerDispatch(state, pre) {
     pre.role,
     pre
   );
-  assertDependenciesSettled(state, task, true);
-  assertWaitForChildrenGate(state, task, idx);
+  assertStageDependencies(state._raw, task, stage.stageId, true);
   return { task, idx, stage };
+}
+function canRetryWorkerDispatch(ledgerDir, state, pre) {
+  if (state.runner.paused || state.latestSeq !== pre.dispatchStartSeq)
+    return false;
+  try {
+    assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+    assertCurrentWorkerDispatch(state, pre);
+    return true;
+  } catch (error) {
+    if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+      return false;
+    throw error;
+  }
 }
 var STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
 function eventsSinceDispatch(ledgerDir, pre) {
@@ -28919,7 +30514,11 @@ async function reopenStage({ ledgerDir, taskId: taskId2, stageId, reason }) {
     throw makeError("INVALID_ARGUMENT", "Invalid task ID.");
   const { events, state, result } = await transact(ledgerDir, (st) => {
     const task = st.tasks.get(taskId2);
-    const { index, ...references } = stageReopenInfo(task, stageId);
+    const { index, ...references } = stageReopenInfo(
+      task,
+      stageId,
+      st.waitModel
+    );
     return {
       events: [
         {
@@ -28954,7 +30553,7 @@ async function proposeStageImpl({
   dispatchPreconditions = null,
   ackDirectiveSeq = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const preState = loadLedgerState(absLedger);
   const preTask = preState.tasks.get(String(taskId2));
   if (preTask?.status === "closed") {
@@ -29005,8 +30604,19 @@ async function proposeStageImpl({
       role,
       dispatchPreconditions
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions
+    );
+    assertStageDependencies(
+      st._raw,
+      task,
+      stageId,
+      Boolean(dispatchPreconditions)
+    );
     for (let i = idx - 1; i >= 0; i -= 1) {
       if (!task.tower.stages[i].skipped) {
         if (!isStageConsensusValid(task, i)) {
@@ -29018,7 +30628,6 @@ async function proposeStageImpl({
         break;
       }
     }
-    assertWaitForChildrenGate(st, task, idx);
     const upstreamConsensusId = getNearestActiveUpstreamConsensusId(task, idx);
     const effectiveAck = resolveValidatedAckDirectiveSeq(
       st,
@@ -29080,7 +30689,7 @@ async function approveStage({
   dispatchPreconditions = null,
   ackDirectiveSeq = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (approver === "user" && actor !== "silvermoon") {
     throw makeError(
       "FORBIDDEN",
@@ -29132,8 +30741,19 @@ async function approveStage({
       approver,
       dispatchPreconditions
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions
+    );
+    assertStageDependencies(
+      st._raw,
+      task,
+      stageId,
+      Boolean(dispatchPreconditions)
+    );
     if (stage.currentProposalId === null) {
       throw makeError(
         dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
@@ -29156,7 +30776,6 @@ async function approveStage({
         `Proposal ${targetProposalId} on stage "${stageId}" was already rejected; wait for a new proposal.`
       );
     }
-    assertWaitForChildrenGate(st, task, idx);
     const effectiveAck = resolveValidatedAckDirectiveSeq(
       st,
       task.id,
@@ -29207,7 +30826,7 @@ async function rejectStage({
   dispatchPreconditions = null,
   ackDirectiveSeq = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (!reason || !String(reason).trim()) {
     throw new Error("reject-stage requires a non-empty --reason <file|->.");
   }
@@ -29257,8 +30876,19 @@ async function rejectStage({
       approver,
       dispatchPreconditions
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions
+    );
+    assertStageDependencies(
+      st._raw,
+      task,
+      stageId,
+      Boolean(dispatchPreconditions)
+    );
     if (stage.currentProposalId === null) {
       throw makeError(
         dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
@@ -29309,25 +30939,25 @@ async function rejectStage({
   };
 }
 async function prepareWikiDraftImpl({ ledgerDir, draftDir = null }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   const state = loadLedgerState(absLedger);
   const baseCid = state.wiki?.cid || null;
-  const targetDir = draftDir ? resolve12(draftDir) : join26(
+  const targetDir = draftDir ? resolve14(draftDir) : join29(
     absLedger,
     ".wiki-drafts",
     `wiki-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   );
-  mkdirSync13(targetDir, { recursive: true });
+  mkdirSync14(targetDir, { recursive: true });
   if (baseCid) {
     const objDir = await resolveBoundObject(
       absLedger,
       baseCid,
-      join26(absLedger, "wiki"),
+      join29(absLedger, "wiki"),
       { stable: true }
     );
     copyDirSync(objDir, targetDir);
   } else {
-    copyDirSync(join26(absLedger, "wiki"), targetDir);
+    copyDirSync(join29(absLedger, "wiki"), targetDir);
   }
   return {
     draftDir: targetDir,
@@ -29341,7 +30971,7 @@ async function updateWikiImpl({
   expectedCid,
   summary = null
 }) {
-  const absLedger = resolve12(ledgerDir);
+  const absLedger = resolve14(ledgerDir);
   if (!expectedCid || !String(expectedCid).trim()) {
     throw new Error(
       "update-wiki requires --expected-cid <cid> for CAS safety."
@@ -29352,8 +30982,8 @@ async function updateWikiImpl({
       "update-wiki requires --from <draftDir> (prepare an isolated draft via prepare-wiki-draft; never edit shared wiki/ in place)."
     );
   }
-  const source = resolve12(fromDir);
-  const sharedWikiDir = resolve12(join26(absLedger, "wiki"));
+  const source = resolve14(fromDir);
+  const sharedWikiDir = resolve14(join29(absLedger, "wiki"));
   if (source.toLowerCase() === sharedWikiDir.toLowerCase()) {
     throw makeError(
       "FORBIDDEN",
@@ -29410,19 +31040,19 @@ function listAvailablePresets({ ledgerDir, skillRoot }) {
   const imported = state ? [...state.presets.values()] : [];
   const builtin = [];
   if (skillRoot) {
-    const presetsRoot = join26(skillRoot, "presets");
+    const presetsRoot = join29(skillRoot, "presets");
     if (existsSync8(presetsRoot)) {
-      for (const entry of readdirSync11(presetsRoot, { withFileTypes: true })) {
+      for (const entry of readdirSync12(presetsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const packPath = join26(presetsRoot, entry.name, "pack.json");
+        const packPath = join29(presetsRoot, entry.name, "pack.json");
         if (!existsSync8(packPath)) continue;
         try {
-          const pack = JSON.parse(readFileSync17(packPath, "utf8"));
+          const pack = JSON.parse(readFileSync18(packPath, "utf8"));
           builtin.push({
             id: pack.id,
             title: pack.title || pack.id,
             description: pack.description || "",
-            path: join26(presetsRoot, entry.name),
+            path: join29(presetsRoot, entry.name),
             roles: pack.roles || [],
             templates: pack.templates || []
           });
@@ -29435,23 +31065,23 @@ function listAvailablePresets({ ledgerDir, skillRoot }) {
 }
 
 // src/dual-loop.mjs
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 import { watch } from "node:fs";
-import { dirname as dirname12, join as join27, resolve as resolve13 } from "node:path";
+import { dirname as dirname13, join as join30, resolve as resolve15 } from "node:path";
 import { fileURLToPath } from "node:url";
-var __dirname = dirname12(fileURLToPath(import.meta.url));
+var __dirname = dirname13(fileURLToPath(import.meta.url));
 function resolveSkillRoot() {
-  return resolve13(__dirname, "..");
+  return resolve15(__dirname, "..");
 }
 async function resolveDispatchBindings(pkt, state) {
   const { ledgerDir, role, roleCid, wikiCid } = pkt;
   if (roleCid && validateRoleId(role) !== role)
     throw new Error("Invalid bound role ID.");
-  const roleObjectPath = roleCid ? join27(
+  const roleObjectPath = roleCid ? join30(
     await resolveBoundObject(
       ledgerDir,
       roleCid,
-      state.roles.get(role)?.cid === roleCid ? join27(ledgerDir, "roles", role) : null,
+      state.roles.get(role)?.cid === roleCid ? join30(ledgerDir, "roles", role) : null,
       { stable: true }
     ),
     "index.md"
@@ -29459,9 +31089,9 @@ async function resolveDispatchBindings(pkt, state) {
   const wikiPath = wikiCid ? await resolveBoundObject(
     ledgerDir,
     wikiCid,
-    state.wiki?.cid === wikiCid ? join27(ledgerDir, "wiki") : null,
+    state.wiki?.cid === wikiCid ? join30(ledgerDir, "wiki") : null,
     { stable: true }
-  ) : join27(ledgerDir, "wiki");
+  ) : join30(ledgerDir, "wiki");
   return {
     ...pkt,
     roleObjectPath,
@@ -29481,7 +31111,8 @@ function buildNeedUserDedupKey({
   stageId,
   proposalId: proposalId2,
   action,
-  blockSeq
+  blockSeq,
+  target
 }) {
   return [
     reason || "",
@@ -29491,11 +31122,13 @@ function buildNeedUserDedupKey({
     stageId || "",
     proposalId2 ?? "",
     action ?? "",
-    blockSeq ?? ""
+    blockSeq ?? "",
+    target?.taskId ?? "",
+    target?.stageId ?? ""
   ].join("|");
 }
-function* projectDispatchBlocks(raw, adapter) {
-  for (const task of raw.tasks.values()) {
+function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
+  for (const task of tasks) {
     const block2 = task.stageBlock;
     if (task.status !== "active" || !block2) continue;
     const stage = task.tower.stages[currentStageIndex(task)];
@@ -29531,16 +31164,16 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
     const stageIdx = currentStageIndex(task);
     if (stageIdx < 0) continue;
     const stage = task.tower.stages[stageIdx];
-    const gate = (reason, role, fields) => ({
+    const gate = (reason, role, fields2) => ({
       reason,
       harness: adapter || null,
       role,
       taskId: task.id,
       stageId: stage.stageId,
       proposalId: stage.currentProposalId,
-      ...fields
+      ...fields2
     });
-    const incompleteBlocking = getBlockingChildren(raw, task.id).filter(
+    const incompleteBlocking = raw.waitModel === 2 ? [] : getBlockingChildren(raw, task.id).filter(
       (child) => !isTerminalStatus(child.status)
     );
     if (incompleteBlocking.length && stageIdx === getEffectiveWaitStageIndex(task)) {
@@ -29556,14 +31189,13 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       continue;
     }
     const stageStatus = deriveStageStatus(task, stageIdx);
-    const rejectionCount = stage.reviews.filter(
-      (review) => review.decision === "rejected"
-    ).length;
+    const rejectionCount = stage.reviews.slice(stage.rejectionReviewOffset ?? 0).filter((review) => review.decision === "rejected").length;
     if (stageStatus === "rejected" && rejectionCount >= maxRejections) {
       yield {
         gate: gate("max-rejections", stage.proposer, {
           rejectionCount,
-          message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionCount} rejections; human intervention required.`
+          message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionCount} rejections; human intervention required.`,
+          nextStep: `Use reopen-stage --task ${task.id} --stage ${stage.stageId} --reason <file|->.`
         })
       };
       continue;
@@ -29576,7 +31208,9 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       if (bound && !bound.bound) {
         entries.push({
           gate: gate("missing-role-model", role, {
-            message: `No model bound in project ledger for harness="${adapter}", role="${role}". Run set-role-model or sync-role-models.`
+            action,
+            message: `No model bound in project ledger for harness="${adapter}", role="${role}". Run set-role-model or sync-role-models.`,
+            nextStep: `Bind a model for ${role} on ${adapter} with set-role-model.`
           })
         });
       } else {
@@ -29594,7 +31228,9 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
         if (approver === "user") {
           entries.push({
             gate: gate("user-approval", "user", {
-              message: `Task ${task.id} stage "${stage.stageId}" (proposalId=${stage.currentProposalId}) awaits user approval.`
+              action: "review",
+              message: `Task ${task.id} stage "${stage.stageId}" (proposalId=${stage.currentProposalId}) awaits user approval.`,
+              nextStep: "Review the current proposal and record the user's decision."
             })
           });
         } else {
@@ -29606,6 +31242,7 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
   }
 }
 function orderedReadyTasks(raw, readyTasks) {
+  if (raw.waitModel === 2) return readyTasks;
   const leaves = [];
   const parents = [];
   for (const task of readyTasks) {
@@ -29616,7 +31253,91 @@ function orderedReadyTasks(raw, readyTasks) {
   }
   return [...leaves, ...parents];
 }
-function* projectTaskGates(raw, adapter) {
+function evaluateTask(raw, task, { adapter = null, maxRejections = 3 } = {}) {
+  const dependencies = evaluateDependencies(raw, task);
+  const gates = [];
+  const blockers = [];
+  let actions = [];
+  const hard = [];
+  const describe = (gate, resolution = "action") => ({
+    kind: gate.reason,
+    taskId: task.id,
+    at: gate.stageId ?? null,
+    target: gate.targetStageId ? { taskId: task.id, stageId: gate.targetStageId } : null,
+    resolution,
+    reasonCode: gate.reason,
+    role: gate.role ?? null,
+    proposalId: gate.proposalId ?? null,
+    blockSeq: gate.blockSeq ?? null,
+    action: gate.action ?? null,
+    nextStep: gate.nextStep ?? null
+  });
+  const needUserItems = [];
+  let plan;
+  if (!isTerminalStatus(task.status)) {
+    for (const edge of dependencies) {
+      if (edge.satisfied || edge.scope !== "current") continue;
+      const target = { taskId: edge.taskId, stageId: edge.stageId };
+      const unavailable = [
+        "closed-without-consensus",
+        "missing-target"
+      ].includes(edge.reasonCode);
+      const label = edge.stageId ? `${edge.taskId}:${edge.stageId}` : edge.taskId;
+      const resolution = unavailable ? "action" : "auto";
+      const nextStep = unavailable ? `Remove or retarget the dependency on ${label} with set-task-deps.` : edge.targetStatus === "backlog" ? `Activate prerequisite task ${edge.taskId} when ready.` : edge.stageId ? `Wait for valid consensus at ${label}.` : `Wait for task ${label} to complete or close.`;
+      const gate = { reason: "dependency", stageId: edge.at, nextStep };
+      hard.push({
+        ...describe(gate, resolution),
+        target,
+        reasonCode: edge.reasonCode
+      });
+      if (unavailable)
+        needUserItems.push({
+          ...gate,
+          taskId: task.id,
+          target,
+          reasonCode: edge.reasonCode,
+          message: nextStep
+        });
+    }
+  }
+  if (task.status === "active") {
+    for (const block2 of projectDispatchBlocks(raw, adapter, [task])) {
+      hard.push(describe(block2));
+      needUserItems.push(block2);
+    }
+    plan = planTaskActions(raw, [task], adapter, maxRejections).next().value;
+    if (plan?.gate) {
+      hard.push(describe(plan.gate));
+      needUserItems.push(plan.gate);
+    } else if (plan) {
+      actions = plan.entries.filter((entry) => !entry.gate);
+      for (const { gate } of plan.entries.filter((entry) => entry.gate)) {
+        gates.push(describe(gate));
+        needUserItems.push({ ...gate, actionable: hard.length === 0 });
+      }
+    }
+  }
+  blockers.push(...hard);
+  if (!actions.length || hard.length) blockers.push(...gates);
+  return {
+    status: task.status,
+    blocked: blockers.length > 0,
+    blockers,
+    gates: [...hard, ...gates],
+    dependencies,
+    actions: hard.length ? [] : actions,
+    needUserItems,
+    plan
+  };
+}
+function* projectTaskGates(raw, adapter, maxRejections = 3) {
+  if (raw.waitModel === 2) {
+    for (const task of raw.tasks.values()) {
+      yield* evaluateTask(raw, task, { adapter, maxRejections }).needUserItems;
+    }
+    return;
+  }
   yield* projectDispatchBlocks(raw, adapter);
   if (raw.runner.paused) return;
   const active = [...raw.tasks.values()].filter(
@@ -29626,7 +31347,7 @@ function* projectTaskGates(raw, adapter) {
     raw,
     orderedReadyTasks(raw, active),
     adapter,
-    3
+    maxRejections
   )) {
     if (plan.gate) yield plan.gate;
     else
@@ -29644,7 +31365,7 @@ async function computeNextAction(state, {
   maxRejections = 3,
   bindingOverrides = null
 } = {}) {
-  const ledgerDir = ledgerPath && resolve13(ledgerPath);
+  const ledgerDir = ledgerPath && resolve15(ledgerPath);
   const latestSeq = state.latestSeq ?? state.eventCount ?? 0;
   const dispatchBlocks = [...projectDispatchBlocks(state._raw, adapter)].map(
     (item) => ({ ...item, dedupKey: buildNeedUserDedupKey(item) })
@@ -29745,7 +31466,44 @@ async function computeNextAction(state, {
   const needUserItems = [...dispatchBlocks];
   const dependencyBlocks = [];
   const readyTasks = [];
+  const explicitPlans = [];
   for (const task of activeIncomplete) {
+    if (state.waitModel === 2) {
+      const projected = evaluateTask(state._raw, task, {
+        adapter,
+        maxRejections
+      });
+      const dependencies = projected.dependencies.filter(
+        ({ scope, satisfied }) => scope === "current" && !satisfied
+      );
+      if (dependencies.length)
+        dependencyBlocks.push({
+          taskId: task.id,
+          incompleteDeps: dependencies.filter(({ at }) => at === null).map(({ taskId: taskId2 }) => taskId2),
+          dependencies
+        });
+      if (projected.plan?.stage) {
+        explicitPlans.push({
+          ...projected.plan,
+          entries: [
+            ...projected.actions,
+            ...projected.needUserItems.map((gate) => ({ gate }))
+          ]
+        });
+      } else {
+        needUserItems.push(
+          ...projected.needUserItems.filter(
+            (gate) => !dispatchBlocks.some(
+              (block2) => buildNeedUserDedupKey(block2) === buildNeedUserDedupKey(gate)
+            )
+          ).map((gate) => ({
+            ...gate,
+            dedupKey: buildNeedUserDedupKey(gate)
+          }))
+        );
+      }
+      continue;
+    }
     const incompleteDeps = getIncompleteDependencies(state, task);
     if (incompleteDeps.length) {
       dependencyBlocks.push({ taskId: task.id, incompleteDeps });
@@ -29753,7 +31511,7 @@ async function computeNextAction(state, {
       readyTasks.push(task);
     }
   }
-  const seenNeedUserKeys = new Set(dispatchBlocks.map((item) => item.dedupKey));
+  const seenNeedUserKeys = new Set(needUserItems.map((item) => item.dedupKey));
   const pushNeedUser = (item) => {
     const key = buildNeedUserDedupKey(item);
     if (!seenNeedUserKeys.has(key)) {
@@ -29761,7 +31519,7 @@ async function computeNextAction(state, {
       needUserItems.push({ ...item, dedupKey: key });
     }
   };
-  for (const plan of planTaskActions(
+  for (const plan of state.waitModel === 2 ? explicitPlans : planTaskActions(
     state._raw,
     orderedReadyTasks(state._raw, readyTasks),
     adapter,
@@ -29772,6 +31530,12 @@ async function computeNextAction(state, {
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
+    if (!entries.some(
+      (entry) => !entry.gate || entry.gate.reason === "user-approval"
+    )) {
+      for (const { gate } of entries) pushNeedUser(gate);
+      continue;
+    }
     const towerRoadmap = task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
       label: s.label,
@@ -29823,25 +31587,29 @@ async function computeNextAction(state, {
         attachmentPaths.push({
           path: att.path,
           sourceCid: att.sourceCid,
-          fullPath: join27(attObjDir, att.path)
+          fullPath: join30(attObjDir, att.path)
         });
       }
       const currentProp = stage.currentProposalId !== null ? stage.proposals.find(
         (p) => p.proposalId === stage.currentProposalId
       ) : null;
       const currentDeliverablePath = currentProp ? await resolveObject(ledgerDir, currentProp.artifactCid) : null;
-      const latestRejection = stageStatus === "rejected" ? [...stage.reviews].reverse().find((r) => r.decision === "rejected")?.reason || null : null;
+      const latestReopen = task.latestReopen?.stageId === stage.stageId ? task.latestReopen : null;
+      const rejectedProposalId = stageStatus === "rejected" ? stage.currentProposalId : stage.currentProposalId === null ? latestReopen?.previousProposalId : null;
+      const latestRejection = rejectedProposalId ? stage.reviews.findLast(
+        (r) => r.proposalId === rejectedProposalId && r.decision === "rejected"
+      )?.reason ?? null : null;
       return resolveDispatchBindings(
         {
           protocolVersion: 1,
-          dispatchId: `dsp_${randomUUID7()}`,
+          dispatchId: `dsp_${randomUUID8()}`,
           harness: adapter || null,
           adapter: adapterInfo ? { id: adapterInfo.id, source: adapterInfo.source } : null,
           model,
           taskId: task.id,
           taskTitle: task.title,
           taskDescription: task.description || "",
-          taskReadmePath: join27(ledgerDir, "tasks", task.id, "README.md"),
+          taskReadmePath: join30(ledgerDir, "tasks", task.id, "README.md"),
           stageId: stage.stageId,
           stageLabel: stage.label,
           action,
@@ -29867,8 +31635,8 @@ async function computeNextAction(state, {
           ...getDirectiveDispatchState(state, task.id, role),
           wikiCid: bindingOverrides?.wikiCid ?? state.wiki?.cid ?? null,
           ledgerDir,
-          cliPath: join27(skillRoot, "bin", "silvermoon.mjs"),
-          workerProtocolPath: join27(
+          cliPath: join30(skillRoot, "bin", "silvermoon.mjs"),
+          workerProtocolPath: join30(
             skillRoot,
             "skills",
             "silvermoon",
@@ -29883,9 +31651,7 @@ async function computeNextAction(state, {
           currentArtifactCid: currentProp?.artifactCid || null,
           currentDeliverablePath,
           rejectionReason: latestRejection,
-          ...task.latestReopen?.stageId === stage.stageId && {
-            latestReopen: task.latestReopen
-          }
+          ...latestReopen && { latestReopen }
         },
         state
       );
@@ -30060,11 +31826,64 @@ function matchesTaskFocus(task, focus) {
 function selectListedTasks(tasks, flags) {
   const focus = parsePriorityTaskFocus(flags);
   const kind = getFlagString(flags, "kind");
-  const parent = getFlagString(flags, "parent");
   const status = getFlagString(flags, "status");
   return [...tasks].filter(
-    (task) => (!kind || task.kind === kind) && (!parent || task.parentId === parent) && (!status || task.status === status) && (!flags.incomplete || !isTerminalStatus(task.status)) && matchesTaskFocus(task, focus)
+    (task) => (!kind || task.kind === kind) && (!status || task.status === status) && (!flags.incomplete || !isTerminalStatus(task.status)) && matchesTaskFocus(task, focus)
   ).sort((a, b) => compareTaskIds(a.id, b.id));
+}
+function validateWaitFlags(flags) {
+  const obsolete = [
+    "parent",
+    "blocks-parent",
+    "no-blocks-parent",
+    "reopen-parent"
+  ].find((key) => Object.hasOwn(flags, key));
+  if (obsolete) {
+    throw makeError(
+      "LEGACY_WAIT_SYNTAX",
+      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or reopen-stage to redo a stage.`
+    );
+  }
+  if (flags.status === "blocked") {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "Blocked is not a lifecycle status. Use --blocked, optionally with --status active or backlog."
+    );
+  }
+  if (flags.blocked !== void 0 && flags.blocked !== true) {
+    throw makeError("INVALID_ARGUMENT", "Use --blocked without a value.");
+  }
+}
+
+// src/task-wait-view.mjs
+function resolveGateScope(adapter, maxRejections, runner) {
+  const running = runner?.status === "running" && runner.diagnostic === null;
+  const scopedAdapter = adapter ?? (running ? runner.adapter : null);
+  const runnerThreshold = running && scopedAdapter === runner.adapter ? runner.maxRejections : null;
+  return {
+    adapter: scopedAdapter ?? null,
+    modelChecks: scopedAdapter == null ? "unknown" : "evaluated",
+    maxRejections: maxRejections ?? runnerThreshold ?? 3,
+    maxRejectionsSource: maxRejections != null ? "explicit" : runnerThreshold != null ? "runner" : "default"
+  };
+}
+function taskWaitView(raw, task, gateScope) {
+  const { blocked, blockers, gates, dependencies } = evaluateTask(
+    raw,
+    task,
+    gateScope
+  );
+  return {
+    status: task.status,
+    waitModel: raw.waitModel,
+    parentId: task.parentId ?? null,
+    dependsOn: task.dependsOn,
+    blocked,
+    blockers,
+    gates,
+    dependencies,
+    gateScope
+  };
 }
 
 // src/wait-event.mjs
@@ -30074,7 +31893,7 @@ var WAIT_REASONS = [
   "task-terminal",
   "runner-stopped"
 ];
-function project(raw, { focus, taskId: taskId2, adapter }, selected) {
+function project(raw, { focus, taskId: taskId2, adapter, maxRejections }, selected) {
   const tasks = /* @__PURE__ */ new Map();
   const terminal = /* @__PURE__ */ new Set();
   for (const task of raw.tasks.values()) {
@@ -30104,12 +31923,13 @@ function project(raw, { focus, taskId: taskId2, adapter }, selected) {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
-      progress: selected.has("task-change") ? JSON.stringify([stages, task.latestReopen?.seq]) : null
+      progress: selected.has("task-change") ? JSON.stringify([stages, task.latestReopen?.seq]) : null,
+      waits: selected.has("task-change") && raw.waitModel === 2 ? JSON.stringify(taskWaitView(raw, task, { adapter, maxRejections })) : null
     });
   }
   const gates = /* @__PURE__ */ new Map();
   if (selected.has("need-user") && tasks.size) {
-    for (const gate of projectTaskGates(raw, adapter)) {
+    for (const gate of projectTaskGates(raw, adapter, maxRejections)) {
       const {
         taskId: taskId3,
         reason,
@@ -30126,7 +31946,9 @@ function project(raw, { focus, taskId: taskId2, adapter }, selected) {
         nextStep,
         attempts,
         threshold,
-        lastOutcome
+        lastOutcome,
+        target,
+        actionable
       } = gate;
       if (!tasks.has(taskId3)) continue;
       const key = JSON.stringify([
@@ -30139,7 +31961,8 @@ function project(raw, { focus, taskId: taskId2, adapter }, selected) {
         backlogChildIds?.sort(compareTaskIds),
         rejectionCount,
         action,
-        blockSeq
+        blockSeq,
+        target
       ]);
       gates.set(key, {
         taskId: taskId3,
@@ -30157,13 +31980,15 @@ function project(raw, { focus, taskId: taskId2, adapter }, selected) {
           message: message2,
           nextStep
         },
-        ...attempts !== void 0 && { attempts, threshold, lastOutcome }
+        ...attempts !== void 0 && { attempts, threshold, lastOutcome },
+        ...target && { target, nextStep },
+        ...actionable === false && { actionable }
       });
     }
   }
   return { tasks, terminal, gates };
 }
-function updateTaskMatches(previous, next, selected, matches, seq) {
+function updateTaskMatches(previous, next, selected, matches2, seq) {
   if (!selected.has("task-change") && !selected.has("task-terminal")) return;
   for (const id of /* @__PURE__ */ new Set([...previous.tasks.keys(), ...next.tasks.keys()])) {
     const before = previous.tasks.get(id);
@@ -30175,11 +32000,13 @@ function updateTaskMatches(previous, next, selected, matches, seq) {
       else {
         if (before.status !== after.status) changes.push("status");
         if (before.progress !== after.progress) changes.push("stage");
+        if (changes.length === 0 && before.waits !== after.waits)
+          changes.push("wait");
       }
     }
     const terminal = after && next.terminal.has(id) && !previous.terminal.has(id);
     if (!terminal && !changes.length) continue;
-    const match = getTaskMatch(matches, id);
+    const match = getTaskMatch(matches2, id);
     if (terminal) {
       match.terminalStatus = after.status;
       match.terminalSeq = seq;
@@ -30190,13 +32017,13 @@ function updateTaskMatches(previous, next, selected, matches, seq) {
     }
   }
 }
-function getTaskMatch(matches, id) {
-  if (!matches.has(id))
-    matches.set(id, { id, changes: [], lastChangeSeq: null });
-  return matches.get(id);
+function getTaskMatch(matches2, id) {
+  if (!matches2.has(id))
+    matches2.set(id, { id, changes: [], lastChangeSeq: null });
+  return matches2.get(id);
 }
 function compareGates(a, b) {
-  return compareTaskIds(a.taskId, b.taskId) || a.stageId.localeCompare(b.stageId) || a.reason.localeCompare(b.reason) || (a.role ?? "").localeCompare(b.role ?? "");
+  return compareTaskIds(a.taskId, b.taskId) || (a.stageId ?? "").localeCompare(b.stageId ?? "") || a.reason.localeCompare(b.reason) || (a.role ?? "").localeCompare(b.role ?? "");
 }
 async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunner, watchEvents } = {}) {
   const deadline = options.timeoutMs ? performance.now() + options.timeoutMs : Infinity;
@@ -30207,6 +32034,7 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
   );
   let raw;
   let previous;
+  let priorScope;
   let armed = false;
   let wakeup;
   let wake;
@@ -30215,59 +32043,78 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
     const events = readEvents(ledgerDir);
     check();
     const latestSeq = events.at(-1)?.seq ?? 0;
-    const matches = /* @__PURE__ */ new Map();
+    const matches2 = /* @__PURE__ */ new Map();
     const pendingGates = /* @__PURE__ */ new Set();
-    if (!raw) {
+    const initial = !raw;
+    if (initial) {
       const from9 = options.afterSeq ?? latestSeq;
       if (from9 > latestSeq) {
         throw Object.assign(
           new Error("--after-seq exceeds the current ledger head."),
-          {
-            code: "INVALID_ARGUMENT"
-          }
+          { code: "INVALID_ARGUMENT" }
         );
       }
       raw = reduceEvents(events.slice(0, from9))._raw;
-      if (observesTasks) previous = project(raw, options, selected);
-      if (options.afterSeq === void 0) {
-        for (const key of previous?.gates.keys() ?? []) pendingGates.add(key);
-      }
     } else if (latestSeq < raw.latestSeq) {
       throw Object.assign(
         new Error("Ledger head moved backwards while waiting."),
-        {
-          code: "EVENT_SEQUENCE_ERROR"
-        }
+        { code: "EVENT_SEQUENCE_ERROR" }
       );
     }
+    const previousRunner = raw.runner;
+    const observation = sampleRunner(ledgerDir, previousRunner);
+    const gateScope = resolveGateScope(
+      options.adapter,
+      options.maxRejections,
+      observation
+    );
+    const projection = { ...options, ...gateScope };
+    const scope = JSON.stringify(gateScope);
+    const updateProjection = (seq) => {
+      const next = project(raw, projection, selected);
+      updateTaskMatches(previous, next, selected, matches2, seq);
+      for (const key of previous.gates.keys()) {
+        if (!next.gates.has(key)) pendingGates.delete(key);
+      }
+      for (const [key, after] of next.gates) {
+        const before = previous.gates.get(key);
+        if (!before || before.actionable === false && after.actionable !== false)
+          pendingGates.add(key);
+        else if (before.actionable !== false && after.actionable === false)
+          pendingGates.delete(key);
+      }
+      previous = next;
+    };
+    if (initial) {
+      if (observesTasks) previous = project(raw, projection, selected);
+      if (options.afterSeq === void 0) {
+        for (const key of previous?.gates.keys() ?? []) pendingGates.add(key);
+      }
+    }
+    if (observesTasks && priorScope !== void 0 && priorScope !== scope) {
+      updateProjection(raw.latestSeq);
+    }
+    priorScope = scope;
     for (let i = raw.latestSeq; i < events.length; i++) {
       const event = events[i];
       applyEventToRawState(raw, event);
       if (!observesTasks) continue;
-      const next = project(raw, options, selected);
-      updateTaskMatches(previous, next, selected, matches, event.seq);
-      for (const key of previous.gates.keys()) {
-        if (!next.gates.has(key)) pendingGates.delete(key);
-      }
-      for (const key of next.gates.keys()) {
-        if (!previous.gates.has(key)) pendingGates.add(key);
-      }
-      previous = next;
+      updateProjection(event.seq);
     }
-    const runner = sampleRunner(ledgerDir, raw.runner);
+    const runner = raw.runner === previousRunner ? observation : sampleRunner(ledgerDir, raw.runner);
     check();
     const stopped = selected.has("runner-stopped") && armed && !runner.paused && runner.status === "stopped";
     armed = isConfirmedRunner(runner);
     const gates = [...pendingGates].map((key) => previous.gates.get(key)).sort(compareGates);
-    for (const gate of gates) getTaskMatch(matches, gate.taskId);
-    const reasons = WAIT_REASONS.filter((reason) => {
+    for (const gate of gates) getTaskMatch(matches2, gate.taskId);
+    const reasons2 = WAIT_REASONS.filter((reason) => {
       if (reason === "need-user") return gates.length > 0;
       if (reason === "runner-stopped") return stopped;
-      return [...matches.values()].some(
+      return [...matches2.values()].some(
         (match) => reason === "task-change" ? match.changes.length : match.terminalSeq !== void 0
       );
     });
-    const tasks = [...matches.values()].sort((a, b) => compareTaskIds(a.id, b.id)).map((match) => {
+    const tasks = [...matches2.values()].sort((a, b) => compareTaskIds(a.id, b.id)).map((match) => {
       const task = previous.tasks.get(match.id);
       return task ? {
         ...match,
@@ -30277,13 +32124,13 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
         stageStatus: task.stageStatus
       } : { ...match, inScope: false };
     });
-    const changed = reasons.length > 0;
+    const changed = reasons2.length > 0;
     return {
       ok: true,
       changed,
       outcome: changed ? "matched" : "timeout",
       latestSeq,
-      reasons,
+      reasons: reasons2,
       tasks,
       gates,
       runner
@@ -30301,8 +32148,8 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
       const expired = performance.now() >= deadline;
       result = scan();
       if (result.changed || expired) return result;
-      await new Promise((resolve14) => {
-        wake = resolve14;
+      await new Promise((resolve16) => {
+        wake = resolve16;
         wakeup.poll(
           Math.min(EVENT_POLL_MS, Math.max(0, deadline - performance.now()))
         );
@@ -30314,57 +32161,18 @@ async function waitForSelection(ledgerDir, options, { sampleRunner = inspectRunn
   }
 }
 
-// src/read-regular-file.mjs
-import {
-  closeSync as closeSync5,
-  constants as constants5,
-  fstatSync as fstatSync3,
-  lstatSync as lstatSync19,
-  openSync as openSync5,
-  readFileSync as readFileSync18,
-  readSync as readSync3
-} from "node:fs";
-function readRegularFile(path, { optional = false, limit: limit2 } = {}) {
-  const entry = lstatSync19(path, { bigint: true, throwIfNoEntry: !optional });
-  if (!entry) return null;
-  if (!entry.isFile()) throw new Error("Expected a regular file.");
-  const fd = openSync5(
-    path,
-    constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0) | (constants5.O_NONBLOCK ?? 0)
-  );
-  try {
-    const opened = fstatSync3(fd, { bigint: true });
-    const current = lstatSync19(path, { bigint: true });
-    if (!opened.isFile() || !current.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
-      throw new Error("File changed during open.");
-    }
-    if (limit2 === void 0) return readFileSync18(fd);
-    if (opened.size > limit2) throw new Error("File is too large.");
-    const bytes = Buffer.alloc(limit2 + 1);
-    let length6 = 0;
-    while (length6 < bytes.length) {
-      const count = readSync3(fd, bytes, length6, bytes.length - length6, null);
-      if (!count) return bytes.subarray(0, length6);
-      length6 += count;
-    }
-    throw new Error("File is too large.");
-  } finally {
-    closeSync5(fd);
-  }
-}
-
 // src/status-server.mjs
-import { createHash as createHash6, timingSafeEqual } from "node:crypto";
+import { createHash as createHash8, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP, SocketAddress } from "node:net";
 
 // src/status-projects.mjs
-import { randomUUID as randomUUID8 } from "node:crypto";
-import { lstatSync as lstatSync20, readdirSync as readdirSync12, realpathSync as realpathSync10 } from "node:fs";
-import { basename as basename8, dirname as dirname13, join as join28, relative as relative5 } from "node:path";
+import { randomUUID as randomUUID9 } from "node:crypto";
+import { lstatSync as lstatSync22, readdirSync as readdirSync13, realpathSync as realpathSync11 } from "node:fs";
+import { basename as basename8, dirname as dirname14, join as join31, relative as relative6 } from "node:path";
 
 // src/status-view.mjs
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 var RECENT_EVENTS = 20;
 var HISTORY_WINDOW = 1e3;
 function identifier(value, pattern) {
@@ -30393,8 +32201,10 @@ function eventTarget(raw, type, payload) {
   switch (type) {
     case "task.created":
       return [taskId(String(payload.id)), null];
+    case "task.priority.set":
     case "task.tags.updated":
     case "task.dependencies.updated":
+    case "task.waits.updated":
     case "task.tower.set":
     case "task.workspace.set":
     case "task.activated":
@@ -30446,7 +32256,7 @@ function parseEventTime(value) {
 function replayStatusEvents(events, previousSeq = 0) {
   const raw = createEmptyRawState();
   const completed = /* @__PURE__ */ new Map();
-  const hash = createHash5("sha256");
+  const hash = createHash7("sha256");
   let previousDigest = null;
   const summaries = events.map((event) => {
     const { seq, type, actor, payload = {} } = event;
@@ -30463,11 +32273,12 @@ function replayStatusEvents(events, previousSeq = 0) {
       blocksParent: payload.blocksParent !== false
     } : null;
     const before = id === null ? [] : affectedTasks(raw, id, createdParent);
-    applyEventToRawState(raw, event);
+    const terminalChanges = applyEventToRawState(raw, event);
     if (id !== null) {
       for (const affectedId of /* @__PURE__ */ new Set([
         ...before,
-        ...affectedTasks(raw, id)
+        ...affectedTasks(raw, id),
+        ...terminalChanges
       ])) {
         if (raw.tasks.get(affectedId)?.status === "completed") {
           if (!completed.has(affectedId))
@@ -30494,9 +32305,9 @@ function proposalId(value) {
   if (Number.isSafeInteger(value) && value > 0) return value;
   throw new Error("Invalid proposal identifier.");
 }
-function projectStatusTasks(raw, completed) {
+function projectStatusTasks(raw, completed, gateScope = resolveGateScope(null)) {
   const tasks = [...raw.tasks.values()].map((task) => {
-    const { id, title, kind, status, tags, parentId, dependsOn, tower } = task;
+    const { id, title, kind, status, tags, tower } = task;
     const completion = completed.get(id);
     const stages = (tower?.stages ?? []).map((stage, index) => {
       const stageStatus = deriveStageStatus(task, index);
@@ -30517,8 +32328,7 @@ function projectStatusTasks(raw, completed) {
       status,
       priority: task.priority,
       tags,
-      parentId: parentId === null ? null : taskId(parentId),
-      dependsOn: dependsOn.map(taskId),
+      ...publicWaitView(raw, task, gateScope),
       completedAt: completion?.completedAt ?? null,
       completedSeq: completion?.completedSeq ?? null,
       currentStageId: status === "active" && tower ? stages[currentStageIndex(task)]?.stageId ?? null : null,
@@ -30543,7 +32353,63 @@ function projectStatusTasks(raw, completed) {
     tags: [...new Set(tasks.flatMap((task) => task.tags))].sort()
   };
 }
+function publicWaitView(raw, task, gateScope) {
+  const view = taskWaitView(raw, task, gateScope);
+  const stage = (id) => id == null ? null : identifier(id, STAGE_ID_RE);
+  const safe = ({
+    kind,
+    taskId: id,
+    at,
+    target,
+    resolution,
+    reasonCode,
+    role,
+    proposalId: proposal,
+    blockSeq,
+    action,
+    nextStep
+  }) => ({
+    kind,
+    taskId: taskId(id),
+    at: stage(at),
+    target: target ? { taskId: taskId(target.taskId), stageId: stage(target.stageId) } : null,
+    resolution,
+    reasonCode,
+    role: role == null ? null : identifier(role, ROLE_ID_RE),
+    proposalId: proposalId(proposal),
+    blockSeq: proposalId(blockSeq),
+    action,
+    nextStep: nextStep == null ? null : display(nextStep)
+  });
+  return {
+    ...view,
+    parentId: view.parentId === null ? null : taskId(view.parentId),
+    dependsOn: view.dependsOn.map(taskId),
+    dependencies: view.dependencies.map(
+      ({
+        at,
+        taskId: id,
+        stageId,
+        satisfied,
+        scope,
+        reasonCode,
+        targetStatus
+      }) => ({
+        at: stage(at),
+        taskId: taskId(id),
+        stageId: stage(stageId),
+        satisfied,
+        scope,
+        reasonCode,
+        targetStatus
+      })
+    ),
+    blockers: view.blockers.map(safe),
+    gates: view.gates.map(safe)
+  };
+}
 var gateMessages = /* @__PURE__ */ new Map([
+  ["dependency", "\u4F9D\u8D56\u76EE\u6807\u4E0D\u53EF\u8FBE"],
   ["user-approval", "\u7B49\u5F85\u7528\u6237\u5BA1\u6279"],
   ["worker-blocked", "\u5DE5\u4F5C\u89D2\u8272\u62A5\u544A\u963B\u585E"],
   ["dispatch-stalled", "\u6D3E\u53D1\u505C\u6EDE"],
@@ -30552,7 +32418,7 @@ var gateMessages = /* @__PURE__ */ new Map([
   ["max-rejections", "\u62D2\u7EDD\u6B21\u6570\u8FBE\u5230\u4E0A\u9650"],
   ["no-active-tasks", "\u7B49\u5F85\u6FC0\u6D3B\u4EFB\u52A1"]
 ]);
-function projectStatusGates(raw, adapter) {
+function projectStatusGates(raw, adapter, gateScope = resolveGateScope(adapter)) {
   const items = /* @__PURE__ */ new Map();
   function add({
     reason,
@@ -30560,11 +32426,13 @@ function projectStatusGates(raw, adapter) {
     stageId,
     proposalId: proposal,
     role,
-    blockSeq
+    blockSeq,
+    target,
+    actionable
   }) {
     const message2 = gateMessages.get(reason);
     if (!message2) throw new Error("Unregistered status gate.");
-    const fields = {
+    const fields2 = {
       taskId: task == null ? null : taskId(task),
       stageId: stageId == null ? null : identifier(stageId, STAGE_ID_RE),
       proposalId: proposalId(proposal ?? null),
@@ -30572,37 +32440,44 @@ function projectStatusGates(raw, adapter) {
     };
     const id = JSON.stringify([
       reason,
-      fields.taskId,
-      fields.stageId,
-      fields.proposalId,
-      fields.role,
+      fields2.taskId,
+      fields2.stageId,
+      fields2.proposalId,
+      fields2.role,
       proposalId(blockSeq ?? null),
-      reason === "missing-role-model" ? adapter : null
+      reason === "missing-role-model" ? adapter : null,
+      ...target ? [
+        taskId(target.taskId),
+        target.stageId == null ? null : identifier(target.stageId, STAGE_ID_RE)
+      ] : []
     ]);
-    items.set(id, { id, reason, message: message2, ...fields });
+    items.set(id, {
+      id,
+      reason,
+      message: message2,
+      ...fields2,
+      ...actionable === false && { actionable }
+    });
   }
-  for (const item of projectTaskGates(raw, adapter)) add(item);
+  for (const item of projectTaskGates(raw, adapter, gateScope.maxRejections))
+    add(item);
   if (!raw.runner.paused) {
     const tasks = [...raw.tasks.values()];
     if (tasks.some((task) => task.status === "backlog") && !tasks.some((task) => task.status === "active"))
       add({ reason: "no-active-tasks" });
   }
-  const gateScope = {
-    adapter,
-    modelChecks: adapter === null ? "unknown" : "evaluated"
-  };
   const needUserItems = [...items.keys()].sort().map((key) => items.get(key));
   return { gateScope, needUserItems };
 }
 function pageStatusEvents({ latestSeq, historyId, history }, query) {
-  const { afterSeq, limit: limit2, historyId: expected } = query;
+  const { afterSeq, limit: limit3, historyId: expected } = query;
   const firstAvailableSeq = Math.max(1, latestSeq - HISTORY_WINDOW + 1);
   if (expected !== void 0 && expected !== historyId || afterSeq > latestSeq)
     return { status: 409, code: "HISTORY_RESET" };
   if (afterSeq !== void 0 && afterSeq < firstAvailableSeq - 1)
     return { status: 410, code: "HISTORY_EXPIRED" };
   const start = afterSeq === void 0 ? null : afterSeq + 1 - firstAvailableSeq;
-  const events = start === null ? history.slice(-limit2) : history.slice(start, start + limit2);
+  const events = start === null ? history.slice(-limit3) : history.slice(start, start + limit3);
   const nextAfterSeq = events.at(-1)?.seq ?? afterSeq ?? 0;
   return {
     status: 200,
@@ -30620,32 +32495,32 @@ function pageStatusEvents({ latestSeq, historyId, history }, query) {
 // src/status-projects.mjs
 var MAX_UNOBSERVED_PROJECTS = 128;
 function directoryIdentity(path) {
-  const stat = lstatSync20(path, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isDirectory() || relative5(path, realpathSync10(path))) return null;
+  const stat = lstatSync22(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory() || relative6(path, realpathSync11(path))) return null;
   return `${stat.dev}:${stat.ino}`;
 }
 function discoverRoot(projectsDir) {
   let parent;
   try {
-    parent = realpathSync10(dirname13(projectsDir));
+    parent = realpathSync11(dirname14(projectsDir));
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
   }
-  const path = join28(parent, basename8(projectsDir));
+  const path = join31(parent, basename8(projectsDir));
   const identity7 = directoryIdentity(path);
   if (!identity7) {
-    if (!lstatSync20(path, { throwIfNoEntry: false })) return null;
+    if (!lstatSync22(path, { throwIfNoEntry: false })) return null;
     throw new Error("Invalid projects directory.");
   }
-  const names = readdirSync12(path);
+  const names = readdirSync13(path);
   if (directoryIdentity(path) !== identity7) {
     throw new Error("Projects directory changed during discovery.");
   }
-  return { path, identity: identity7, names, configuredParent: dirname13(projectsDir) };
+  return { path, identity: identity7, names, configuredParent: dirname14(projectsDir) };
 }
 function candidate(root, slug) {
-  const path = join28(root.path, slug);
+  const path = join31(root.path, slug);
   const ledgerIdentity2 = directoryIdentity(path);
   if (!ledgerIdentity2) return null;
   const eventsDir = getEventsDir(path);
@@ -30658,7 +32533,7 @@ function candidate(root, slug) {
     configuredParent: root.configuredParent,
     identity: `${root.identity}/${ledgerIdentity2}/${eventsIdentity}`,
     restoring: Boolean(
-      lstatSync20(join28(path, RESTORE_MARKER), { throwIfNoEntry: false })
+      lstatSync22(join31(path, RESTORE_MARKER), { throwIfNoEntry: false })
     )
   };
 }
@@ -30697,10 +32572,10 @@ function fingerprint({ path, eventsDir }) {
     [
       eventsDir,
       getCurrentSegmentPath(path),
-      join28(path, PROJECT_IDENTITY_FILE),
+      join31(path, PROJECT_IDENTITY_FILE),
       ...listSealedSegments(path).map((segment) => segment.path)
     ].map((file) => {
-      const stat = lstatSync20(file, { bigint: true, throwIfNoEntry: false });
+      const stat = lstatSync22(file, { bigint: true, throwIfNoEntry: false });
       return [
         basename8(file),
         stat && `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
@@ -30714,9 +32589,9 @@ function runnerAdapter({ status, diagnostic, adapter }) {
 function sampleStatusProject(project2, previous, { dirty, afterSeq, sampleRunner }) {
   const { path, slug, identity: identity7 } = project2;
   function checkIdentity() {
-    const rootPath = dirname13(path);
+    const rootPath = dirname14(path);
     const rootIdentity = directoryIdentity(rootPath);
-    if (relative5(dirname13(rootPath), realpathSync10(project2.configuredParent)) || !rootIdentity || candidate({ path: rootPath, identity: rootIdentity }, slug)?.identity !== identity7) {
+    if (relative6(dirname14(rootPath), realpathSync11(project2.configuredParent)) || !rootIdentity || candidate({ path: rootPath, identity: rootIdentity }, slug)?.identity !== identity7) {
       throw new Error("Project directory changed while sampling.");
     }
   }
@@ -30728,14 +32603,15 @@ function sampleStatusProject(project2, previous, { dirty, afterSeq, sampleRunner
   let delta;
   if (entry && !dirty && entry.fingerprint === before && (afterSeq === void 0 || afterSeq >= entry.latestSeq - HISTORY_WINDOW)) {
     observation = sampleRunner(path, entry.pauseState);
-    if (entry.gateScope.adapter !== runnerAdapter(observation))
+    const { runner: runner2 } = observation;
+    if (JSON.stringify(entry.gateScope) !== JSON.stringify(resolveGateScope(runnerAdapter(runner2), null, runner2)))
       observation = void 0;
   }
   if (!observation) {
     const events = readEvents(path, { readSegment: readCompleteSegment });
-    const { raw, completed, summaries, previousDigest, digest: digest4 } = replayStatusEvents(events, previous?.latestSeq);
+    const { raw, completed, summaries, previousDigest, digest: digest6 } = replayStatusEvents(events, previous?.latestSeq);
     let state = raw;
-    const bytes = readRegularFile(join28(path, PROJECT_IDENTITY_FILE), {
+    const bytes = readRegularFile(join31(path, PROJECT_IDENTITY_FILE), {
       optional: true,
       limit: 4096
     });
@@ -30751,22 +32627,39 @@ function sampleStatusProject(project2, previous, { dirty, afterSeq, sampleRunner
       throw new Error("Ledger head moved backwards.");
     const pauseState = { paused: state.runner.paused };
     observation = sampleRunner(path, pauseState);
-    const gates = projectStatusGates(raw, runnerAdapter(observation));
+    const { runner: runner2 } = observation;
+    const adapter = runnerAdapter(runner2);
+    const gates = projectStatusGates(
+      raw,
+      adapter,
+      resolveGateScope(adapter, null, runner2)
+    );
+    const projected = projectStatusTasks(raw, completed, gates.gateScope);
     entry = {
-      ...projectStatusTasks(raw, completed),
+      ...projected,
       ...gates,
-      gateKey: JSON.stringify(gates),
+      waitModel: raw.waitModel,
+      gateKey: JSON.stringify([
+        gates,
+        projected.tasks.map(({ id, dependencies, blockers, gates: gates2 }) => [
+          id,
+          dependencies,
+          blockers,
+          gates2
+        ])
+      ]),
       identity: identity7,
       latestSeq: state.latestSeq,
       pauseState,
-      digest: digest4,
-      historyId: previous && previous.digest === previousDigest ? previous.historyId : randomUUID8(),
+      digest: digest6,
+      historyId: previous && previous.digest === previousDigest ? previous.historyId : randomUUID9(),
       history: summaries.slice(-HISTORY_WINDOW),
       fingerprint: before === fingerprint(project2) ? before : null
     };
     if (afterSeq !== void 0) delta = summaries.slice(afterSeq);
   }
-  const { status, running, paused, diagnostic, pid, startedAt } = observation;
+  const { runner, executions, executionKey } = observation;
+  const { status, running, paused, diagnostic, pid, startedAt } = runner;
   check();
   checkIdentity();
   return {
@@ -30775,6 +32668,8 @@ function sampleStatusProject(project2, previous, { dirty, afterSeq, sampleRunner
       Math.max(0, afterSeq - (entry.latestSeq - entry.history.length))
     )),
     runner: { status, running, paused, diagnostic },
+    executions,
+    executionKey,
     runnerKey: JSON.stringify([
       status,
       running,
@@ -30786,7 +32681,12 @@ function sampleStatusProject(project2, previous, { dirty, afterSeq, sampleRunner
     ])
   };
 }
-function createStatusProjects(projectsDir, sampleRunner = inspectRunner) {
+function createStatusProjects(projectsDir, sampleRunner) {
+  const observe = sampleRunner ? (path, pause) => {
+    const runner = sampleRunner(path, pause);
+    const executions = runner.status === "stopped" ? [] : null;
+    return { runner, executions, executionKey: JSON.stringify(executions) };
+  } : inspectRunnerExecutions;
   const entries = /* @__PURE__ */ new Map();
   const pinned = /* @__PURE__ */ new Set();
   function trim() {
@@ -30820,7 +32720,7 @@ function createStatusProjects(projectsDir, sampleRunner = inspectRunner) {
       const sampled = sampleStatusProject(
         project2,
         previous?.identity === project2.identity ? previous : null,
-        { dirty, afterSeq, sampleRunner }
+        { dirty, afterSeq, sampleRunner: observe }
       );
       entries.delete(project2.slug);
       entries.set(project2.slug, sampled.entry);
@@ -30838,6 +32738,15 @@ function createStatusProjects(projectsDir, sampleRunner = inspectRunner) {
 }
 
 // src/status-hub.mjs
+function byTask(executions) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const item of executions ?? []) {
+    const group = groups.get(item.taskId);
+    if (group) group.push(item);
+    else groups.set(item.taskId, [item]);
+  }
+  return groups;
+}
 function createStatusHub(projectsSource, { watchEvents, discoveryMs = 2e3, heartbeatMs = 15e3 } = {}) {
   const subscribers = /* @__PURE__ */ new Set();
   const observers = /* @__PURE__ */ new Map();
@@ -30852,6 +32761,32 @@ function createStatusHub(projectsSource, { watchEvents, discoveryMs = 2e3, heart
 data: ${JSON.stringify(payload)}
 
 `);
+  }
+  function observeExecutions(observer, sample, notify) {
+    const { executionKey, executions, entry } = sample;
+    const previous = observer.execution;
+    observer.execution = { executionKey, executions };
+    if (!notify || !previous || previous.executionKey === executionKey) return;
+    const before = byTask(previous.executions);
+    const after = byTask(executions);
+    const ids = [.../* @__PURE__ */ new Set([...before.keys(), ...after.keys()])].sort();
+    const changed = ids.filter(
+      (id) => JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id))
+    );
+    const { historyId, latestSeq } = entry;
+    const payload = {
+      slug: observer.project.slug,
+      historyId,
+      latestSeq,
+      taskIds: changed.length ? changed : ids,
+      known: executions !== null
+    };
+    const frame = `event: execution
+data: ${JSON.stringify(payload)}
+
+`;
+    if (Buffer.byteLength(frame) <= 8192) broadcast(frame);
+    else emit("execution", { ...payload, taskIds: null });
   }
   function projectEvent(slug, state) {
     emit("project", { slug, state });
@@ -30902,6 +32837,12 @@ data: ${JSON.stringify(payload)}
       const { entry, delta, runnerKey, runner } = next;
       const { historyId, latestSeq, gateKey } = entry;
       observer.previous = { historyId, latestSeq, runnerKey, gateKey };
+      const sameHistory = previous?.historyId === historyId;
+      observeExecutions(
+        observer,
+        next,
+        available && sameHistory && !observer.unavailable
+      );
       if (previous && previous.historyId !== historyId) {
         observer.unavailable = false;
         projectEvent(slug, "removed");
@@ -30976,6 +32917,11 @@ data: ${JSON.stringify(payload)}
     get size() {
       return subscribers.size;
     },
+    observeStatus(slug, sample) {
+      const observer = observers.get(slug);
+      if (available && observer && !observer.unavailable && !observer.discoveryFailed && observer.project.identity === sample.entry.identity && observer.previous?.historyId === sample.entry.historyId)
+        observeExecutions(observer, sample, true);
+    },
     subscribe(subscriber) {
       subscribers.add(subscriber);
       if (subscribers.size === 1) {
@@ -31013,7 +32959,7 @@ function validBearerToken(token) {
   return token.length <= MAX_TOKEN_BYTES && bearerToken.exec(token)?.[0] === token;
 }
 function digestToken(token) {
-  return createHash6("sha256").update(token).digest();
+  return createHash8("sha256").update(token).digest();
 }
 function isAuthorized(request, tokenDigest) {
   if (!tokenDigest) return true;
@@ -31223,7 +33169,7 @@ async function startStatusServer({
           return fail(response, 503, "PROJECT_UNAVAILABLE");
         }
         if (!status) return fail(response, 404, "NOT_FOUND");
-        const { entry, runner } = status;
+        const { entry, runner, executions } = status;
         if (target.name === "history") {
           const result = pageStatusEvents(entry, target.query);
           return result.page ? json(response, 200, { ok: true, slug, ...result.page }) : fail(response, result.status, result.code);
@@ -31232,18 +33178,22 @@ async function startStatusServer({
           historyId,
           latestSeq,
           gateScope,
+          waitModel,
           tasks,
           tags,
           needUserItems,
           history
         } = entry;
+        hub.observeStatus(slug, status);
         return json(response, 200, {
           ok: true,
           slug,
           historyId,
           latestSeq,
           runner,
+          executions,
           gateScope,
+          waitModel,
           tasks,
           tags,
           needUserItems,
@@ -31281,11 +33231,11 @@ async function startStatusServer({
       streaming.delete(socket);
     });
   });
-  await new Promise((resolve14, reject) => {
+  await new Promise((resolve16, reject) => {
     server.once("error", reject);
     server.listen({ host, port, ipv6Only: isIP(host) === 6 }, () => {
       server.off("error", reject);
-      resolve14();
+      resolve16();
     });
   });
   server.on("error", () => {
@@ -31293,13 +33243,13 @@ async function startStatusServer({
     void close();
   });
   function close() {
-    closing ??= new Promise((resolve14) => {
+    closing ??= new Promise((resolve16) => {
       const deadline = setTimeout(() => {
         for (const socket of sockets) socket.destroy();
       }, 5e3);
       server.close(() => {
         clearTimeout(deadline);
-        resolve14();
+        resolve16();
       });
       hub.close();
       server.closeIdleConnections();
@@ -31349,7 +33299,9 @@ export {
   assertDisjoint,
   assertLedgerInitialized,
   assertMasterTaskPriority,
+  assertNoLegacyWaitFields,
   assertSafeCid,
+  assertStageDependencies,
   assertStorage,
   assertTaskNotClosed,
   assertWorktreeIdle,
@@ -31357,6 +33309,7 @@ export {
   atomicWriteSync,
   blockStage,
   blockingAncestors,
+  canRetryWorkerDispatch,
   cleanupDraftDir,
   cleanupResidualTempFiles,
   clearActiveDispatch,
@@ -31388,8 +33341,11 @@ export {
   digestToken,
   discoverRoleSkills,
   dispatchInputs,
+  dispatchPromptBaseline,
   ensureValidBundle,
   ensureValidStageBundle,
+  evaluateDependencies,
+  evaluateTask,
   executeComparisons,
   exportArchiveObjects,
   exportPreset,
@@ -31410,6 +33366,7 @@ export {
   getIncompleteDependencies,
   getLatestSeq,
   getLedgerLockPath,
+  getMaxRejectionsFlag,
   getMaxRelevantDirectiveSeq,
   getNearestActiveUpstreamConsensusId,
   getObjectCacheRoot,
@@ -31430,6 +33387,7 @@ export {
   gitText,
   guardProjectAccess,
   handleCliError,
+  hasLaterRoleLaunch,
   importPreset,
   initContextInDraft,
   initProject,
@@ -31451,6 +33409,8 @@ export {
   markWorktreeInUse,
   matchesTaskFocus,
   matchingRegistration,
+  measureStageConvergence,
+  migrateDependencies,
   migrateObjectLayout,
   migrateObjects,
   mismatch,
@@ -31462,6 +33422,7 @@ export {
   normalizeTaskTags,
   normalizeTowerSpec,
   normalizeWorkspaceSpec,
+  openRunnerSessions,
   padSeq,
   parseArgs,
   parseFrontmatter,
@@ -31470,10 +33431,12 @@ export {
   parseJsonlFile,
   parsePriorityTaskFocus,
   parseRoleSkillIssue,
+  parseSessionPolicy,
   parseTaskFocus,
   parseTaskResolution,
   pauseRunner,
   planComparisons,
+  planDependencyMigration,
   planTextInputs,
   preferencesError,
   prepareDraftDir,
@@ -31512,6 +33475,7 @@ export {
   resolveBoundObject,
   resolveDispatchBindings,
   resolveFlockPath,
+  resolveGateScope,
   resolveLedgerDir,
   resolveLocalObject,
   resolveObject,
@@ -31557,6 +33521,7 @@ export {
   syncWorkingView,
   tagTask,
   taskPriorityRank,
+  taskWaitView,
   transact,
   updateStage,
   updateWiki,
@@ -31570,6 +33535,7 @@ export {
   validateTaskPriority,
   validateTaskPriorityChange,
   validateTowerSpec,
+  validateWaitFlags,
   verifyWorktree,
   waitForLedgerEvent,
   waitForSelection,

@@ -30,11 +30,18 @@ rely on `SILVERMOON_ROLE` and `SILVERMOON_LEDGER` injected by the Runner).
 
 ## 2. Role Context Note (`context/<role>.md`, CAS-Locked)
 
+- A resumed Worker gets a fresh dispatch, not the old dispatch's authority.
+  Follow the newest dispatch ID, proposal, upstream consensus and effective
+  directive set. Use `show-task` to reconcile feedback and the current tower.
+- On a cold start, read the task's note for your role if it exists. Compare it
+  with `show-task` and the current dispatch before relying on it. Preserve
+  still-open feedback; current ledger decisions override stale notes. Continue
+  without a missing note and report corruption without copying it.
 - Keep `<ledger>/tasks/<id>/context/<role>.md` ultra-concise (**<= 60 lines**),
   written as a current-state snapshot (not an append-only log).
 - Record only high-signal rationale, constraints, overrides
-  (`Previous -> New (Reason)`), and open risks; link paths/CIDs instead of
-  duplicating deliverables.
+  (`Previous -> New (Reason)`), open risks and feedback, evidence paths/CIDs,
+  and the next action. Update the note on hot turns too.
 - `commit-context` enforces UnixFS CID compare-and-swap. On `CONFLICT`, perform
   a semantic 3-way merge using the printed `theirs/base` and `ours/base` diffs,
   then retry with `--expected-cid <headCid> --cleanup`.
@@ -105,10 +112,10 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 
 - Size deliverables proportionally to task complexity and risk; never omit
   required acceptance criteria or evidence.
-- Always check the **Tower Roadmap** in your dispatch prompt before approving.
-  If a downstream verification stage is `SKIPPED`, do not defer blocking
-  verification to it — require the evidence now, or use monotonic tightening
-  (`enable-stage` / `add-approver`) when warranted.
+- Always check the **Tower Roadmap** in your dispatch prompt or `show-task`
+  before approving. If a downstream verification stage is `SKIPPED`, do not
+  defer blocking verification to it — require the evidence now, or use monotonic
+  tightening (`enable-stage` / `add-approver`) when warranted.
 
 ## 5. Supplemental Research & Wiki (`wiki/`)
 

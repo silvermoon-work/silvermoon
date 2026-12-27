@@ -15,8 +15,8 @@
 
 - `feature`: Full 7-stage tower
   (`requirements -> tech-design -> test-plan -> implementation -> landing -> deployment -> acceptance`)
-  with `workspace.mode = "git-worktree"` and `waitForChildren: true` on
-  `acceptance`.
+  with `workspace.mode = "git-worktree"`. Configure any cross-task acceptance
+  waits explicitly using `set-task-deps --at acceptance`; group tasks with tags.
 - `bug`: Streamlined bug-fix tower (`tech-design` and `test-plan` skipped by
   default; `requirements` auto-reaches consensus with `approvers: []`).
 

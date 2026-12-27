@@ -664,11 +664,20 @@ export async function computeNextAction(
       const currentDeliverablePath = currentProp
         ? await resolveObject(ledgerDir, currentProp.artifactCid)
         : null;
-      const latestRejection =
+      const latestReopen =
+        task.latestReopen?.stageId === stage.stageId ? task.latestReopen : null;
+      const rejectedProposalId =
         stageStatus === "rejected"
-          ? [...stage.reviews].reverse().find((r) => r.decision === "rejected")
-              ?.reason || null
-          : null;
+          ? stage.currentProposalId
+          : stage.currentProposalId === null
+            ? latestReopen?.previousProposalId
+            : null;
+      const latestRejection = rejectedProposalId
+        ? (stage.reviews.findLast(
+            (r) =>
+              r.proposalId === rejectedProposalId && r.decision === "rejected",
+          )?.reason ?? null)
+        : null;
 
       return resolveDispatchBindings(
         {
@@ -724,9 +733,7 @@ export async function computeNextAction(
           currentArtifactCid: currentProp?.artifactCid || null,
           currentDeliverablePath,
           rejectionReason: latestRejection,
-          ...(task.latestReopen?.stageId === stage.stageId && {
-            latestReopen: task.latestReopen,
-          }),
+          ...(latestReopen && { latestReopen }),
         },
         state,
       );

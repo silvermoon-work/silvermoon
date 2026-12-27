@@ -15,7 +15,6 @@
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["task description", "wiki/"],
         "instructions": "Define target users, problem, scope/non-goals, key scenarios, edge cases, and verifiable acceptance criteria. Stay strictly in the problem space (What & Why, never How).",
@@ -35,7 +34,6 @@
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "wiki/", "target codebase"],
         "instructions": "Perform technical research, evaluate trade-offs, and define interfaces, data models, invariants, failure modes, security/performance boundaries, and implementation plan.",
@@ -55,7 +53,6 @@
       "approvers": ["pm"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "02-tech-design/"],
         "instructions": "Check real environment reachability first. Map each acceptance criterion (AC) to prerequisites, steps, observable pass/fail outcomes, and key negative and regression cases. Separate blocking gates from supplemental checks; name the execution stage and release criteria. Apply proportionality: choose standard lightweight methods that can still detect the relevant failure. Do not invent OS-level tracers or debuggers heavier than the product to prove a narrow property. Preserve evidence capable of deciding explicitly promised platform behavior. Plan the evidence; do not build fixtures or deliver formal results at this stage.",
@@ -78,7 +75,6 @@
       "approvers": ["arch"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/", "02-tech-design/", "03-test-plan/"],
         "instructions": "Implement production code and automated tests in the dedicated task worktree/branch; record changed files, the full candidate SHA, and exact build, lint, and test evidence. Do not update the local or remote target branch during implementation or its review. On rework, use worker show-task to read all reviews for the rejected proposalId. Fix blockers inline with regression evidence; never file or defer them. Either fix each non-blocker inline without filing or use worker create-task --kind bug --related <id> and record the finding, Task ID, and deferral reason in 04-implementation/index.md before resubmitting. Reuse an existing ID on retry.",
@@ -101,7 +97,6 @@
       "approvers": [],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": [
           "04-implementation/",
@@ -125,7 +120,6 @@
       "approvers": ["qa"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["03-test-plan/", "04-implementation/", "05-landing/"],
         "instructions": "Deploy or start the build from the actual landed SHA or its verified artifact in the target verification environment. Record the landing consensus, landed SHA, deployed version, startup/access instructions, and smoke-check evidence.",
@@ -148,7 +142,6 @@
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": true,
       "propose": {
         "inputs": [
           "01-requirements/",

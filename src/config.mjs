@@ -449,6 +449,7 @@ export function resolveAdapter(
       executable,
       args,
       source: "user-config",
+      ...(customEntry.sessionProtocol === 1 && { sessionProtocol: 1 }),
       profiles:
         customEntry.profiles && typeof customEntry.profiles === "object"
           ? customEntry.profiles

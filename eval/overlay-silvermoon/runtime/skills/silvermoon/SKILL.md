@@ -58,8 +58,9 @@ dual-loop Runner (`silvermoon run`).
    - Every proposal has a unique `proposalId = event.seq` and every consensus
      has `consensusId = event.seq`. Modifying a stage contract (`update-stage`),
      changing approvers (`set-stage-approvers`), inserting/skipping/enabling
-     stages, or adding/reopening blocking children irreversibly invalidates
-     affected & downstream stages.
+     stages irreversibly invalidates affected and downstream stages in that
+     task. Cross-task waits are explicit dependencies; tags do not affect
+     scheduling.
 4. **Deterministic Model Binding & Runner Isolation**:
    - Execution only reads project-ledger bindings `roleModels[harness][role]`
      (`set-role-model` or `sync-role-models --harness <id>`). Local
@@ -68,6 +69,12 @@ dual-loop Runner (`silvermoon run`).
    - Always pass an explicit `--adapter <id>` (`copilot`, `codex`, `claude`, or
      registered custom ID) to `next-action`, `show-status`, and
      `silvermoon run`.
+
+Runner may retain a verified local harness session per task and role. Ordinary
+`reopen-stage` renews dispatch authority but preserves a compatible session. To
+discard one explicitly, stop the owner and start `run` with
+`--reset-session <taskId>:<role>`. Use `--session-mode off` for a cold baseline.
+The current ledger and structured role note remain the cold-start source.
 
 ## Quick Workflow
 
@@ -88,21 +95,41 @@ dual-loop Runner (`silvermoon run`).
    `set-role-model --harness <h> --role <r> --model <m> [--reason <file|->]`).
 4. **Create & activate tasks**:
    `silvermoon create-task --project <slug> --title "<title>" [--description <file|->] --template feature --workspace-mode git-worktree --workspace-path "<repo>" --activate`
-5. **Run the deterministic dual-loop scheduler**:
-   `silvermoon run --project <slug> --adapter copilot --concurrency 3`
-6. **Handle `need-user` gates**:
+5. **Start the shared Runner & observe progress via `wait-event`**: Separate
+   execution from observation:
+   - Start (or confirm) the shared Runner as a detached/background process:
+     `silvermoon run --project <slug> --adapter <id> --if-not-running` (pass
+     `--concurrency <n>` only to override the initial target). Never rely on
+     waiting for `run` to exit—a shared Runner may keep running for other
+     sessions' tasks even after your task hits a gate.
+   - Track progress for your session's scope with event-driven
+     `silvermoon wait-event` (scoped by `--task`, `--tag`, or `--workspace` with
+     `--on need-user --on task-terminal --on runner-stopped`, advancing with
+     `--after-seq <latestSeq>`). Never poll `show-status` or `runner-status` in
+     a loop. See **Multi-Session Collaboration** below for full `wait-event`
+     examples and cursor rules.
+6. **Handle `need-user` gates**: When `wait-event` reports `need-user` for your
+   scope:
    - `user-approval`: review deliverable with user, then
      `approve-stage --task <id> --stage <stage> --proposal <proposalId> --confirmation <file|-> [--comment <file|->]`
      or
      `reject-stage --task <id> --stage <stage> --proposal <proposalId> --reason <file|-> [--confirmation <file|->]`.
-   - `child-awaiting-activation`: review backlog blocking child tasks and
-     `activate-task`.
+   - `dependency`: wait for task completion/closure or stage consensus. If the
+     prerequisite is in backlog, activate that task when ready; if a closed
+     prerequisite lacks stage consensus, explicitly remove or retarget the edge.
+     Never reopen the waiting stage merely to clear a dependency.
    - `missing-role-model`: bind the missing `(harness, role)` via
      `set-role-model`.
    - `worker-blocked` / `dispatch-stalled`: inspect the blocker in `show-status`
      or `wait-event --on need-user`. After verifying the target, use
      `reopen-stage --task <id> --stage <stage> --reason <file|->`. Reopening
      requires fresh consensus without rewriting the audit history.
+
+   After resolving a gate, start the Runner with
+   `silvermoon run --project <slug> --adapter <id> --if-not-running`
+   (detached/background) if work remains and resume `wait-event` with
+   `--after-seq <latestSeq>`.
+
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
    - Directives remain visible in every matching Worker session until retired.
@@ -291,7 +318,7 @@ silvermoon show-status --project demo --adapter copilot --priority urgent
 `--json` 均显示有效级别。列表和状态的 `--priority`
 精确筛选，可与其它范围条件取交集，只影响视图。
 
-Runner 对符合原有依赖、阻塞子任务和工作区锁条件的候选按级别分配下一批槽位；同级按数字 ID 升序（`2`
+Runner 对符合显式依赖和工作区锁条件的候选按级别分配下一批槽位；同级按数字 ID 升序（`2`
 先于
 `10`）。改级不抢占已启动的工作，也不预留槽位。首次写入前停止 Runner 和其它写入，备份一致账本并统一升级所有读写端及归档恢复工具。新版兼容旧历史；旧版不保证能读取新历史，改回
 `normal` 不能恢复旧版兼容性。
@@ -306,17 +333,35 @@ Only the Master can run
 
 Backlog and active tasks can be closed directly. `task.closed` records the
 decision in the append-only ledger, invalidates active dispatches, and releases
-dependency and blocking-child waits without adding approval or claiming
-delivery. Closure does not cascade or make dependents wait for the duplicate's
-main task. `closed` cannot be reopened, and a `completed` task cannot be closed.
-Use `list-tasks --status closed` to find closure records; `--incomplete`
-excludes both `closed` and `completed`. Upgrade all ledger readers, writers and
-the Runner before recording the first `task.closed` event.
+whole-task dependency waits without adding approval or claiming delivery.
+Closure does not cascade or make dependents wait for the duplicate's main task.
+`closed` cannot be reopened, and a `completed` task cannot be closed. Closing
+without consensus does not satisfy a stage dependency. Use
+`list-tasks --status closed` to find closure records; `--incomplete` excludes
+both `closed` and `completed`. Upgrade all ledger readers, writers and the
+Runner before recording the first `task.closed` event.
 
 For review, reject blockers without filing a separate task; leave `non-blocker`
 suggestions with the implementer on rework. Only the reviewer releasing the
 stage can file independent reproducible existing/out-of-scope defects and cite
 the IDs in the approval. See [Worker Protocol](WORKER_PROTOCOL.md).
+
+### Explicit waits and legacy cutover
+
+Use `set-task-deps --task 8 --add 2` to wait for task 2 to complete or close.
+Use `set-task-deps --task 8 --at acceptance --add 2:deploy` to wait for stage
+`deploy` consensus only at `acceptance`. Milestone cycles are rejected. Blocked
+is independent of lifecycle: use `list-tasks --blocked`, optionally with
+`--status active`. Applicable new edges invalidate old dispatches without
+deleting drafts; satisfying or removing the edge allows redispatch.
+
+For a legacy ledger, coordinate downtime, back up and exercise restore on an
+isolated copy, and upgrade all writers/readers. Run
+`migrate-dependencies --dry-run --json`, resolve reported conflicts under the
+legacy rules on an isolated copy, then cut over with
+`migrate-dependencies --expected-seq <verified-head>`. The command appends one
+boundary event; it never rewrites or downgrades history. Publish updated
+templates explicitly; old frozen templates are readable, not bindable.
 
 ## Stage × Role Review Focus
 

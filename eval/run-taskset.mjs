@@ -11,6 +11,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readEvents } from "../src/events.mjs";
+import { measureStageConvergence } from "../src/stage-convergence.mjs";
 import {
   aggregateUsage,
   groups,
@@ -25,6 +27,7 @@ import {
   masterUsage,
   readWorkerUsage,
   reconcileWorkers,
+  sessionMetrics,
   usageCell,
 } from "./usage-report.mjs";
 
@@ -247,6 +250,8 @@ async function runTaskset(adapter, outDir, selected, model) {
     let scoreJson = null;
     let workers = aggregateUsage([], null);
     let sourceIds = [];
+    let dispatches = [];
+    let convergence = null;
     if (attributed) {
       const snapshot = join(runOut, "snapshot");
       const ledger =
@@ -254,8 +259,13 @@ async function runTaskset(adapter, outDir, selected, model) {
           ? findUsageLedger(snapshot)
           : join(snapshot, "repo", "ledger");
       const observed = readWorkerUsage(ledger, run, snapshot);
-      ({ workers, sourceIds } = observed);
+      ({ workers, sourceIds, dispatches } = observed);
       usageDiagnostics.push(...observed.diagnostics);
+      try {
+        convergence = measureStageConvergence(readEvents(ledger), dispatches);
+      } catch {
+        usageDiagnostics.push("stage-convergence-unavailable");
+      }
       let receipt;
       try {
         receipt = JSON.parse(runRes.stdout);
@@ -367,6 +377,11 @@ async function runTaskset(adapter, outDir, selected, model) {
       runDir: runOut,
       scoreDir: scoreOut,
       usage,
+      workerSessions: {
+        ...sessionMetrics(dispatches),
+        dispatches,
+        convergence,
+      },
       usageDiagnostics: [...new Set(usageDiagnostics)],
       usageSourceIds: {
         evalRunId: attributed ? run.runId : null,

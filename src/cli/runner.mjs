@@ -1,7 +1,15 @@
 import { dirname, join, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { collectUsage } from "../adapter-usage.mjs";
+import { normalizeUsage, premiumRequests } from "../usage.mjs";
+import {
+  attemptUsage,
+  comparableTokens,
+  differenceUsage,
+} from "../runner-session-usage.mjs";
+import { copilotSessionProfile } from "../../adapters/copilot-session.mjs";
 import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
@@ -23,11 +31,14 @@ import {
   isConfirmedRunner,
   loadLedgerState,
   markWorktreeInUse,
+  openRunnerSessions,
   parseArgs,
+  parseSessionPolicy,
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
   clearActiveDispatch,
+  canRetryWorkerDispatch,
   settleWorkerDispatch,
   resolveAdapter,
   requireLedger,
@@ -71,6 +82,10 @@ Options:
   --watch                  Keep running on user gates, auto-resuming when ledger changes
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
+  --session-mode <mode>    Local harness sessions: auto (default) or off
+  --reset-session <id:role> Invalidate one role session before starting a new Runner
+  --session-context-ratio <n> Rebuild at this fraction of the context window (default: 0.60)
+  --session-max-dispatches <n> Rebuild after N dispatches without window telemetry (default: 12)
   --dry-run                Print resolved adapter & next computed action without executing
   --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
@@ -118,6 +133,20 @@ function runnerBlocked(runner, diagnostic) {
   );
 }
 
+function dispatchRetryIdentity(pkt) {
+  try {
+    const cwd = realpathSync.native(pkt.workspace?.cwd || pkt.ledgerDir);
+    const note = lstatSync(pkt.contextPath, { throwIfNoEntry: false });
+    return JSON.stringify([
+      cwd,
+      note && [note.dev, note.ino, note.size, note.mtimeMs, note.ctimeMs],
+    ]);
+  } catch {
+    // An unverifiable environment disqualifies automatic replay.
+    return null;
+  }
+}
+
 async function observeContendedRunner(observe) {
   const deadline = performance.now() + 2_000;
   while (true) {
@@ -157,6 +186,7 @@ export async function runRunnerCli(
   }
 
   try {
+    const sessionPolicy = parseSessionPolicy(flags);
     const explicitConcurrency = getRunnerConcurrencyFlag(flags, {
       optional: true,
     });
@@ -249,6 +279,7 @@ export async function runRunnerCli(
       printOutput(flags, {
         ok: true,
         dryRun: true,
+        sessionPolicy,
         adapter: {
           id: adapterInfo.id,
           source: adapterInfo.source,
@@ -277,6 +308,24 @@ export async function runRunnerCli(
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        const sessions = openRunnerSessions({
+          ledgerDir,
+          storage,
+          state: loadLedgerState(ledgerDir),
+          policy: sessionPolicy,
+        });
+        const profile =
+          adapterInfo.source === "builtin" && adapterInfo.id === "copilot"
+            ? copilotSessionProfile()
+            : adapterInfo.sessionProtocol === 1
+              ? [
+                  1,
+                  adapterInfo.id,
+                  adapterInfo.executable,
+                  adapterInfo.args,
+                  adapterInfo.configPath,
+                ]
+              : null;
         const telemetry = startRunnerUsage(
           ledgerDir,
           adapterInfo.id,
@@ -306,6 +355,33 @@ export async function runRunnerCli(
           completed.push({ dispatchId, ...result });
           wake?.();
         };
+        const launch = (flight, session) => {
+          const { pkt, preconditions, launchReceipt, startedAt } = flight;
+          startDispatch(
+            adapterInfo,
+            session ? { ...pkt, session } : pkt,
+            storage,
+            preconditions,
+            {
+              launchReceipt,
+              startedAt,
+              onStarted() {
+                const { dispatchId, taskId, stageId, role, action } = pkt;
+                executions.set(dispatchId, {
+                  taskId: String(taskId),
+                  stageId,
+                  role,
+                  action,
+                });
+                publishExecutions([...executions.values()]);
+              },
+              onEnded: () => endExecution(pkt.dispatchId),
+            },
+          ).then(
+            (runRes) => enqueue(pkt.dispatchId, { runRes }),
+            (error) => enqueue(pkt.dispatchId, { error }),
+          );
+        };
         const wait = async (seq) => {
           if (completed.length) return;
           if (seq === undefined) {
@@ -334,10 +410,12 @@ export async function runRunnerCli(
 
         while (true) {
           for (const { dispatchId, runRes, error } of completed.splice(0)) {
-            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
+            const flight = inFlight.get(dispatchId);
+            const { pkt, preconditions, ordinal, claim, attempts } = flight;
+            let retrying = false;
             try {
               if (error) throw error;
-              const { diagnostic, ...usage } = collectUsage(
+              const { diagnostic, modelUsageReported, ...usage } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
                 runRes.stderr,
@@ -347,8 +425,134 @@ export async function runRunnerCli(
                   runRes.error !== null,
                 adapterInfo.source === "builtin",
               );
+              const control = runRes.control ?? {};
+              const resumeAttempted = Boolean(claim.sessionId);
+              const resumed =
+                resumeAttempted &&
+                attempts.length === 0 &&
+                Boolean(control.sessionId);
+              const normalExit =
+                runRes.status === 0 && !runRes.signal && !runRes.error;
+              const noModelCall =
+                control.beforeWork &&
+                !normalExit &&
+                runRes.exited &&
+                !runRes.signal &&
+                !runRes.error &&
+                !modelUsageReported;
+              if (control.beforeWork && modelUsageReported)
+                console.warn(
+                  "[SILVERMOON_RUNNER_SESSION:control] Usage contradicts the adapter's pre-work error.",
+                );
+              const nativeSession =
+                adapterInfo.source === "builtin" &&
+                adapterInfo.id === "copilot" &&
+                profile;
+              const currentFailure =
+                control.failure ||
+                (resumeAttempted && attempts.length === 0 && !resumed
+                  ? "resume-failed"
+                  : null);
+              const part = noModelCall
+                ? normalizeUsage(
+                    {
+                      input_tokens: 0,
+                      output_tokens: 0,
+                      cache_read_tokens: 0,
+                      billing_units: 0,
+                    },
+                    {
+                      source: "no-model-call",
+                      billingUnit: nativeSession
+                        ? premiumRequests
+                        : usage.billingUnit,
+                    },
+                  )
+                : nativeSession
+                  ? resumeAttempted && attempts.length === 0
+                    ? differenceUsage(claim.priorUsage, control.copilotUsage)
+                    : normalizeUsage(control.copilotUsage?.usage, {
+                        source: "copilot.current-turn",
+                        billingUnit: premiumRequests,
+                      })
+                  : usage;
+              attempts.push({
+                index: attempts.length,
+                outcome: currentFailure
+                  ? "session-error"
+                  : normalExit
+                    ? "exited"
+                    : "failed",
+                reason: currentFailure,
+                sessionReused: resumed,
+                firstOutputMs: control.firstOutputMs ?? null,
+                ...part,
+              });
+              if (control.invalid)
+                console.warn(
+                  "[SILVERMOON_RUNNER_SESSION:control] Invalid adapter session control.",
+                );
+              if (
+                !fatalError &&
+                !drainingForPause &&
+                resumeAttempted &&
+                attempts.length === 1 &&
+                noModelCall &&
+                control.failure &&
+                !diagnostic.stale &&
+                !diagnostic.blocked
+              ) {
+                await withExclusiveLock(
+                  getLedgerLockPath(ledgerDir),
+                  async () => {
+                    const state = loadLedgerState(ledgerDir);
+                    if (
+                      !canRetryWorkerDispatch(
+                        ledgerDir,
+                        state,
+                        preconditions,
+                      ) ||
+                      flight.retryIdentity === null ||
+                      flight.retryIdentity !== dispatchRetryIdentity(pkt) ||
+                      (pkt.objectPathsExpireAt &&
+                        Date.parse(pkt.objectPathsExpireAt) <= Date.now())
+                    )
+                      return;
+                    const workspace = await resolveWorkspaceRuntime(
+                      ledgerDir,
+                      state.tasks.get(pkt.taskId),
+                      {
+                        storage,
+                        projectSlug: state.project.slug,
+                      },
+                    );
+                    if (
+                      workspace.cwd !== pkt.workspace.cwd ||
+                      workspace.resourceLockKey !==
+                        pkt.workspace.resourceLockKey
+                    )
+                      return;
+                    launch(flight, { v: 1, mode: "new" });
+                    retrying = true;
+                  },
+                ).catch(() => {
+                  console.warn(
+                    "[SILVERMOON_RUNNER_SESSION:retry] Cannot verify a safe retry.",
+                  );
+                });
+                if (retrying) continue;
+              }
               let classification = { outcome: null, matchedEvent: null };
               let record;
+              const resetReason = attempts[0].reason ?? claim.reason;
+              const combined = attemptUsage(
+                attempts.map(({ usage, state, source, billingUnit }) => ({
+                  usage,
+                  state,
+                  source,
+                  billingUnit,
+                })),
+              );
               try {
                 classification = await settleWorkerDispatch({
                   ledgerDir,
@@ -372,9 +576,41 @@ export async function runRunnerCli(
                   outcome: classification.outcome,
                   exitCode: runRes.status,
                   signal: runRes.signal,
-                  ...usage,
+                  ...combined,
+                  sessionReused: resumed,
+                  sessionResetReason: resumed ? null : resetReason,
+                  resumeAttempted,
+                  attempts,
+                  firstOutputMs:
+                    attempts.find((attempt) => attempt.firstOutputMs !== null)
+                      ?.firstOutputMs ?? null,
+                  dispatchStartSeq: preconditions.dispatchStartSeq,
+                  launchConfirmed: flight.launchReceipt.recorded,
+                  contextTelemetry: control.contextTelemetry ?? null,
+                  comparable: comparableTokens(
+                    combined,
+                    nativeSession ? true : undefined,
+                  ),
                 });
               }
+              claim.finish?.({
+                sessionId:
+                  classification.outcome === "completed" &&
+                  normalExit &&
+                  !currentFailure
+                    ? control.sessionId
+                    : null,
+                contextTelemetry: control.contextTelemetry,
+                matchedEvent: classification.matchedEvent,
+                failure:
+                  currentFailure === "overflow"
+                    ? "overflow"
+                    : control.contextTelemetry?.compactedByHarness
+                      ? "compacted"
+                      : currentFailure,
+                reused: resumed,
+                copilotUsage: control.copilotUsage,
+              });
               dispatches[ordinal] = {
                 ...record,
                 model: pkt.model,
@@ -390,9 +626,11 @@ export async function runRunnerCli(
             } catch (error) {
               fatalError ??= error;
             } finally {
-              endExecution(dispatchId);
-              inFlight.delete(dispatchId);
-              publish();
+              if (!retrying) {
+                endExecution(dispatchId);
+                inFlight.delete(dispatchId);
+                publish();
+              }
             }
           }
           if (fatalError) {
@@ -406,6 +644,10 @@ export async function runRunnerCli(
           if (completed.length) continue;
           try {
             const state = loadLedgerState(ledgerDir);
+            sessions.prune(
+              state,
+              new Set([...inFlight.values()].map(({ pkt }) => pkt.taskId)),
+            );
             const setting = state.runner.concurrencySetting;
             if (setting && setting.seq > seenSettingSeq) {
               target = setting.value;
@@ -585,27 +827,42 @@ export async function runRunnerCli(
               }
               for (const [index, pkt] of batch.entries()) {
                 const { dispatchId } = pkt;
-                inFlight.set(dispatchId, {
+                const startedAt = performance.now();
+                const claim = sessions.claim(
+                  pkt,
+                  profile,
+                  latest.tasks.get(pkt.taskId),
+                );
+                const flight = {
                   pkt,
                   preconditions: preconditions[index],
                   ordinal: steps++,
-                });
+                  claim,
+                  attempts: [],
+                  launchReceipt: { recorded: false },
+                  startedAt,
+                  retryIdentity: claim.sessionId
+                    ? dispatchRetryIdentity(pkt)
+                    : null,
+                };
+                inFlight.set(dispatchId, flight);
                 launchedIds.add(dispatchId);
-                startDispatch(adapterInfo, pkt, storage, preconditions[index], {
-                  onStarted() {
-                    const { taskId, stageId, role, action } = pkt;
-                    executions.set(dispatchId, {
-                      taskId: String(taskId),
-                      stageId,
-                      role,
-                      action,
-                    });
-                    publishExecutions([...executions.values()]);
-                  },
-                  onEnded: () => endExecution(dispatchId),
-                }).then(
-                  (runRes) => enqueue(dispatchId, { runRes }),
-                  (error) => enqueue(dispatchId, { error }),
+                const instrument =
+                  profile &&
+                  (sessionPolicy.mode !== "off" ||
+                    adapterInfo.source === "builtin");
+                launch(
+                  flight,
+                  claim.sessionId
+                    ? {
+                        v: 1,
+                        mode: "resume",
+                        sessionId: claim.sessionId,
+                        delta: claim.delta,
+                      }
+                    : instrument
+                      ? { v: 1, mode: "new" }
+                      : null,
                 );
               }
               publish();
@@ -643,7 +900,16 @@ export async function runRunnerCli(
               }
             }
           : check,
-        onContention: once ? () => observeContendedRunner(observe) : undefined,
+        onContention: sessionPolicy.resetKey
+          ? () => {
+              throw runnerBlocked(
+                observe(),
+                "session-reset-requires-new-owner",
+              );
+            }
+          : once
+            ? () => observeContendedRunner(observe)
+            : undefined,
         renewIntervalMs: 5_000,
         runnerInfo: () => {
           const state = loadLedgerState(ledgerDir);

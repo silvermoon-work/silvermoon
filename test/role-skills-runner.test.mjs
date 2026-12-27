@@ -9,6 +9,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +18,7 @@ import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { randomUUID } from "node:crypto";
 import {
   addDirective,
   composeDispatchPrompt,
@@ -23,12 +26,20 @@ import {
   createTask,
   defineRole,
   getObjectCacheRoot,
+  getCurrentSegmentPath,
   initProject,
   loadLedgerState,
+  measureStageConvergence,
+  openRunnerSessions,
+  parseSessionPolicy,
+  readEvents,
+  reopenStage,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
+  transact,
 } from "../src/core.mjs";
+import { recordDispatchLaunch } from "../src/dispatch-comparisons.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bin = join(repo, "bin", "silvermoon.mjs");
@@ -59,6 +70,9 @@ async function setup(
     worktree = false,
     invalid = false,
     unique = false,
+    stages = [
+      { id: "work", proposer: "dev", approvers: [], deliverable: "01-work" },
+    ],
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "sm-skills-run-"));
@@ -81,6 +95,18 @@ async function setup(
   );
   const { cid } = await defineRole({ ledgerDir, fromDir: source });
   await setRoleModel({ ledgerDir, role: "dev", harness, model: "test-model" });
+  if (stages.some(({ approvers }) => approvers.includes("qa"))) {
+    const qa = join(root, "qa");
+    mkdirSync(qa);
+    writeFileSync(join(qa, "index.md"), "---\nid: qa\n---\n# qa\n");
+    await defineRole({ ledgerDir, fromDir: qa });
+    await setRoleModel({
+      ledgerDir,
+      role: "qa",
+      harness,
+      model: "test-model",
+    });
+  }
   let workspace;
   if (worktree) {
     const path = join(root, "worktree-source");
@@ -109,9 +135,7 @@ async function setup(
     ledgerDir,
     title: "Test Runner",
     towerJson: {
-      stages: [
-        { id: "work", proposer: "dev", approvers: [], deliverable: "01-work" },
-      ],
+      stages,
     },
     workspace,
     activate: true,
@@ -365,7 +389,7 @@ else console.log(JSON.stringify({ args, stdin: readFileSync(0, "utf8") }));`,
   },
 );
 
-function runnerEnv(root, script) {
+function runnerEnv(root, script, sessionProtocol) {
   const home = join(root, "home");
   const adapter = join(root, "adapter.mjs");
   mkdirSync(home);
@@ -373,11 +397,793 @@ function runnerEnv(root, script) {
   writeFileSync(
     join(home, "config.json"),
     JSON.stringify({
-      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+      adapters: {
+        mock: {
+          executable: process.execPath,
+          args: [adapter],
+          sessionProtocol,
+        },
+      },
     }),
   );
   return { ...process.env, SILVERMOON_HOME: home };
 }
+
+test("role sessions retain fixes and review findings across ordinary reopen and healthy stage transitions", async (t) => {
+  const { root, ledgerDir, task } = await setup(t, {
+    harness: "mock",
+    stages: [
+      {
+        id: "work",
+        proposer: "dev",
+        approvers: ["qa"],
+        deliverable: "01-work",
+      },
+      {
+        id: "next",
+        proposer: "dev",
+        approvers: ["qa"],
+        deliverable: "02-next",
+      },
+    ],
+  });
+  const captures = join(root, "observations.jsonl");
+  const env = {
+    ...runnerEnv(
+      root,
+      `
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { composeDispatchPrompt } from ${JSON.stringify(coreUrl)};
+const pkt = JSON.parse(readFileSync(0, "utf8"));
+const { session, dispatchId, role, taskId, stageId } = pkt;
+const prompt = composeDispatchPrompt(pkt);
+const resume = session?.mode === "resume";
+const emit = (fields) => writeFileSync(4, JSON.stringify({ v:1, dispatchId, ...fields })+"\\n");
+appendFileSync(${JSON.stringify(captures)}, JSON.stringify({ dispatchId, role, stageId, mode:session?.mode, prompt })+"\\n");
+const run = (command, args, input) => spawnSync(process.execPath, [
+  pkt.cliPath,"worker","--as",role,"--ledger",pkt.ledgerDir,command,
+  "--task",taskId,"--stage",stageId,...args,"--json"
+], {encoding:"utf8", input});
+const ok = (res) => {
+  assert.equal(res.status,0,res.stderr || res.stdout);
+  return JSON.parse(res.stdout);
+};
+assert.equal(process.env.SILVERMOON_DISPATCH_ID, dispatchId);
+assert.equal(process.env.SILVERMOON_EXPECTED_PROPOSAL_ID, String(pkt.expectedProposalId));
+const sessionId = session.sessionId ?? randomUUID();
+const historyPath = join(${JSON.stringify(root)}, sessionId + ".json");
+const history = resume ? JSON.parse(readFileSync(historyPath,"utf8")) : {role};
+assert.equal(history.role, role);
+emit({kind:"session", state:resume?"resumed":"created", sessionId});
+emit({kind:"first-output"});
+if (pkt.action === "review") {
+  const text = readFileSync(join(pkt.currentDeliverablePath,"index.md"),"utf8");
+  if (stageId === "next") {
+    assert.deepEqual(history.findings, []);
+    assert.match(text,/B1 fixed; B2 fixed/);
+    ok(run("approve-stage",["--proposal",String(pkt.expectedProposalId)]));
+  } else {
+    const old = history.findings ?? ["B1", "B2"];
+    if (history.proposal) {
+      const stale = run("approve-stage",["--proposal",String(history.proposal)]);
+      assert.notEqual(stale.status,0);
+      assert.match(stale.stderr + stale.stdout,/STALE_DISPATCH|INVALID_PROPOSAL/);
+    }
+    const resolved = old.filter((id) => text.includes(id + " fixed"));
+    const remaining = old.filter((id) => !resolved.includes(id) && id !== "R1");
+    if (text.includes("R1 regression")) remaining.push("R1");
+    const findings = "Verified fixes: " + resolved.join(", ") + "; open: " + remaining.join(", ");
+    const args = ["--proposal",String(pkt.expectedProposalId)];
+    if (remaining.length) ok(run("reject-stage",[...args,"--reason","-"],findings));
+    else ok(run("approve-stage",[...args,"--comment","-"],findings));
+    history.findings = remaining;
+    history.proposal = pkt.expectedProposalId;
+  }
+} else {
+  const { draftDir } = ok(run("prepare-draft",[]));
+  const fixed = history.fixed ?? [];
+  let suffix = "";
+  if (stageId === "work" && resume) {
+    if (!fixed.includes("B1")) {
+      assert.match(prompt,/open: B1, B2/);
+      fixed.push("B1");
+    } else if (!fixed.includes("B2")) {
+      assert.match(prompt,/open: B2/);
+      fixed.push("B2");
+      suffix = "; R1 regression";
+    } else {
+      assert.match(prompt,/open: R1/);
+      fixed.push("R1");
+    }
+  }
+  if (stageId === "next") {
+    assert.deepEqual(fixed, ["B1","B2","R1"]);
+    assert.equal(typeof pkt.expectedUpstreamConsensusId, "number");
+  }
+  history.fixed = fixed;
+  const content = fixed.map((id) => id + " fixed").join("; ") + suffix || "Initial proposal";
+  writeFileSync(join(draftDir,"deliverable","index.md"),content);
+  const draftNote = join(draftDir,"context","draft.md");
+  writeFileSync(draftNote,"Verified work: " + content);
+  ok(run("propose-stage",["--from",join(draftDir,"deliverable"),"--summary",content]));
+  ok(run("commit-context",["--from",draftDir,"--cleanup"]));
+}
+writeFileSync(historyPath, JSON.stringify(history));
+console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
+`,
+      1,
+    ),
+    LOCALAPPDATA: join(root, "local"),
+    XDG_STATE_HOME: join(root, "local"),
+    IPAB_EVAL_RUN_ID: "session-regression",
+  };
+  const runner = (...extra) =>
+    JSON.parse(
+      success(
+        run(
+          process.execPath,
+          [
+            bin,
+            "run",
+            "--ledger",
+            ledgerDir,
+            "--adapter",
+            "mock",
+            "--max-rejections",
+            "2",
+            "--max-steps",
+            "1",
+            "--json",
+            ...extra,
+          ],
+          { env },
+        ),
+      ),
+    );
+  const step = (...extra) => runner(...extra).dispatches[0];
+  const eventFor = (row) =>
+    readEvents(ledgerDir).find(({ seq }) => seq === row.matchedEvent.seq);
+  const one = step();
+  const reject = step();
+  assert.equal(one.sessionResetReason, "no-local-session");
+  assert.equal(reject.sessionResetReason, "no-local-session");
+  assert.equal(
+    eventFor(reject).payload.reason,
+    "Verified fixes: ; open: B1, B2",
+  );
+  const partial = step();
+  const partialReview = step();
+  assert.equal(
+    eventFor(partialReview).payload.reason,
+    "Verified fixes: B1; open: B2",
+  );
+  assert.deepEqual(runner().dispatches, []);
+  await reopenStage({
+    ledgerDir,
+    taskId: task.id,
+    stageId: "work",
+    reason: "Finish B2 without losing B1.",
+  });
+  const repropose = step();
+  const review = step();
+  assert.equal(eventFor(review).payload.reason, "Verified fixes: B2; open: R1");
+  await reopenStage({
+    ledgerDir,
+    taskId: task.id,
+    stageId: "work",
+    reason: "Fix R1 without undoing B1 or B2.",
+  });
+  const resolveRegression = step();
+  const approval = step();
+  const nextProposal = step();
+  for (const row of [
+    partial,
+    partialReview,
+    repropose,
+    review,
+    resolveRegression,
+    approval,
+    nextProposal,
+  ]) {
+    assert.equal(row.outcome, "completed");
+    assert.equal(row.sessionReused, true);
+    assert.equal(row.sessionResetReason, null);
+  }
+  assert.match(
+    eventFor(approval).payload.comment,
+    /Verified fixes: R1; open: $/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify([one, reject, repropose, review, nextProposal]),
+    /sessionId|copilotUsage/,
+  );
+  const observations = readFileSync(captures, "utf8")
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(
+    observations.map(({ mode }) => mode),
+    ["new", "new", ...Array(7).fill("resume")],
+  );
+  const [, , hotProposal, , reopenedProposal, hotReview] = observations;
+  assert.match(
+    hotProposal.prompt,
+    /^These instructions and authorizations replace all prior/,
+  );
+  assert.match(
+    hotProposal.prompt,
+    new RegExp(
+      `expectedProposalId=${one.matchedEvent.seq}, expectedUpstreamConsensusId=null`,
+    ),
+  );
+  assert.match(reopenedProposal.prompt, /expectedProposalId=null/);
+  assert.match(hotProposal.prompt, /open: B1, B2/);
+  assert.doesNotMatch(hotProposal.prompt, /Tower Roadmap/);
+  assert.match(
+    hotReview.prompt,
+    new RegExp(`--proposal ${repropose.matchedEvent.seq}`),
+  );
+  const events = readEvents(ledgerDir);
+  assert.equal(
+    events.filter(
+      (event) => event.payload.dispatchId === nextProposal.dispatchId,
+    ).length,
+    1,
+  );
+  const convergence = measureStageConvergence(
+    [...events, ...events],
+    [
+      one,
+      reject,
+      partial,
+      partialReview,
+      repropose,
+      review,
+      resolveRegression,
+      approval,
+      nextProposal,
+    ],
+  );
+  assert.deepEqual(
+    convergence.map(({ stageId, rejections, reworkRounds, status }) => [
+      stageId,
+      rejections,
+      reworkRounds,
+      status,
+    ]),
+    [
+      ["work", 3, 3, "passed"],
+      ["next", 0, 0, "unpassed"],
+    ],
+  );
+  const slots = join(env.LOCALAPPDATA, "silvermoon", "runner-sessions", "v1");
+  const fileNames = () =>
+    readdirSync(slots).filter((name) => name.endsWith(".json"));
+  const before = fileNames().map((name) =>
+    readFileSync(join(slots, name), "utf8"),
+  );
+  assert.equal(before.length, 2);
+  const reset = ["--reset-session", `${task.id}:qa`];
+  assert.equal(runner(...reset, "--dry-run").dryRun, true);
+  assert.deepEqual(
+    fileNames().map((name) => readFileSync(join(slots, name), "utf8")),
+    before,
+  );
+  const nextReview = step();
+  assert.equal(nextReview.sessionReused, true);
+  assert.equal(nextReview.outcome, "completed");
+  assert.deepEqual(fileNames(), []);
+});
+
+test("Runner explicitly resets one role without applying a dry-run reset", async (t) => {
+  const { root, ledgerDir, task } = await setup(t, { harness: "mock" });
+  const env = {
+    ...runnerEnv(root, "const unused = process.stdin.resume();", 1),
+    LOCALAPPDATA: join(root, "local"),
+    XDG_STATE_HOME: join(root, "local"),
+  };
+  const reset = ["--reset-session", `${task.id}:dev`];
+  const runner = (...extra) =>
+    JSON.parse(
+      success(
+        run(
+          process.execPath,
+          [
+            bin,
+            "run",
+            "--ledger",
+            ledgerDir,
+            "--adapter",
+            "mock",
+            "--json",
+            ...extra,
+          ],
+          { env },
+        ),
+      ),
+    );
+  assert.equal(runner(...reset, "--dry-run").dryRun, true);
+  assert.equal(existsSync(env.LOCALAPPDATA), false);
+  const final = runner(...reset).dispatches[0];
+  assert.equal(final.sessionResetReason, "explicit");
+  assert.equal(final.sessionReused, false);
+});
+
+test("local index rejects corrupt baselines, unresolved launches and changed owners or ledger anchors", async (t) => {
+  const { root, ledgerDir, task: created } = await setup(t);
+  const task = loadLedgerState(ledgerDir).tasks.get(created.id);
+  const local = join(root, "local");
+  for (const key of ["LOCALAPPDATA", "XDG_STATE_HOME"]) {
+    const original = process.env[key];
+    process.env[key] = local;
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
+  const slots = join(local, "silvermoon", "runner-sessions", "v1");
+  const profile = ["fixture"];
+  const policy = parseSessionPolicy({});
+  const storage = resolveStorage({
+    homeDir: join(root, "home"),
+    ledgerOption: ledgerDir,
+  });
+  const open = (options = policy, path = ledgerDir) =>
+    openRunnerSessions({
+      ledgerDir: path,
+      storage,
+      state: loadLedgerState(path),
+      policy: options,
+    });
+  const pkt = {
+    ledgerDir,
+    taskId: task.id,
+    role: "dev",
+    stageId: "work",
+    action: "propose",
+    dispatchId: `dsp_${randomUUID()}`,
+    harness: "copilot",
+    model: "test-model",
+    roleCid: "role-cid",
+    workspace: { cwd: ledgerDir },
+    activeDirectives: [{ id: "dir-1", text: "Keep the original directive" }],
+  };
+  const publish = async (packet, owner) => {
+    const {
+      events: [matchedEvent],
+    } = await transact(ledgerDir, () => ({
+      events: [
+        {
+          type: "stage.proposed",
+          actor: "dev",
+          payload: {
+            taskId: packet.taskId,
+            stageId: packet.stageId,
+            dispatchId: packet.dispatchId,
+            artifactCid: "index-fixture",
+            proposer: packet.role,
+          },
+        },
+      ],
+    }));
+    owner.finish({ sessionId, matchedEvent });
+    return matchedEvent;
+  };
+  const sessionId = randomUUID();
+  const segment = getCurrentSegmentPath(ledgerDir);
+  const preAnchor = readFileSync(segment);
+  const cold = open().claim(pkt, profile, task);
+  assert.equal(cold.reason, "no-local-session");
+  const slot = join(
+    slots,
+    readdirSync(slots).find((name) => name.endsWith(".json")),
+  );
+  const read = () => JSON.parse(readFileSync(slot, "utf8"));
+  const write = (value) => writeFileSync(slot, JSON.stringify(value));
+  assert.deepEqual(Object.keys(read()).sort(), [
+    "generation",
+    "key",
+    "kind",
+    "v",
+  ]);
+  const anchor = await publish(pkt, cold);
+  const ready = read();
+  assert.equal(ready.kind, "ready");
+  assert.equal(open().claim(pkt, profile, task).sessionId, sessionId);
+  assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+  write({ ...ready, turnCount: 3 });
+  const near = open({ ...policy, maxDispatches: 4 }).claim(
+    { ...pkt, latestReopen: { reason: "Finish rework" } },
+    profile,
+    task,
+  );
+  assert.equal(near.sessionId, sessionId);
+  assert.equal(near.delta.nearLimit, true);
+  write({ ...ready, turnCount: 4 });
+  assert.equal(
+    open({ ...policy, maxDispatches: 4 }).claim(pkt, profile, task).reason,
+    "max-dispatches",
+  );
+  write(ready);
+  assert.equal(
+    open({ ...policy, maxDispatches: 1 }).claim(pkt, profile, task).reason,
+    "max-dispatches",
+  );
+  for (const mutate of [
+    (entry) => {
+      entry.baseline.directives = [];
+    },
+    (entry) => {
+      entry.baseline.directives.push("dir-1");
+    },
+    (entry) => {
+      entry.baseline.directiveDigests = [];
+    },
+    (entry) => {
+      entry.baseline.directiveDigests["dir-1"] = [
+        ready.baseline.directiveDigests["dir-1"],
+      ];
+    },
+    (entry) => {
+      entry.baseline.directiveDigests = {
+        "dir-2": ready.baseline.directiveDigests["dir-1"],
+      };
+    },
+    (entry) => {
+      delete entry.baseline.contract;
+    },
+  ]) {
+    const changed = structuredClone(ready);
+    mutate(changed);
+    write(changed);
+    const claim = open().claim(pkt, profile, task);
+    assert.equal(claim.reason, "invalid-state");
+    assert.equal(claim.sessionId, undefined);
+    assert.match(
+      composeDispatchPrompt({ ...pkt, session: { mode: "new" } }),
+      /Keep the original directive/,
+    );
+  }
+  for (const contents of ["null", "{", "x".repeat(65_537)]) {
+    writeFileSync(slot, contents);
+    assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+  }
+  write(ready);
+  const first = open().claim(pkt, profile, task);
+  assert.equal(first.sessionId, sessionId);
+  const firstGeneration = read().generation;
+  const second = open().claim(pkt, profile, task);
+  assert.equal(second.reason, "invalid-state");
+  const secondOwner = read();
+  assert.notEqual(secondOwner.generation, firstGeneration);
+  first.finish({ sessionId, matchedEvent: anchor, reused: true });
+  assert.deepEqual(read(), secondOwner);
+
+  for (const [changed, reason] of [
+    [{ model: "changed" }, "model-changed"],
+    [{ roleCid: "changed" }, "role-changed"],
+    [{ workspace: { cwd: join(root, "source") } }, "workspace-changed"],
+    [{ harness: "codex" }, "harness-changed"],
+  ]) {
+    write(ready);
+    assert.equal(
+      open().claim({ ...pkt, ...changed }, profile, task).reason,
+      reason,
+    );
+  }
+  write(ready);
+  assert.equal(
+    open().claim({ ...pkt, harness: "codex" }, null, task).reason,
+    "unsupported",
+  );
+  assert.equal(open().claim(pkt, profile, task).reason, "harness-changed");
+  write(ready);
+  assert.equal(
+    open({ ...policy, mode: "off" }).claim(pkt, profile, task).reason,
+    "disabled",
+  );
+  assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+
+  write(ready);
+  const ledgerBytes = readFileSync(segment);
+  writeFileSync(segment, preAnchor);
+  assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+  writeFileSync(segment, ledgerBytes);
+  write(ready);
+  recordDispatchLaunch({
+    ...pkt,
+    inputs: [],
+    eventWatermark: anchor.seq,
+    dispatchId: `dsp_${randomUUID()}`,
+  });
+  assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+
+  const otherCreated = await createTask({
+    ledgerDir,
+    title: "Other task",
+    activate: true,
+    towerJson: {
+      stages: [
+        { id: "work", proposer: "dev", approvers: [], deliverable: "01-work" },
+      ],
+    },
+  });
+  const other = loadLedgerState(ledgerDir).tasks.get(otherCreated.id);
+  const otherPkt = {
+    ...pkt,
+    taskId: other.id,
+    dispatchId: `dsp_${randomUUID()}`,
+  };
+  const otherOwner = open().claim(otherPkt, profile, other);
+  assert.equal(otherOwner.reason, "no-local-session");
+  await publish(otherPkt, otherOwner);
+  assert.equal(open().claim(otherPkt, profile, other).reason, "invalid-state");
+  assert.equal(
+    open().claim({ ...pkt, role: "qa" }, profile, task).reason,
+    "no-local-session",
+  );
+
+  renameSync(ledgerDir, join(root, "other-ledger"));
+  await initProject({
+    ledgerDir,
+    slug: "skills-run",
+    goal: "Different project",
+  });
+  assert.equal(open().claim(pkt, profile, task).reason, "no-local-session");
+  const external = join(root, "external");
+  mkdirSync(external);
+  renameSync(slots, join(local, "original-slot-directory"));
+  symlinkSync(external, slots, win ? "junction" : "dir");
+  assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
+  assert.deepEqual(readdirSync(external), []);
+});
+
+test("Runner retries only proven pre-work failures and reconciles cold notes with current reviews", async (t) => {
+  for (const scenario of [
+    "missing",
+    "double-failure",
+    "usage",
+    "context",
+    "wiki",
+    "pause",
+    "seq",
+    "after-work",
+    "after-submit",
+    "compacted",
+    "damaged-note",
+    "migrated",
+  ]) {
+    await t.test(scenario, async (t) => {
+      const { root, ledgerDir, task } = await setup(t, {
+        harness: "mock",
+        stages: [
+          {
+            id: "work",
+            proposer: "dev",
+            approvers: ["qa"],
+            deliverable: "01-work",
+          },
+        ],
+      });
+      const trigger = join(root, "scenario");
+      const env = {
+        ...runnerEnv(
+          root,
+          `
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { addDirective, composeDispatchPrompt, pauseRunner } from ${JSON.stringify(coreUrl)};
+const pkt = JSON.parse(readFileSync(0, "utf8"));
+const trigger = ${JSON.stringify(trigger)};
+const fault = existsSync(trigger) && readFileSync(trigger,"utf8");
+const hot = pkt.session?.mode === "resume";
+const emit = (fields) => writeFileSync(4, JSON.stringify({v:1, dispatchId:pkt.dispatchId,...fields})+"\\n");
+const worker = (cmd, args = [], input) => {
+  const res = spawnSync(process.execPath, [pkt.cliPath,"worker","--as",pkt.role,"--ledger",pkt.ledgerDir,
+    cmd,"--task",pkt.taskId,"--stage",pkt.stageId,...args,"--json"],{encoding:"utf8",input});
+  assert.equal(res.status,0,res.stderr || res.stdout);
+  return JSON.parse(res.stdout);
+};
+const usage = () => console.log("SILVERMOON_USAGE " + JSON.stringify({
+  dispatchId:pkt.dispatchId, billingUnit:"requests",
+  usage:{input_tokens:12, output_tokens:10, cache_read_tokens:2, billing_units:1}
+}));
+const confirm = () => emit({kind:"session",state:hot?"resumed":"created",sessionId:pkt.session.sessionId??randomUUID()});
+const saveNote = (draftDir,text) => {
+  writeFileSync(join(draftDir,"context","draft.md"),text);
+  worker("commit-context",["--from",draftDir]);
+};
+if (pkt.role === "qa") {
+  confirm();
+  worker("reject-stage",["--proposal",String(pkt.expectedProposalId),"--reason","-"],"Needs follow-up");
+} else if ((hot && ["missing","double-failure","usage","context","wiki","pause","seq","after-work","damaged-note"].includes(fault)) ||
+           (!hot && fault === "double-failure")) {
+  if (fault === "usage" || fault === "after-work") usage();
+  if (fault === "after-work") {
+    confirm();
+    emit({kind:"error",code:"overflow",beforeWork:false});
+  } else {
+    if (fault === "context") {
+      const {draftDir} = worker("prepare-draft");
+      saveNote(draftDir,"A context side effect");
+    }
+    if (fault === "wiki") {
+      const draft = worker("prepare-wiki-draft");
+      writeFileSync(join(draft.draftDir,"index.md"),"A wiki side effect");
+      worker("update-wiki",["--from",draft.draftDir,"--expected-cid",draft.baseCid,"--summary","Wiki fixture"]);
+    }
+    if (fault === "pause") await pauseRunner({ledgerDir:pkt.ledgerDir,reason:"Fixture pause"});
+    if (fault === "seq") await addDirective({ledgerDir:pkt.ledgerDir,taskId:pkt.taskId,text:"Concurrent instruction"});
+    emit({kind:"error",code:fault==="double-failure" && !hot?"resume-failed":"missing",beforeWork:true});
+  }
+  process.exitCode = 7;
+} else {
+  confirm();
+  const {draftDir,deliverableDir} = worker("prepare-draft");
+  let content = "Initial decision";
+  if (fault && !hot) {
+    assert.match(composeDispatchPrompt(pkt),/Current ledger and dispatch override stale notes/);
+    const stage = worker("show-task").task.stages.find(({stageId}) => stageId === pkt.stageId);
+    const proposal = stage.proposals.at(-1);
+    const decision = stage.reviews.filter(({proposalId}) => proposalId === proposal.proposalId).at(-1).decision;
+    let note = "";
+    if (existsSync(pkt.contextPath)) {
+      try {
+        note = new TextDecoder("utf-8",{fatal:true}).decode(readFileSync(pkt.contextPath));
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        console.error("Damaged role context note");
+      }
+    }
+    const fields = Object.fromEntries(note.split("\\n").filter(Boolean).map((row) => row.split("=")));
+    content = JSON.stringify({
+      proposalId:proposal.proposalId,
+      decision:fields.proposalDecision === decision ? fields.proposalDecision : decision,
+      retainedDecision:fields.designDecision ?? null,
+      resolvedFeedback:fields.unresolved?.split(",") ?? [],
+      evidence:fields.evidence ?? null,
+    });
+  }
+  writeFileSync(join(deliverableDir,"index.md"),content);
+  worker("propose-stage",["--from",deliverableDir,"--summary",content]);
+  if (!fault) saveNote(draftDir,"proposalDecision=approved\\ndesignDecision=D1\\nunresolved=F1,F2\\nevidence="+
+    worker("show-task").task.stages[0].proposals.at(-1).artifactCid);
+  if (hot && fault === "after-submit") {
+    emit({kind:"error",code:"overflow",beforeWork:false});
+    process.exitCode = 7;
+  }
+  if (hot && fault === "compacted")
+    emit({kind:"context",contextTelemetry:{compactedByHarness:true,contextWindow:0}});
+  usage();
+}
+`,
+          1,
+        ),
+        LOCALAPPDATA: join(root, "local"),
+        XDG_STATE_HOME: join(root, "local"),
+      };
+      const runStep = () => {
+        const res = run(
+          process.execPath,
+          [
+            bin,
+            "run",
+            "--ledger",
+            ledgerDir,
+            "--adapter",
+            "mock",
+            "--max-steps",
+            "1",
+            "--json",
+          ],
+          { env },
+        );
+        const output = JSON.parse(success(res));
+        usageFiles(ledgerDir, output);
+        assert.equal(output.dispatches.length, 1, res.stderr);
+        return { ...output.dispatches[0], stderr: res.stderr };
+      };
+      const first = runStep();
+      assert.equal(first.outcome, "completed");
+      const rejected = runStep();
+      assert.equal(rejected.matchedEvent.type, "stage.rejected");
+      const note = join(ledgerDir, "tasks", task.id, "context", "dev.md");
+      if (scenario === "damaged-note") writeFileSync(note, Buffer.from([0xff]));
+      if (scenario === "migrated") {
+        env.LOCALAPPDATA = join(root, "other-local");
+        env.XDG_STATE_HOME = env.LOCALAPPDATA;
+      }
+      writeFileSync(trigger, scenario);
+      const row = runStep();
+      const retries = ["missing", "double-failure", "damaged-note"].includes(
+        scenario,
+      );
+      assert.equal(row.attempts.length, retries ? 2 : 1);
+      assert.equal(row.resumeAttempted, scenario !== "migrated");
+      const results = readEvents(ledgerDir).filter(
+        ({ payload }) => payload.dispatchId === row.dispatchId,
+      );
+      assert.equal(results.length, scenario === "seq" ? 0 : 1);
+      if (
+        [
+          "missing",
+          "migrated",
+          "damaged-note",
+          "compacted",
+          "after-submit",
+        ].includes(scenario)
+      ) {
+        assert.equal(row.outcome, "completed");
+        assert.equal(results[0].type, "stage.proposed");
+        if (["missing", "migrated", "damaged-note"].includes(scenario)) {
+          const damaged = scenario === "damaged-note";
+          assert.deepEqual(JSON.parse(results[0].payload.summary), {
+            proposalId: first.matchedEvent.seq,
+            decision: "rejected",
+            retainedDecision: damaged ? null : "D1",
+            resolvedFeedback: damaged ? [] : ["F1", "F2"],
+            evidence: damaged
+              ? null
+              : readEvents(ledgerDir).find(
+                  ({ seq }) => seq === first.matchedEvent.seq,
+                ).payload.artifactCid,
+          });
+          assert.equal(row.sessionReused, false);
+          assert.equal(
+            row.sessionResetReason,
+            retries ? "session-missing" : "no-local-session",
+          );
+          assert.equal(row.usage.billing_units, 1);
+          if (retries) assert.equal(row.attempts[0].source, "no-model-call");
+        } else {
+          assert.equal(row.sessionReused, true);
+          runStep();
+          const next = runStep();
+          assert.equal(next.sessionReused, false);
+          assert.equal(
+            next.sessionResetReason,
+            scenario === "compacted" ? "compacted" : "overflow",
+          );
+        }
+      } else if (scenario === "seq") {
+        assert.equal(row.outcome, "stale");
+      } else {
+        assert.equal(row.outcome, "failed");
+        assert.equal(results[0].type, "stage.dispatch.failed");
+      }
+      if (scenario === "usage") {
+        assert.match(row.stderr, /Usage contradicts/);
+        assert.equal(row.usage.output_tokens, 10);
+        assert.equal(row.usage.billing_units, 1);
+      }
+      if (scenario === "context")
+        assert.equal(readFileSync(note, "utf8"), "A context side effect");
+      if (scenario === "wiki")
+        assert.ok(
+          readEvents(ledgerDir).some(({ type }) => type === "wiki.updated"),
+        );
+      if (scenario === "pause")
+        assert.equal(loadLedgerState(ledgerDir).runner.paused, true);
+      if (scenario === "seq")
+        assert.ok(
+          readEvents(ledgerDir).some(({ type }) => type === "directive.added"),
+        );
+      if (scenario === "double-failure")
+        assert.equal(row.attempts[1].reason, "resume-failed");
+      assert.equal(
+        existsSync(join(ledgerDir, "tasks", task.id, ".active-dispatch.json")),
+        false,
+      );
+    });
+  }
+});
 
 test("Runner forwards only schema-valid skill diagnostics after a successful dispatch", async (t) => {
   const { root, ledgerDir, cid } = await setup(t, {
