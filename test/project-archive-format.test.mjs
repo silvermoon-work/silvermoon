@@ -177,6 +177,7 @@ test("rejects valid gzip and member digests with unsafe manifest slugs or member
     "space ",
     "e\u0301",
     ".runner.lock",
+    ".runner-executions.json",
     ".ledger.lock",
     ".ledger.lock.flock",
     "snapshots",

@@ -55,6 +55,7 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
     "paused": false,
     "diagnostic": null
   },
+  "executions": [],
   "gateScope": { "adapter": null, "modelChecks": "unknown" },
   "tasks": [
     {
@@ -144,6 +145,43 @@ Runner 状态可为
 实例计入确认运行。`diagnostic` 为 `null` 或固定诊断码；异常不是节点离线。
 锁是同次请求的本机观测，不是启动许可，也不是与账本跨文件原子更新。
 
+`executions` 是同次请求确认的在途派发完整集合，不是任务状态或占槽计数。
+有在途 Worker 时，示例字段如下（快照摘录）：
+
+```json
+{
+  "executions": [
+    {
+      "taskId": "52",
+      "stageId": "design",
+      "role": "arch",
+      "action": "propose"
+    },
+    {
+      "taskId": "7",
+      "stageId": "implementation",
+      "role": "qa",
+      "action": "review"
+    }
+  ]
+}
+```
+
+每次派发一项，按 `taskId`、`stageId`、`role`、`action` 依次作字符串升序排序，
+保留重复项。`taskId` 是正十进制字符串，按端点、`slug`、`historyId` 隔离后与
+`tasks[].id`
+关联。阶段和角色是派发时的值，不用当前塔覆盖；若暂时找不到对应任务，
+不要自行造任务。
+
+- 数组中至少一项即确认该任务在途；确认数组中最后一项消失表示不再执行，
+  不代表成功。`[]` 确认无在途；缺席的 `active`
+  任务不一定在等槽，也可能在等审批。
+- Runner 确认适配器启动后才加入（内置适配器回执；自定义适配器已接收派发包），
+  进程退出即移除，不等槽位释放。暂停或缩容不移除仍在执行的 Worker。
+- `null`
+  表示无法确认（如旧 Runner、锁过期或观测损坏），撤销确认标记而非确认结束。
+  字段缺失表示旧版 v2 服务不支持；`503` 或 `404` 也不得当作 `[]`。
+
 门禁是项目调度视角，不受 UI 筛选或并发槽限制。仅 `user-approval` 计审批红点；
 `worker-blocked`、`dispatch-stalled`、`child-awaiting-activation`、
 `missing-role-model`、`max-rejections`、`no-active-tasks` 另行展示。空项目
@@ -202,6 +240,12 @@ data: {"slug":"demo","seq":3,"historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86",
 event: gates
 data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestSeq":3}
 
+event: execution
+data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestSeq":3,"taskIds":["52"],"known":true}
+
+event: execution
+data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestSeq":3,"taskIds":["7"],"known":false}
+
 : keepalive
 ```
 
@@ -213,6 +257,14 @@ data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestS
 调度或网络延迟；客户端超时建议留两周期以上余量。慢连接可能主动断开，不提供
 `Last-Event-ID` 重播。
 
+`execution` 使整个项目的执行视图失效，不是补丁。`known` 仅表示新采样是数组还是
+未知；`taskIds` 是去重、按字符串排序的受影响 ID 提示，可为超集或空数组；完整帧
+会超过 8 KiB 时用 `taskIds:null`，表示复核整个项目。`execution` 不带 SSE `id`，
+不推进 `latestSeq`、历史游标或 `recentEvents`；同水位的多帧不能按 seq 去重。
+旧 v2 客户端可忽略未知字段和命名事件。健康本机上，稳定变化自启动确认、首次退出或
+失信可检测起通常在 1 秒内可读且写出通知；仅靠租约过期时为最后续租后 60 秒加
+1 秒。不包含网络、客户端重读及渲染，不保证捕获两次采样间完整消失的短态。
+
 每个端点独立订阅。`: ready` 是订阅就绪而非历史边界；此后读目录和各项目状态，
 请求期间有通知就标脏并重读。首次用 `recentEvents` 与 `latestSeq` 建基线；
 重连用前一次的**连续消费**游标分页追到至少新快照水位，不先把游标改成新水位。
@@ -220,6 +272,12 @@ data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestS
 源失败时标记过期、从实时合计排除；成功快照整组替换任务/门禁，不累加计数。
 筛选仅影响展开视图。原生浏览器 `EventSource` 无法自定义鉴权头，带凭据请
 使用 `curl -N` 或能设置该头的 `fetch` 流客户端。
+
+执行视图按项目单飞重读：收到 `execution` 立即撤销旧确认并标脏；读中再收到通知，
+完成后再读，避免安装已失效的结果。断线、心跳超时或项目/目录不可用时，从失效起
+将执行态标为未知，不能保留旧确认或当作无在途。重连等 `: ready` 后重读，恢复/
+换代也重建基线；丢弃旧连接代次的响应。临时 HTTP 失败保持未知并退避重试，直到取得
+新成功快照才整组替换。只有账本历史使用原游标补齐，执行态不回放。
 
 错误是 `{"ok":false,"error":{"code":"…"}}`：`400 INVALID_REQUEST`（路径或
 查询参数、framing 无效）、`401 UNAUTHORIZED`（凭据缺失或错误）、`403 FORBIDDEN`

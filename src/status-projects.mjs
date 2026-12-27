@@ -14,7 +14,7 @@ import {
 } from "./events.mjs";
 import { guardProjectAccess, RESTORE_MARKER } from "./project-maintenance.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
-import { inspectRunner } from "./runner-status.mjs";
+import { inspectRunnerExecutions } from "./runner-status.mjs";
 import {
   HISTORY_WINDOW,
   projectStatusGates,
@@ -162,7 +162,7 @@ function sampleStatusProject(
     (afterSeq === undefined || afterSeq >= entry.latestSeq - HISTORY_WINDOW)
   ) {
     observation = sampleRunner(path, entry.pauseState);
-    if (entry.gateScope.adapter !== runnerAdapter(observation))
+    if (entry.gateScope.adapter !== runnerAdapter(observation.runner))
       observation = undefined;
   }
   if (!observation) {
@@ -186,7 +186,7 @@ function sampleStatusProject(
       throw new Error("Ledger head moved backwards.");
     const pauseState = { paused: state.runner.paused };
     observation = sampleRunner(path, pauseState);
-    const gates = projectStatusGates(raw, runnerAdapter(observation));
+    const gates = projectStatusGates(raw, runnerAdapter(observation.runner));
     entry = {
       ...projectStatusTasks(raw, completed),
       ...gates,
@@ -204,7 +204,8 @@ function sampleStatusProject(
     };
     if (afterSeq !== undefined) delta = summaries.slice(afterSeq);
   }
-  const { status, running, paused, diagnostic, pid, startedAt } = observation;
+  const { runner, executions, executionKey } = observation;
+  const { status, running, paused, diagnostic, pid, startedAt } = runner;
   check();
   checkIdentity();
   return {
@@ -217,6 +218,8 @@ function sampleStatusProject(
             Math.max(0, afterSeq - (entry.latestSeq - entry.history.length)),
           )),
     runner: { status, running, paused, diagnostic },
+    executions,
+    executionKey,
     runnerKey: JSON.stringify([
       status,
       running,
@@ -229,10 +232,14 @@ function sampleStatusProject(
   };
 }
 
-export function createStatusProjects(
-  projectsDir,
-  sampleRunner = inspectRunner,
-) {
+export function createStatusProjects(projectsDir, sampleRunner) {
+  const observe = sampleRunner
+    ? (path, pause) => {
+        const runner = sampleRunner(path, pause);
+        const executions = runner.status === "stopped" ? [] : null;
+        return { runner, executions, executionKey: JSON.stringify(executions) };
+      }
+    : inspectRunnerExecutions;
   const entries = new Map();
   const pinned = new Set();
   function trim() {
@@ -269,7 +276,7 @@ export function createStatusProjects(
       const sampled = sampleStatusProject(
         project,
         previous?.identity === project.identity ? previous : null,
-        { dirty, afterSeq, sampleRunner },
+        { dirty, afterSeq, sampleRunner: observe },
       );
       entries.delete(project.slug);
       entries.set(project.slug, sampled.entry);

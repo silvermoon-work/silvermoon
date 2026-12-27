@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import {
+import { ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -10,6 +12,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { ServerResponse } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -31,6 +35,9 @@ import {
   withExclusiveLock,
   withOsMutex,
 } from "../lib/core.mjs";
+import { startDispatch } from "../src/dispatch-launch.mjs";
+import { inspectRunnerExecutions } from "../src/runner-status.mjs";
+import { startStatusServer } from "../src/status-server.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
@@ -55,8 +62,15 @@ const record = {
 };
 const makeBytes = (meta) => Buffer.from(JSON.stringify(meta));
 const failure = (code) => Object.assign(new Error(code), { code });
+const execution = (taskId) => ({
+  taskId,
+  stageId: "work",
+  role: "pm",
+  action: "propose",
+});
+const sidecar = (f) => join(f.ledger, ".runner-executions.json");
 
-function fixture(t) {
+function fixture(t, projects = false) {
   const tmp = join(repo, ".test-tmp");
   mkdirSync(tmp, { recursive: true });
   const root = mkdtempSync(join(tmp, "runner-status-"));
@@ -69,7 +83,9 @@ function fixture(t) {
     }
   });
   const home = join(root, "home");
-  const ledger = join(root, "ledger");
+  const ledger = projects
+    ? join(home, "projects", "demo")
+    : join(root, "ledger");
   mkdirSync(home);
   const env = cliEnv({ SILVERMOON_HOME: home });
   return {
@@ -357,8 +373,378 @@ async function until(predicate, description, ms = 10_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-async function controlledRunner(t) {
+test("Execution observation rejects unsafe or inconsistent sidecar samples without changing Runner diagnostics", (t) => {
   const f = fixture(t);
+  mkdirSync(f.ledger);
+  const ref = randomUUID();
+  const initial = { ...record, executionRef: ref, activeWorkers: 3 };
+  const file = sidecar(f);
+  const snapshot = {
+    version: 1,
+    ref,
+    items: [
+      execution("7"),
+      { ...execution("52"), dispatchId: "PRIVATE" },
+      execution("52"),
+    ],
+  };
+  const observe = (options) =>
+    inspectRunnerExecutions(f.ledger, pause, { now, ...options });
+  const write = (meta = initial, data = makeBytes(snapshot)) => {
+    writeFileSync(f.lock, makeBytes(meta));
+    writeFileSync(file, data);
+  };
+  assert.deepEqual(observe().executions, []);
+  write();
+  const expected = [execution("52"), execution("52"), execution("7")];
+  assert.deepEqual(observe().executions, expected);
+  assert.equal(observe().runner.paused, true);
+  const expires = Date.parse(initial.renewedAt) + 60_000;
+  assert.deepEqual(observe({ now: expires - 100 }).executions, expected);
+  assert.deepEqual(observe({ now: expires }).executions, expected);
+  assert.equal(observe({ now: expires + 1 }).executions, null);
+  assert.equal(
+    observe({
+      probePid: () => {
+        throw failure("ESRCH");
+      },
+    }).executions,
+    null,
+  );
+  for (const meta of [
+    { executionRef: undefined },
+    { adapter: undefined, concurrency: undefined },
+    { executionRef: "invalid" },
+    { activeWorkers: 2 },
+    { renewedAt: new Date(now + 1).toISOString() },
+    { leaseMs: 60_001 },
+  ]) {
+    write({ ...initial, ...meta });
+    const observed = observe();
+    assert.equal(observed.runner.status, "running");
+    assert.equal(observed.executions, null);
+  }
+  for (const data of [
+    Buffer.from([0xff]),
+    "{",
+    Buffer.alloc(1024 * 1024 + 1, 32),
+    ...[
+      { version: 2 },
+      { ref: randomUUID() },
+      { items: {} },
+      ...[
+        { taskId: 7 },
+        { taskId: "0" },
+        { stageId: "../stage" },
+        { role: "pm\n" },
+        { action: "apply" },
+      ].map((fields) => ({ items: [{ ...execution("7"), ...fields }] })),
+    ].map((fields) => makeBytes({ ...snapshot, ...fields })),
+  ]) {
+    write(initial, data);
+    assert.equal(observe().runner.diagnostic, null);
+    assert.equal(observe().executions, null);
+  }
+  write();
+  const alternate = { ...initial, executionRef: randomUUID() };
+  for (const changed of [
+    alternate,
+    { ...alternate, ownerToken: "new" },
+    { ...alternate, pid: process.pid + 1 },
+    { ...alternate, startedAt: record.renewedAt, createdAt: record.renewedAt },
+  ]) {
+    let reads = 0;
+    const options = {
+      probePid() {},
+      readLockBytes() {
+        if (++reads === 2)
+          write(changed, makeBytes({ ...snapshot, ref: changed.executionRef }));
+        return makeBytes(reads === 1 ? initial : changed);
+      },
+    };
+    assert.deepEqual(observe(options).executions, expected);
+    assert.equal(reads, 4);
+    write();
+  }
+  let reads = 0;
+  const racing = observe({
+    readLockBytes: () => makeBytes(++reads % 2 ? initial : alternate),
+  });
+  assert.equal(racing.executions, null);
+  assert.equal(racing.runner.diagnostic, null);
+  assert.equal(reads, 4);
+  rmSync(file);
+  mkdirSync(file);
+  assert.equal(observe().executions, null);
+  rmSync(file, { recursive: true });
+  if (process.platform !== "win32") {
+    const other = join(f.root, "other.json");
+    writeFileSync(other, makeBytes(snapshot));
+    symlinkSync(other, file);
+    assert.equal(observe().executions, null);
+  }
+});
+
+test("Execution publications withdraw failed references, recover the latest set and preserve lock limits", async (t) => {
+  const f = fixture(t);
+  const file = sidecar(f);
+  const meta = () => JSON.parse(readFileSync(f.lock));
+  const sample = () => inspectRunnerExecutions(f.ledger, running).executions;
+  await withExclusiveLock(
+    f.lock,
+    async ({ publishExecutions, publishRunnerMetrics }) => {
+      assert.deepEqual(sample(), []);
+      publishExecutions([execution("52"), execution("52")]);
+      assert.deepEqual(sample(), [execution("52"), execution("52")]);
+      publishExecutions([execution("52")]);
+      assert.deepEqual(sample(), [execution("52")]);
+      const original = meta().executionRef;
+      publishExecutions([execution("7")]);
+      assert.notEqual(meta().executionRef, original);
+      assert.deepEqual(sample(), [execution("7")]);
+      rmSync(file);
+      mkdirSync(file);
+      publishExecutions([execution("8")]);
+      assert.equal(meta().executionRef, undefined);
+      assert.equal(sample(), null);
+      publishRunnerMetrics({ concurrency: 2, activeWorkers: 2 });
+      assert.equal(meta().executionRef, undefined);
+      rmSync(file, { recursive: true });
+      await until(
+        () => sample()?.[0]?.taskId === "8",
+        "execution retry on renewal",
+      );
+      const ref = meta().executionRef;
+      publishRunnerMetrics({ concurrency: 1, activeWorkers: 2 });
+      assert.equal(meta().executionRef, ref);
+      const beforeFailure = meta();
+      const rename = fs.renameSync;
+      let denyLock = true;
+      const injected = t.mock.method(fs, "renameSync", (source, target) => {
+        if ((denyLock && target === f.lock) || target === file)
+          throw failure("EIO");
+        return rename(source, target);
+      });
+      syncBuiltinESMExports();
+      try {
+        publishExecutions([execution("9")]);
+        assert.deepEqual(meta(), beforeFailure);
+        publishRunnerMetrics({ concurrency: 3, activeWorkers: 2 });
+        assert.deepEqual(meta(), beforeFailure);
+        denyLock = false;
+        publishRunnerMetrics({ concurrency: 4, activeWorkers: 2 });
+        assert.equal(meta().executionRef, undefined);
+        assert.equal(sample(), null);
+      } finally {
+        injected.mock.restore();
+        syncBuiltinESMExports();
+      }
+      await until(
+        () => sample()?.[0]?.taskId === "9",
+        "newest set after lock write failure",
+      );
+      publishExecutions(Array(20_000).fill(execution("52")));
+      assert.equal(meta().executionRef, undefined);
+      assert.equal(sample(), null);
+    },
+    {
+      renewIntervalMs: 20,
+      runnerInfo: { adapter: "mock", concurrency: 1, activeWorkers: 2 },
+    },
+  );
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(sample(), []);
+  await withExclusiveLock(
+    f.lock,
+    () => {
+      assert.equal(meta().executionRef, undefined);
+      const observed = inspectRunnerExecutions(f.ledger, running);
+      assert.equal(observed.runner.diagnostic, null);
+      assert.equal(observed.executions, null);
+    },
+    {
+      runnerInfo: {
+        adapter: "a".repeat(16_110),
+        concurrency: 1,
+        activeWorkers: 0,
+      },
+    },
+  );
+});
+
+test("Launch callbacks follow the built-in receipt and process exit, not inherited pipe close", async (t) => {
+  const f = fixture(t);
+  mkdirSync(f.ledger);
+  const ready = join(f.root, "ready");
+  const confirm = join(f.root, "confirm");
+  const exit = join(f.root, "exit");
+  const close = join(f.root, "close");
+  const storage = { paths: { configHome: { path: f.home } } };
+  const packet = () => ({
+    ...execution("1"),
+    dispatchId: `dsp_${randomUUID()}`,
+    ledgerDir: f.ledger,
+    workspace: { cwd: f.ledger },
+    eventWatermark: 0,
+    inputs: [],
+  });
+  const code = `
+    import { spawn } from "node:child_process";
+    import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    const [ready, confirm, exit, close] = process.argv.slice(1);
+    readFileSync(0);
+    const wait = async (file) => {
+      for (let i = 0; i < 500 && !existsSync(file); i++) await setTimeout(20);
+    };
+    writeFileSync(ready, "ready");
+    await wait(confirm);
+    writeSync(3, "started\\n");
+    await wait(exit);
+    spawn(process.execPath, ["-e", \`
+      const fs = require("node:fs");
+      const close = process.argv[1];
+      const timer = setInterval(() => { if (fs.existsSync(close)) process.exit(0); }, 20);
+      setTimeout(() => clearInterval(timer), 10000).unref();
+    \`, close], { stdio: ["ignore", "inherit", "inherit"] }).unref();
+    process.exit(17);
+  `;
+  const timeline = [];
+  let finishWindowsClose;
+  let signalled;
+  const emit = ChildProcess.prototype.emit;
+  t.mock.method(ChildProcess.prototype, "emit", function (type, ...args) {
+    if (type === "spawn" && this.spawnargs?.includes("signal-fixture"))
+      signalled = this;
+    if (
+      process.platform === "win32" &&
+      type === "close" &&
+      this.spawnargs?.includes(ready)
+    ) {
+      // Windows can close the adapter's pipes even when a descendant inherits stdio.
+      finishWindowsClose = () => emit.call(this, type, ...args);
+      return true;
+    }
+    const result = emit.call(this, type, ...args);
+    if (type === "exit" && this.spawnargs?.includes("late-fixture"))
+      this.stdio[3].emit("data", "started\n");
+    return result;
+  });
+  const run = startDispatch(
+    {
+      executable: process.execPath,
+      args: ["--input-type=module", "-e", code, ready, confirm, exit, close],
+      source: "builtin",
+    },
+    packet(),
+    storage,
+    undefined,
+    {
+      onStarted: () => timeline.push("start"),
+      onEnded: () => timeline.push("end"),
+    },
+  ).then((result) => {
+    timeline.push("close");
+    return result;
+  });
+  try {
+    await until(() => existsSync(ready), "adapter before receipt");
+    assert.deepEqual(timeline, []);
+    writeFileSync(confirm, "");
+    await until(() => timeline.length, "launch confirmation");
+    assert.deepEqual(timeline, ["start"]);
+    writeFileSync(exit, "");
+    await until(() => timeline.includes("end"), "first exit");
+    assert.deepEqual(timeline, ["start", "end"]);
+  } finally {
+    for (const path of [confirm, exit, close]) writeFileSync(path, "");
+    if (process.platform === "win32") {
+      await until(() => finishWindowsClose, "deferred Windows close");
+      finishWindowsClose();
+    }
+  }
+  assert.equal((await run).status, 17);
+  assert.deepEqual(timeline, ["start", "end", "close"]);
+  for (const [adapter, pkt] of [
+    [{ executable: "", args: [], source: "custom" }, packet()],
+    [
+      { executable: join(f.root, "missing"), args: [], source: "custom" },
+      packet(),
+    ],
+    [
+      {
+        executable: process.execPath,
+        args: ["-e", 'require("node:fs").writeSync(3, "invalid")'],
+        source: "builtin",
+      },
+      packet(),
+    ],
+    [
+      {
+        executable: process.execPath,
+        args: [
+          "-e",
+          'require("node:fs").readFileSync(0); setInterval(() => {}, 50)',
+        ],
+        source: "custom",
+      },
+      { ...packet(), dispatchId: "invalid" },
+    ],
+  ]) {
+    const result = await startDispatch(adapter, pkt, storage, undefined, {
+      onStarted: () => assert.fail("Unconfirmed launch"),
+      onEnded: () => assert.fail("Unconfirmed exit"),
+    });
+    assert.ok(result.error);
+  }
+  const late = await startDispatch(
+    {
+      executable: process.execPath,
+      args: ["-e", 'require("node:fs").readFileSync(0)', "late-fixture"],
+      source: "builtin",
+    },
+    packet(),
+    storage,
+    undefined,
+    {
+      onStarted: () => assert.fail("Late acknowledgment after exit"),
+    },
+  );
+  assert.equal(late.status, 0);
+  const events = [];
+  const signalResult = startDispatch(
+    {
+      executable: process.execPath,
+      args: [
+        "-e",
+        'require("node:fs").readFileSync(0); setInterval(() => {}, 50)',
+        "signal-fixture",
+      ],
+      source: "custom",
+    },
+    packet(),
+    storage,
+    undefined,
+    {
+      onStarted: () => events.push("start"),
+      onEnded: () => events.push("end"),
+    },
+  );
+  try {
+    await until(
+      () => signalled && events.length,
+      "custom adapter stdin confirmation",
+    );
+    assert.deepEqual(events, ["start"]);
+  } finally {
+    signalled?.kill("SIGTERM");
+  }
+  assert.equal((await signalResult).signal, "SIGTERM");
+  assert.deepEqual(events, ["start", "end"]);
+});
+
+async function controlledRunner(t, projects = false) {
+  const f = fixture(t, projects);
   const adapter = join(f.root, "controlled.mjs");
   const file = (id, phase) => join(f.root, `${id}-${phase}`);
   const releaseAll = join(f.root, "release-all");
@@ -946,6 +1332,9 @@ test("Non-watch pause drains existing workers without admitting new work", async
   await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
   setConcurrency(s.f, 2);
   await s.observe(runner, 2, 1);
+  assert.deepEqual(inspectRunnerExecutions(s.f.ledger, pause).executions, [
+    execution(a),
+  ]);
   s.finish(a);
   const result = await s.summary(runner);
   assert.equal(result.stopReason, "paused");
@@ -954,6 +1343,140 @@ test("Non-watch pause drains existing workers without admitting new work", async
     [[a, "completed"]],
   );
   assert.equal(s.seen(b), false);
+  assert.equal(existsSync(sidecar(s.f)), false);
+});
+
+test("Built Runner crash revokes execution; a new Runner starts empty", async (t) => {
+  const s = await controlledRunner(t, true);
+  const a = await s.task({ title: "fail" });
+  const runner = s.start(["--concurrency", "1"]);
+  const { pid } = await s.started(a);
+  const abort = new AbortController();
+  const server = await startStatusServer({
+    port: 0,
+    projectsDir: join(s.f.home, "projects"),
+  });
+  const endpoint = `http://127.0.0.1:${server.address.port}`;
+  const clock = () => performance.now();
+  let sseWritten;
+  let statusWritten;
+  const { write, end } = ServerResponse.prototype;
+  t.mock.method(ServerResponse.prototype, "write", function (chunk, ...args) {
+    const result = write.call(this, chunk, ...args);
+    if (
+      typeof chunk === "string" &&
+      chunk.startsWith("event: execution\n") &&
+      chunk.includes('"known":false')
+    )
+      sseWritten = clock();
+    return result;
+  });
+  t.mock.method(ServerResponse.prototype, "end", function (chunk, ...args) {
+    const result = end.call(this, chunk, ...args);
+    if (typeof chunk === "string" && chunk.includes('"executions":null'))
+      statusWritten = clock();
+    return result;
+  });
+  try {
+    const sample = () => inspectRunnerExecutions(s.f.ledger, running);
+    assert.deepEqual(sample().executions, [execution(a)]);
+    process.kill(pid, 0);
+    const bytes = readFileSync(join(s.f.ledger, "events", "current.jsonl"));
+    const status = async () => {
+      const response = await fetch(`${endpoint}/api/projects/demo/status`, {
+        signal: abort.signal,
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const baseline = await status();
+    assert.deepEqual(baseline.executions, [execution(a)]);
+    const response = await fetch(`${endpoint}/api/events`, {
+      signal: abort.signal,
+    });
+    assert.equal(response.status, 200);
+    const stream = response.body
+      .pipeThrough(new TextDecoderStream())
+      .getReader();
+    let frames = "";
+    const readUntil = async (predicate) => {
+      while (!predicate(frames)) {
+        const next = await stream.read();
+        assert.equal(next.done, false);
+        frames += next.value;
+      }
+      return clock();
+    };
+    await readUntil((text) => text.includes(": ready\n\n"));
+    const exited = once(runner.child, "exit").then(clock);
+    runner.child.kill("SIGKILL");
+    const t0 = await exited;
+    const timeout = setTimeout(() => abort.abort(), 5000);
+    let clientReceived;
+    try {
+      clientReceived = await readUntil((text) =>
+        text.includes('"known":false}\n\n'),
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+    const snapshot = await status();
+    const clientReloaded = clock();
+    assert.equal(snapshot.latestSeq, baseline.latestSeq);
+    assert.equal(snapshot.executions, null);
+    const notice = frames
+      .split("\n\n")
+      .find((frame) => frame.startsWith("event: execution\n"));
+    assert.deepEqual(JSON.parse(notice.split("\ndata: ")[1]), {
+      slug: "demo",
+      latestSeq: baseline.latestSeq,
+      historyId: baseline.historyId,
+      taskIds: [a],
+      known: false,
+    });
+    assert.ok(sseWritten - t0 <= 1000);
+    assert.ok(statusWritten - t0 <= 1000);
+    t.diagnostic(
+      `Runner crash ms: ${JSON.stringify({ sseWritten: sseWritten - t0, statusWritten: statusWritten - t0, clientReceived: clientReceived - t0, clientReloaded: clientReloaded - t0 })}`,
+    );
+    assert.equal(sample().runner.status, "stale");
+    assert.equal(sample().executions, null);
+    assert.ok(existsSync(sidecar(s.f)));
+    assert.deepEqual(
+      readFileSync(join(s.f.ledger, "events", "current.jsonl")),
+      bytes,
+    );
+    s.release(a, "submit");
+    await runner.exited;
+    const close = (taskId) =>
+      closeTask({
+        ledgerDir: s.f.ledger,
+        taskId,
+        resolution: "obsolete",
+        reason: "Finish fixture",
+      });
+    await close(a);
+    const gate = await s.gate();
+    const successor = s.start(["--watch", "--concurrency", "1"]);
+    await until(
+      () =>
+        sample().runner.pid === successor.child.pid &&
+        sample().executions?.length === 0,
+      "new Runner publishes its own empty set",
+    );
+    assert.deepEqual((await status()).executions, []);
+    const b = await s.task();
+    await s.started(b);
+    assert.deepEqual((await status()).executions, [execution(b)]);
+    s.finish(b);
+    await close(gate);
+    assert.equal((await s.summary(successor)).stopReason, "done");
+    assert.equal(existsSync(sidecar(s.f)), false);
+  } finally {
+    s.release(a, "submit");
+    abort.abort();
+    await server.close();
+  }
 });
 
 test("Non-watch pause reports a Worker gate recorded during drain", async (t) => {
@@ -1034,6 +1557,7 @@ test("Runner renews metadata without changing ownership or configuration; ledger
           adapter: "mock",
           concurrency: 1,
           activeWorkers: 3,
+          executionRef: initial.executionRef,
         },
       );
     },

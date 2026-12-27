@@ -84,15 +84,30 @@ const write = ServerResponse.prototype.write;
 ServerResponse.prototype.write = function (chunk, ...args) {
   const match =
     typeof chunk === "string" &&
-    /^event: (ledger|runner|gates)\ndata: (.+)\n\n$/.exec(chunk);
+    /^event: (ledger|runner|gates|execution)\ndata: (.+)\n\n$/.exec(chunk);
   if (!match) return write.call(this, chunk, ...args);
   const discovered = Number(process.hrtime.bigint()) / 1e6;
   const { seq, latestSeq } = JSON.parse(match[2]);
-  const published = Number(process.hrtime.bigint()) / 1e6;
   const result = write.call(this, chunk, ...args);
+  const published = Number(process.hrtime.bigint()) / 1e6;
   process.stderr.write(
     `${JSON.stringify({ type: match[1], seq: seq ?? latestSeq, discovered, published })}\n`,
   );
+  return result;
+};
+const end = ServerResponse.prototype.end;
+ServerResponse.prototype.end = function (chunk, ...args) {
+  const result = end.call(this, chunk, ...args);
+  if (
+    this.req?.url === "/api/projects/audit/status" &&
+    typeof chunk === "string" &&
+    chunk.includes('"executions":')
+  ) {
+    const published = Number(process.hrtime.bigint()) / 1e6;
+    process.stderr.write(
+      `${JSON.stringify({ type: "execution-status", published })}\n`,
+    );
+  }
   return result;
 };
 process.stderr.write("readonly audit enabled\n");

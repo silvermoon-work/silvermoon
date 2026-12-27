@@ -50,7 +50,13 @@ function buildChildEnv(pkt, storage, preconditions) {
   };
 }
 
-export function startDispatch(adapterInfo, pkt, storage, preconditions) {
+export function startDispatch(
+  adapterInfo,
+  pkt,
+  storage,
+  preconditions,
+  { onStarted, onEnded } = {},
+) {
   return new Promise((resolveRun) => {
     let stdout = "";
     let stderr = "";
@@ -85,12 +91,24 @@ export function startDispatch(adapterInfo, pkt, storage, preconditions) {
       stderr += chunk;
     });
     let error = null;
+    let ended = false;
+    let started = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      if (started) onEnded?.();
+    };
     const recordLaunch = () => {
       try {
         recordDispatchLaunch(pkt);
       } catch (err) {
         error ??= err;
         child.kill();
+        return;
+      }
+      if (!ended && !started && !error) {
+        started = true;
+        onStarted?.();
       }
     };
     if (builtin) {
@@ -120,7 +138,9 @@ export function startDispatch(adapterInfo, pkt, storage, preconditions) {
     child.stdin.on("error", (err) => {
       error ??= err;
     });
+    child.once("exit", end);
     child.on("close", (status, signal) => {
+      end();
       try {
         releaseObjects?.();
       } catch (err) {

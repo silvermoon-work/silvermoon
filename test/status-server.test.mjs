@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   appendFileSync,
@@ -22,7 +23,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { getLatestSeq, initProject, pauseRunner } from "../lib/core.mjs";
+import {
+  atomicWriteSync,
+  getLatestSeq,
+  initProject,
+  pauseRunner,
+} from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
@@ -37,6 +43,42 @@ const auth = { Authorization: `bearer   ${token}` };
 const statusPath = (slug) => `/api/projects/${encodeURIComponent(slug)}/status`;
 const historyPath = (slug) =>
   `/api/projects/${encodeURIComponent(slug)}/events`;
+const execution = (taskId) => ({
+  taskId,
+  stageId: "fixture",
+  role: "dev",
+  action: "propose",
+});
+
+function executionWriter(project) {
+  const file = join(project.ledgerDir, ".runner-executions.json");
+  const createdAt = new Date().toISOString();
+  const meta = {
+    ownerToken: randomUUID(),
+    pid: process.pid,
+    createdAt,
+    startedAt: createdAt,
+    leaseMs: 60_000,
+    adapter: "copilot",
+    concurrency: 1,
+    activeWorkers: 4000,
+  };
+  const publishLock = () =>
+    atomicWriteSync(
+      project.lock,
+      JSON.stringify({ ...meta, renewedAt: new Date().toISOString() }),
+    );
+  return {
+    file,
+    renew: publishLock,
+    publish(items) {
+      const ref = randomUUID();
+      atomicWriteSync(file, JSON.stringify({ version: 1, ref, items }));
+      meta.executionRef = ref;
+      publishLock();
+    },
+  };
+}
 
 function fixture(t, dataDir) {
   const home = mkdtempSync(join(tmpdir(), "silvermoon-serve-"));
@@ -102,9 +144,9 @@ async function query(address, path, options) {
 }
 
 async function until(predicate, description) {
-  const deadline = Date.now() + 5000;
+  const deadline = performance.now() + 5000;
   while (!predicate()) {
-    assert.ok(Date.now() < deadline, description);
+    assert.ok(performance.now() < deadline, description);
     await delay(15);
   }
 }
@@ -134,7 +176,7 @@ async function stream(t, address, headers) {
     receivedAt,
     get legacyFrames() {
       return frames
-        .filter((frame) => !frame.startsWith("event: gates\n"))
+        .filter((frame) => !/^event: (gates|execution)\n/.test(frame))
         .map((frame) => {
           if (!frame.startsWith("event: ledger\n")) return frame;
           const { slug, seq } = JSON.parse(frame.split("\ndata: ")[1]);
@@ -1456,6 +1498,261 @@ test("invalid calendar records fail HTTP and SSE closed without advancing the re
   assert.equal(replay.body.nextAfterSeq, 2);
 });
 
+test("Execution SSE invalidates a complete multiset at a fixed ledger cursor, including HTTP-observed short states", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("live");
+  const other = await f.project("other");
+  for (const project of [p, other]) {
+    appendFileSync(
+      project.current,
+      eventRow(2, "task.created", boardTask("52")),
+    );
+    appendFileSync(
+      project.current,
+      eventRow(3, "task.created", boardTask("7")),
+    );
+  }
+  appendFileSync(p.current, eventRow(4, "task.created", boardTask("9")));
+  appendFileSync(
+    p.current,
+    eventRow(
+      5,
+      "stage.proposed",
+      {
+        taskId: "9",
+        stageId: "design",
+        summary: "awaiting approval",
+      },
+      "arch",
+    ),
+  );
+  const writer = executionWriter(p);
+  writer.publish([]);
+  const { address } = await localServer(t, f, {
+    observers: { heartbeatMs: 50 },
+  });
+  const status = async () => (await query(address, statusPath("live"))).body;
+  const old = await status();
+  assert.deepEqual(old.executions, []);
+  const bytes = readFileSync(p.current);
+  const history = await query(address, historyPath("live"));
+  const client = await stream(t, address);
+  const notices = () => payloads(client, "execution");
+  const a = execution("52");
+  const b = execution("7");
+  async function change(items, taskIds, expected = items) {
+    const next = notices().length + 1;
+    writer.publish(items);
+    await until(() => notices().length === next, "execution scan without HTTP");
+    assert.deepEqual(notices().at(-1), {
+      slug: "live",
+      historyId: old.historyId,
+      latestSeq: old.latestSeq,
+      taskIds,
+      known: true,
+    });
+    assert.deepEqual((await status()).executions, expected);
+  }
+  await change(
+    [{ ...a, pid: process.pid, dispatchId: "PRIVATE", command: "PRIVATE" }],
+    ["52"],
+    [a],
+  );
+  const active = await status();
+  assert.equal(
+    active.tasks.filter(({ status }) => status === "active").length,
+    3,
+  );
+  assert.ok(
+    active.needUserItems.some(
+      ({ taskId, reason }) => taskId === "9" && reason === "user-approval",
+    ),
+  );
+  const coldOther = (await query(address, statusPath("other"))).body;
+  assert.deepEqual(coldOther.executions, []);
+  assert.ok(coldOther.tasks.some(({ id }) => id === "52"));
+  await change([b, a, a], ["52", "7"], [a, a, b]);
+  await change([b, a], ["52"], [a, b]);
+  await change([b], ["52"]);
+  const count = notices().length;
+  writer.renew();
+  await delay(EVENT_POLL_MS * 2);
+  assert.equal(notices().length, count);
+  await change([b], ["7"]);
+  assert.equal(
+    (await status()).tasks.find(({ id }) => id === "7").currentStageId,
+    "design",
+  );
+  const many = Array.from({ length: 1600 }, (_, i) =>
+    execution(String(i + 10000)),
+  );
+  await change(many, null);
+  await change([], null);
+  writer.publish([b]);
+  assert.deepEqual((await status()).executions, [b]);
+  writer.publish([]);
+  await until(
+    () => notices().length >= count + 5,
+    "short state and return to baseline",
+  );
+  assert.deepEqual(
+    notices()
+      .slice(-2)
+      .map(({ taskIds }) => taskIds),
+    [["7"], ["7"]],
+  );
+  atomicWriteSync(writer.file, "{");
+  await until(
+    () => notices().at(-1).known === false,
+    "loss of empty known snapshot",
+  );
+  assert.deepEqual(notices().at(-1).taskIds, []);
+  assert.equal((await status()).executions, null);
+  await change([a], ["52"]);
+  const leaseExpires =
+    Date.parse(JSON.parse(readFileSync(p.lock)).renewedAt) + 60_000;
+  let leaseClock = leaseExpires - 100;
+  const clock = t.mock.method(Date, "now", () => leaseClock);
+  try {
+    assert.deepEqual((await status()).executions, [a]);
+    leaseClock = leaseExpires + 1;
+    const t0 = performance.now();
+    await until(() => notices().at(-1).known === false, "expired lease scan");
+    assert.ok(performance.now() - t0 <= 999);
+    assert.deepEqual(notices().at(-1).taskIds, ["52"]);
+    assert.equal((await status()).executions, null);
+    assert.ok(performance.now() - t0 <= 999);
+  } finally {
+    clock.mock.restore();
+  }
+  assert.ok(client.frames.every((frame) => !frame.includes("\nid:")));
+  assert.deepEqual(readFileSync(p.current), bytes);
+  assert.deepEqual(
+    (await query(address, historyPath("live"))).body,
+    history.body,
+  );
+  assert.deepEqual((await status()).recentEvents, old.recentEvents);
+});
+
+test("A v2 execution client revokes confirmation on disconnect and heartbeat timeout until a successful new baseline", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("reconnect");
+  const writer = executionWriter(p);
+  writer.publish([execution("52")]);
+  const { address } = await localServer(t, f, {
+    observers: {
+      heartbeatMs: 10_000,
+      discoveryMs: 50,
+      // Polling alone allows replacing the watched directory on Windows.
+      watchEvents: () => Object.assign(new EventEmitter(), { close() {} }),
+    },
+  });
+  const status = () => query(address, statusPath("reconnect"));
+  const original = (await status()).body;
+  const UNKNOWN = Symbol("unknown");
+  let display = UNKNOWN;
+  let generation = 0;
+  const invalidate = () => {
+    generation++;
+    display = UNKNOWN;
+  };
+  const reload = async () => {
+    const requesting = generation;
+    const result = await status();
+    if (
+      requesting === generation &&
+      result.status === 200 &&
+      Object.hasOwn(result.body, "executions")
+    )
+      display = result.body.executions ?? UNKNOWN;
+    return result.status;
+  };
+  for (const [reason, next] of [
+    ["disconnect", "7"],
+    ["heartbeat", "9"],
+  ]) {
+    const client = await stream(t, address);
+    client.res.once("close", invalidate);
+    assert.equal(await reload(), 200);
+    assert.ok(Array.isArray(display) && display.length === 1);
+    if (reason === "disconnect") {
+      const closed = once(client.res, "close");
+      client.close();
+      await closed;
+    } else {
+      await new Promise((resolve) =>
+        setTimeout(() => {
+          assert.ok(!client.frames.includes(": keepalive"));
+          invalidate();
+          resolve();
+        }, 60),
+      );
+      assert.equal(client.res.destroyed, false);
+      const closed = once(client.res, "close");
+      client.close();
+      await closed;
+    }
+    assert.equal(display, UNKNOWN);
+    writer.publish([execution(next)]);
+    assert.equal(display, UNKNOWN);
+    const bytes = readFileSync(p.current);
+    appendFileSync(p.current, "not json\n");
+    const reconnected = await stream(t, address);
+    assert.equal(await reload(), 503);
+    assert.equal(display, UNKNOWN);
+    await until(
+      () =>
+        payloads(reconnected, "project").some(
+          ({ state }) => state === "unavailable",
+        ),
+      "project unavailable",
+    );
+    atomicWriteSync(p.current, bytes);
+    await until(
+      () =>
+        payloads(reconnected, "project").some(
+          ({ state }) => state === "recovered",
+        ),
+      "project recovered",
+    );
+    assert.equal(display, UNKNOWN);
+    assert.equal(await reload(), 200);
+    assert.deepEqual(display, [execution(next)]);
+    const catchup = await query(
+      address,
+      `${historyPath("reconnect")}?afterSeq=${original.latestSeq}&historyId=${original.historyId}`,
+    );
+    assert.deepEqual(catchup.body.events, []);
+    assert.deepEqual(payloads(reconnected, "execution"), []);
+    reconnected.close();
+  }
+  const replaced = await stream(t, address);
+  assert.deepEqual(display, [execution("9")]);
+  const ledgerDir = join(f.home, "next-reconnect");
+  await initProject({
+    ledgerDir,
+    slug: "reconnect",
+    goal: "replacement fixture",
+  });
+  executionWriter({ ledgerDir, lock: join(ledgerDir, ".runner.lock") }).publish(
+    [execution("52")],
+  );
+  renameSync(p.ledgerDir, join(f.home, "former-reconnect"));
+  renameSync(ledgerDir, p.ledgerDir);
+  await until(
+    () =>
+      payloads(replaced, "project").some(({ state }) => state === "removed") &&
+      payloads(replaced, "project").some(({ state }) => state === "added"),
+    "same slug replacement",
+  );
+  invalidate();
+  assert.equal(display, UNKNOWN);
+  assert.equal(await reload(), 200);
+  assert.deepEqual(display, [execution("52")]);
+  assert.notEqual((await status()).body.historyId, original.historyId);
+  assert.deepEqual(payloads(replaced, "execution"), []);
+});
+
 test("SSE capacity is bounded and disconnect returns a slot", async (t) => {
   const f = fixture(t);
   const { address } = await localServer(t, f);
@@ -1535,6 +1832,8 @@ test("bundled v2 serve passes a mutation/child-process audit and records local p
   const f = fixture(t, "custom-storage");
   const p = await f.project("audit");
   await f.project("readonly");
+  const tokenFile = join(f.home, "audit.token");
+  writeFileSync(tokenFile, token, { mode: 0o600 });
   const readonlyDir = join(f.projectsDir, "readonly");
   const windows = process.platform === "win32";
   const sid = windows
@@ -1572,6 +1871,8 @@ test("bundled v2 serve passes a mutation/child-process audit and records local p
         "serve",
         "--port",
         String(port),
+        "--token",
+        tokenFile,
       ],
       { env: f.env },
     );
@@ -1593,19 +1894,20 @@ test("bundled v2 serve passes a mutation/child-process audit and records local p
       "audited CLI ready",
     );
     const address = { address: "127.0.0.1", port };
-    const get = (path) => query(address, path);
+    const get = (path) => query(address, path, { headers: auth });
     const before = entries(f.home);
+    assert.equal((await query(address, statusPath("audit"))).status, 401);
     assert.equal((await get(statusPath("readonly"))).status, 200);
     assert.equal((await get(historyPath("readonly") + "?limit=1")).status, 200);
     assert.equal(
       (await get(historyPath("readonly") + "?limit=-1")).status,
       400,
     );
-    const cold = await stream(t, address);
+    const cold = await stream(t, address, auth);
     cold.close();
     assert.deepEqual(entries(f.home), before);
 
-    const streamClient = await stream(t, address);
+    const streamClient = await stream(t, address, auth);
     const baseline = (await get(statusPath("audit"))).body;
     const measurements = { ledger: [], runner: [] };
     const expectedCurrent = [readFileSync(p.current, "utf8")];
@@ -1669,6 +1971,73 @@ test("bundled v2 serve passes a mutation/child-process audit and records local p
       }
       await observe("runner", seq, clock(), running ? "running" : "stopped");
     }
+    const stableBytes = readFileSync(p.current);
+    const fixedSeq = baseline.latestSeq + 5;
+    const writer = executionWriter(p);
+    const fixtureExecution = execution("52");
+    const executionTimings = [];
+    const auditEntries = (type) =>
+      audit
+        .split("\n")
+        .slice(0, -1)
+        .filter((line) => line.includes(`"type":"${type}"`))
+        .map((line) => JSON.parse(line));
+    for (const [label, change, expected, taskIds] of [
+      [
+        "start",
+        () => writer.publish([fixtureExecution]),
+        [fixtureExecution],
+        ["52"],
+      ],
+      ["exit", () => writer.publish([]), [], ["52"]],
+      ["invalidated", () => atomicWriteSync(writer.file, "{"), null, []],
+    ]) {
+      const count = payloads(streamClient, "execution").length + 1;
+      const t0 = clock();
+      change();
+      // Wait for the background scan, not an HTTP probe that could drive the Hub.
+      await until(
+        () =>
+          payloads(streamClient, "execution").length >= count &&
+          auditEntries("execution").length >= count,
+        `${label} execution publication`,
+      );
+      const frameIndex = streamClient.frames.findLastIndex((frame) =>
+        frame.startsWith("event: execution\n"),
+      );
+      const notice = auditEntries("execution").at(-1);
+      assert.deepEqual(payloads(streamClient, "execution").at(-1), {
+        slug: "audit",
+        historyId: baseline.historyId,
+        latestSeq: fixedSeq,
+        taskIds,
+        known: expected !== null,
+      });
+      assert.ok(notice.published - t0 <= 1000);
+      const statusCount = auditEntries("execution-status").length;
+      const result = (await get(statusPath("audit"))).body;
+      const reloaded = clock();
+      assert.equal(result.latestSeq, fixedSeq);
+      assert.deepEqual(result.executions, expected);
+      await until(
+        () => auditEntries("execution-status").length > statusCount,
+        "new status written",
+      );
+      const written = auditEntries("execution-status").at(-1).published;
+      assert.ok(written - t0 <= 1000);
+      executionTimings.push({
+        label,
+        statusReadableBy: written - t0,
+        sseWritten: notice.published - t0,
+        clientReceived: streamClient.receivedAt[frameIndex] - t0,
+        clientReloaded: reloaded - t0,
+      });
+    }
+    t.diagnostic(
+      `fixed cursor executions ms: ${JSON.stringify(executionTimings)}`,
+    );
+    assert.deepEqual(readFileSync(p.current), stableBytes);
+    unlinkSync(writer.file);
     unlinkSync(p.lock);
     const closed = once(streamClient.res, "close");
     streamClient.close();
@@ -1676,7 +2045,7 @@ test("bundled v2 serve passes a mutation/child-process audit and records local p
     const offline = eventRow(7, "runner.resumed");
     expectedCurrent.push(offline);
     appendFileSync(p.current, offline);
-    await stream(t, address);
+    await stream(t, address, auth);
     const retry = await get(
       `${historyPath("audit")}?afterSeq=6&historyId=${baseline.historyId}`,
     );

@@ -188,6 +188,7 @@ test("verified archive preserves multisegment history, pending work, old objects
   await pauseRunner({ ledgerDir: f.ledger, reason: "Not a live Runner" });
   const before = listFiles(join(f.ledger, "events"));
   mkdirSync(join(f.ledger, "empty"));
+  writeFileSync(join(f.ledger, ".runner-executions.json"), "crash residue");
   writeFileSync(join(f.ledger, ".runner.lock.flock"), "");
   writeFileSync(join(f.ledger, ".ledger.lock.flock"), "");
   writeFileSync(join(f.ledger, "snapshots", "000002.json"), "obsolete cache");
@@ -212,10 +213,12 @@ test("verified archive preserves multisegment history, pending work, old objects
   assert.ok(entryPaths.includes("empty"));
   assert.ok(entryPaths.some((path) => path.startsWith("objects/")));
   assert.ok(entryPaths.every((path) => !/\.flock$|^snapshots\//.test(path)));
+  assert.ok(!entryPaths.includes(".runner-executions.json"));
   const renamedFile = join(f.root, "arbitrary.tar.gz");
   renameSync(archived.archivePath, renamedFile);
   const bytes = readFileSync(renamedFile);
   assert.equal(f.restore(renamedFile, [], { env }).slug, "demo");
+  assert.equal(existsSync(join(f.ledger, ".runner-executions.json")), false);
   assert.equal(existsSync(join(f.ledger, ".project-identity.json")), false);
   const renamed = f.restore(renamedFile, ["--slug", "new-name"], { env });
   assert.equal(renamed.exit, 0, JSON.stringify(renamed));

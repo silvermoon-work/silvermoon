@@ -7,9 +7,11 @@ import {
   readSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readExecutions, RUNNER_LEASE_MS } from "./runner-executions.mjs";
 
 export const RUNNER_LOCK_FILENAME = ".runner.lock";
-const LOCK_READ_LIMIT = 16 * 1024 + 1;
+export const RUNNER_LOCK_MAX_BYTES = 16 * 1024;
+const LOCK_READ_LIMIT = RUNNER_LOCK_MAX_BYTES + 1;
 const LOCK_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export function readRunnerLockBytes(lockPath) {
@@ -114,35 +116,53 @@ function readRunnerLock(lockPath, readLockBytes) {
   return { status: "unknown", diagnostic: "lock-invalid" };
 }
 
-export function inspectRunner(
+export function inspectRunner(ledgerDir, pause, options) {
+  return observeRunner(ledgerDir, pause, options, false);
+}
+
+export function inspectRunnerExecutions(ledgerDir, pause, options) {
+  return observeRunner(ledgerDir, pause, options, true);
+}
+
+function observeRunner(
   ledgerDir,
   { paused, reason, updatedAt },
   {
-    now = Date.now(),
+    now,
     probePid = (pid) => process.kill(pid, 0),
     readLockBytes = readRunnerLockBytes,
     expectedOwnerToken,
   } = {},
+  includeExecutions,
 ) {
   if (typeof paused !== "boolean") {
     throw new Error("Invalid runner pause state in project ledger.");
   }
   const lockPath = join(ledgerDir, RUNNER_LOCK_FILENAME);
-  const report = (status, fields = {}) => ({
-    paused,
-    reason,
-    updatedAt,
-    status,
-    running: status === "unknown" ? null : status === "running",
-    pid: null,
-    startedAt: null,
-    uptimeMs: null,
-    adapter: null,
-    concurrency: null,
-    activeWorkers: null,
-    diagnostic: null,
-    ...fields,
-  });
+  const report = (status, fields = {}, observed = null, ref) => {
+    const runner = {
+      paused,
+      reason,
+      updatedAt,
+      status,
+      running: status === "unknown" ? null : status === "running",
+      pid: null,
+      startedAt: null,
+      uptimeMs: null,
+      adapter: null,
+      concurrency: null,
+      activeWorkers: null,
+      diagnostic: null,
+      ...fields,
+    };
+    if (!includeExecutions) return runner;
+    const executions = status === "stopped" ? [] : observed;
+    return {
+      runner,
+      executions,
+      executionKey: JSON.stringify([ref, executions]),
+    };
+  };
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { meta, status, diagnostic } = readRunnerLock(
@@ -154,6 +174,10 @@ export function inspectRunner(
       return report(status, { diagnostic: diagnostic ?? null });
     }
 
+    const items =
+      includeExecutions && meta.adapter && meta.concurrency
+        ? readExecutions(ledgerDir, meta.executionRef, meta.activeWorkers)
+        : null;
     let probeFailure;
     try {
       probePid(meta.pid);
@@ -184,25 +208,46 @@ export function inspectRunner(
         diagnostic: probeFailure === "EPERM" ? "probe-denied" : "probe-failed",
       });
     }
-    if (now - Date.parse(current.renewedAt) > current.leaseMs) {
+    const age = (now ?? Date.now()) - Date.parse(current.renewedAt);
+    if (age > current.leaseMs) {
       return report("unknown", { diagnostic: "renewal-expired" });
     }
     const startedAt = current.startedAt ?? current.createdAt;
-    return report("running", {
-      pid: current.pid,
-      startedAt,
-      uptimeMs: Math.max(0, now - Date.parse(startedAt)),
-      adapter: current.adapter ?? null,
-      concurrency: current.adapter ? (current.concurrency ?? null) : null,
-      activeWorkers:
-        current.adapter && current.concurrency
-          ? (current.activeWorkers ?? null)
-          : null,
-      diagnostic:
-        current.adapter && current.concurrency
-          ? null
-          : "legacy-config-unavailable",
-    });
+    const sameExecution =
+      startedAt === (meta.startedAt ?? meta.createdAt) &&
+      current.executionRef === meta.executionRef;
+    if (includeExecutions && !sameExecution && attempt === 0) continue;
+    const observed =
+      sameExecution &&
+      current.adapter &&
+      current.concurrency &&
+      age >= 0 &&
+      age <= RUNNER_LEASE_MS &&
+      current.leaseMs <= RUNNER_LEASE_MS &&
+      items &&
+      items.length <= current.activeWorkers
+        ? items
+        : null;
+    return report(
+      "running",
+      {
+        pid: current.pid,
+        startedAt,
+        uptimeMs: Math.max(0, (now ?? Date.now()) - Date.parse(startedAt)),
+        adapter: current.adapter ?? null,
+        concurrency: current.adapter ? (current.concurrency ?? null) : null,
+        activeWorkers:
+          current.adapter && current.concurrency
+            ? (current.activeWorkers ?? null)
+            : null,
+        diagnostic:
+          current.adapter && current.concurrency
+            ? null
+            : "legacy-config-unavailable",
+      },
+      observed,
+      observed && `${current.ownerToken}:${current.executionRef}`,
+    );
   }
   return report("unknown", { diagnostic: "lock-changing" });
 }

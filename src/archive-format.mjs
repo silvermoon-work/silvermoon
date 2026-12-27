@@ -92,6 +92,7 @@ function reserved(parts) {
     [
       ".runner.lock",
       ".runner.lock.flock",
+      ".runner-executions.json",
       ".ledger.lock",
       ".ledger.lock.flock",
       ".project-identity.json",
