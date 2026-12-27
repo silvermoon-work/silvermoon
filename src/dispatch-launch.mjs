@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { recordDispatchLaunch } from "./dispatch-comparisons.mjs";
 import { leaseDispatchObjects } from "./objects.mjs";
+import { sessionControl } from "./session-control.mjs";
 import {
   formatRoleSkillIssue,
   parseRoleSkillIssue,
@@ -55,7 +56,12 @@ export function startDispatch(
   pkt,
   storage,
   preconditions,
-  { onStarted, onEnded } = {},
+  {
+    onStarted,
+    onEnded,
+    launchReceipt = { recorded: false },
+    startedAt = performance.now(),
+  } = {},
 ) {
   return new Promise((resolveRun) => {
     let stdout = "";
@@ -63,6 +69,9 @@ export function startDispatch(
     let releaseObjects;
     let child;
     const builtin = adapterInfo.source === "builtin";
+    const control =
+      pkt.session &&
+      sessionControl(pkt, startedAt, builtin && adapterInfo.id === "copilot");
     try {
       child = spawn(adapterInfo.executable, adapterInfo.args, {
         cwd: pkt.workspace?.cwd || pkt.ledgerDir,
@@ -70,7 +79,16 @@ export function startDispatch(
           ...buildChildEnv(pkt, storage, preconditions),
           SILVERMOON_LAUNCH_RECEIPT: builtin ? "1" : "",
         },
-        stdio: ["pipe", "pipe", "pipe", ...(builtin ? ["pipe"] : [])],
+        stdio: [
+          "pipe",
+          "pipe",
+          "pipe",
+          ...(control
+            ? [builtin ? "pipe" : "ignore", "pipe"]
+            : builtin
+              ? ["pipe"]
+              : []),
+        ],
       });
     } catch (error) {
       resolveRun({
@@ -90,6 +108,10 @@ export function startDispatch(
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       stderr += chunk;
     });
+    if (control) {
+      child.stdio[4].setEncoding("utf8").on("data", control.push);
+      child.stdio[4].on("error", control.invalidate);
+    }
     let error = null;
     let ended = false;
     let started = false;
@@ -100,7 +122,10 @@ export function startDispatch(
     };
     const recordLaunch = () => {
       try {
-        recordDispatchLaunch(pkt);
+        if (!launchReceipt.recorded) {
+          recordDispatchLaunch(pkt);
+          launchReceipt.recorded = true;
+        }
       } catch (err) {
         error ??= err;
         child.kill();
@@ -161,6 +186,7 @@ export function startDispatch(
         error,
         stdout,
         stderr,
+        control: control?.close(),
         exited: !child.pid || (signal === null && status !== null),
       });
     });

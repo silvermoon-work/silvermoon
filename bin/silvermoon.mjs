@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/cli/silvermoon.mjs
-import { readFileSync } from "node:fs";
-import { dirname as dirname2, join as join3, resolve as resolve3 } from "node:path";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join4, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
 import {
@@ -92,7 +92,8 @@ import {
 } from "../lib/core.mjs";
 
 // src/cli/runner.mjs
-import { dirname, join as join2, resolve } from "node:path";
+import { dirname, join as join3, resolve as resolve2 } from "node:path";
+import { lstatSync as lstatSync3, realpathSync as realpathSync2 } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -401,17 +402,110 @@ function collectUsage(adapter, stdout, stderr, dispatchId, interrupted, builtin 
   return { ...part, diagnostic: { stale, blocked } };
 }
 
+// src/runner-session-usage.mjs
+function attemptUsage(parts) {
+  if (parts.length === 1) return parts[0];
+  const billingUnit = parts.find(({ billingUnit: billingUnit2 }) => billingUnit2)?.billingUnit ?? null;
+  const summary = aggregateUsage(
+    parts.map(
+      (part, index) => summarizePart(
+        part.source === "no-model-call" ? { ...part, billingUnit } : part,
+        String(index)
+      )
+    )
+  );
+  return {
+    usage: summary.values,
+    state: metricMap((key) => summary.coverage[key].state),
+    billingUnit: summary.values.billing_units === null ? null : billingUnit,
+    source: "session-attempts"
+  };
+}
+function differenceUsage(before, after) {
+  if (!before?.domain || before.domain !== after?.domain)
+    return normalizeUsage(null, { source: "unverified-cumulative" });
+  const values = metricMap(
+    (key) => validValue(key, before.usage?.[key]) && validValue(key, after.usage?.[key]) && after.usage[key] >= before.usage[key] ? after.usage[key] - before.usage[key] : null
+  );
+  return normalizeUsage(values, {
+    source: "copilot.current-turn",
+    billingUnit: premiumRequests
+  });
+}
+function comparableTokens(part, inputIncludesCache, cacheWrite) {
+  const complete = (name) => part.state[name] === "complete" ? part.usage[name] : null;
+  const raw = complete("input_tokens");
+  const read = complete("cache_read_tokens");
+  const output = complete("output_tokens");
+  const totalInput = raw === null || read === null ? null : inputIncludesCache === true ? raw : inputIncludesCache === false && Number.isSafeInteger(cacheWrite) && cacheWrite >= 0 ? raw + read + cacheWrite : null;
+  const input = Number.isSafeInteger(totalInput) && totalInput >= read ? totalInput : null;
+  const total = input === null || output === null ? null : input + output;
+  return {
+    input,
+    cacheRead: input === null ? null : read,
+    uncachedInput: input === null ? null : input - read,
+    totalTokens: Number.isSafeInteger(total) ? total : null,
+    cacheReadRatio: input > 0 ? read / input : null
+  };
+}
+
+// adapters/copilot-session.mjs
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  writeSync
+} from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+function physical(path) {
+  const real = realpathSync.native(path);
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+function copilotSessionProfile() {
+  const name = process.platform === "win32" ? "copilot.exe" : "copilot";
+  const home = process.env.COPILOT_HOME || join(homedir(), ".copilot");
+  if (!isAbsolute(home)) return null;
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(dir)) continue;
+    const executable = join(dir, name);
+    const stat = lstatSync(executable, { throwIfNoEntry: false });
+    if (!stat) continue;
+    const probe = spawnSync(executable, ["--version"], {
+      input: "",
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5e3
+    });
+    if (probe.status !== 0 || !/^GitHub Copilot CLI 1\.0\.129\.?\r?$/m.test(probe.stdout))
+      return null;
+    const homePath = resolve(home);
+    return {
+      executable,
+      fingerprint: [physical(executable), stat.size, stat.mtimeMs, "1.0.129"],
+      home: homePath,
+      physicalHome: lstatSync(homePath, { throwIfNoEntry: false }) ? physical(homePath) : process.platform === "win32" ? homePath.toLowerCase() : homePath
+    };
+  }
+  return null;
+}
+
 // src/runner-usage.mjs
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { lstatSync as lstatSync2, mkdirSync } from "node:fs";
+import { basename, join as join2 } from "node:path";
 
 // src/atomic-write.mjs
 import { randomUUID } from "node:crypto";
 import {
-  closeSync,
+  closeSync as closeSync2,
   fsyncSync,
-  openSync,
+  openSync as openSync2,
   renameSync,
   rmSync,
   writeFileSync
@@ -444,18 +538,18 @@ function cleanupStagingAfterError(path, error, { recursive = false } = {}) {
 }
 function atomicWriteSync(target, content, { mode = 438 } = {}) {
   const tmp = `${target}.tmp-${randomUUID()}`;
-  let fd = openSync(tmp, "wx", mode);
+  let fd = openSync2(tmp, "wx", mode);
   try {
     writeFileSync(fd, content, "utf8");
     fsyncSync(fd);
     const writtenFd = fd;
     fd = void 0;
-    closeSync(writtenFd);
+    closeSync2(writtenFd);
     renameWithRetrySync(tmp, target);
   } catch (error) {
     if (fd !== void 0) {
       try {
-        closeSync(fd);
+        closeSync2(fd);
       } catch (closeError) {
         error.message += `; could not close staging file ${tmp}: ${closeError.message}`;
       }
@@ -472,20 +566,20 @@ function ensureDirectory(path) {
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
   }
-  if (!lstatSync(path).isDirectory()) throw new Error("Not a directory");
+  if (!lstatSync2(path).isDirectory()) throw new Error("Not a directory");
 }
 function atomicJson(dir, name, value, limit2 = usageLimit) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > limit2) throw new Error("Usage file limit");
-  atomicWriteSync(join(dir, name), json);
+  atomicWriteSync(join2(dir, name), json);
 }
 function startRunnerUsage(ledgerDir, adapter, evalId) {
   const runnerRunId = randomUUID2();
   const evalRunId = typeof evalId === "string" && evalId.length > 0 && evalId.length <= 256 ? evalId : null;
   const identity = { schema: usageSchema, runnerRunId, evalRunId, adapter };
-  const parent = join(ledgerDir, "telemetry");
-  const root = join(parent, "runner");
-  const dir = join(root, runnerRunId);
+  const parent = join2(ledgerDir, "telemetry");
+  const root = join2(parent, "runner");
+  const dir = join2(root, runnerRunId);
   const warnings = /* @__PURE__ */ new Set();
   const parts = [];
   let enabled = false;
@@ -574,11 +668,14 @@ import {
   isConfirmedRunner,
   loadLedgerState,
   markWorktreeInUse,
+  openRunnerSessions,
   parseArgs,
+  parseSessionPolicy,
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
   clearActiveDispatch,
+  canRetryWorkerDispatch,
   settleWorkerDispatch,
   resolveAdapter,
   requireLedger,
@@ -590,7 +687,7 @@ import {
   withExclusiveLock
 } from "../lib/core.mjs";
 var __dirname = dirname(fileURLToPath(import.meta.url));
-var skillRoot = resolve(__dirname, "..");
+var skillRoot = resolve2(__dirname, "..");
 var RUNNER_CONCURRENCY_HELP = `Runner \u5E76\u53D1\uFF081..9007199254740991 \u7684\u5341\u8FDB\u5236\u6574\u6570\uFF09\uFF1A
   silvermoon set-runner-concurrency --project demo --concurrency 2 --json
   silvermoon run --project demo --adapter copilot
@@ -619,6 +716,10 @@ Options:
   --watch                  Keep running on user gates, auto-resuming when ledger changes
   --max-steps <n>          Maximum dispatch steps before stopping (default: 50)
   --max-rejections <n>     Escalate after N rejections on a stage (default: 3)
+  --session-mode <mode>    Local harness sessions: auto (default) or off
+  --reset-session <id:role> Invalidate one role session before starting a new Runner
+  --session-context-ratio <n> Rebuild at this fraction of the context window (default: 0.60)
+  --session-max-dispatches <n> Rebuild after N dispatches without window telemetry (default: 12)
   --dry-run                Print resolved adapter & next computed action without executing
   --if-not-running         Start once or report a healthy existing Runner (not with --dry-run)
   --json                   Output structured JSON summary
@@ -663,6 +764,18 @@ function runnerBlocked(runner, diagnostic) {
     { code: `RUNNER_${state.toUpperCase()}`, details: { runner } }
   );
 }
+function dispatchRetryIdentity(pkt) {
+  try {
+    const cwd = realpathSync2.native(pkt.workspace?.cwd || pkt.ledgerDir);
+    const note = lstatSync3(pkt.contextPath, { throwIfNoEntry: false });
+    return JSON.stringify([
+      cwd,
+      note && [note.dev, note.ino, note.size, note.mtimeMs, note.ctimeMs]
+    ]);
+  } catch {
+    return null;
+  }
+}
 async function observeContendedRunner(observe) {
   const deadline = performance.now() + 2e3;
   while (true) {
@@ -697,6 +810,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
     process.exit(0);
   }
   try {
+    const sessionPolicy = parseSessionPolicy(flags);
     const explicitConcurrency = getRunnerConcurrencyFlag(flags, {
       optional: true
     });
@@ -771,6 +885,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
       printOutput(flags, {
         ok: true,
         dryRun: true,
+        sessionPolicy,
         adapter: {
           id: adapterInfo.id,
           source: adapterInfo.source,
@@ -781,7 +896,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
       });
       return;
     }
-    const runnerLockPath = join2(ledgerDir, RUNNER_LOCK_FILENAME);
+    const runnerLockPath = join3(ledgerDir, RUNNER_LOCK_FILENAME);
     const { check } = guardProjectAccess(ledgerDir);
     const observe = () => {
       check();
@@ -797,6 +912,19 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        const sessions = openRunnerSessions({
+          ledgerDir,
+          storage,
+          state: loadLedgerState(ledgerDir),
+          policy: sessionPolicy
+        });
+        const profile = adapterInfo.source === "builtin" && adapterInfo.id === "copilot" ? copilotSessionProfile() : adapterInfo.sessionProtocol === 1 ? [
+          1,
+          adapterInfo.id,
+          adapterInfo.executable,
+          adapterInfo.args,
+          adapterInfo.configPath
+        ] : null;
         const telemetry = startRunnerUsage(
           ledgerDir,
           adapterInfo.id,
@@ -824,11 +952,38 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
           completed.push({ dispatchId, ...result });
           wake?.();
         };
+        const launch = (flight, session) => {
+          const { pkt, preconditions, launchReceipt, startedAt } = flight;
+          startDispatch(
+            adapterInfo,
+            session ? { ...pkt, session } : pkt,
+            storage,
+            preconditions,
+            {
+              launchReceipt,
+              startedAt,
+              onStarted() {
+                const { dispatchId, taskId, stageId, role, action } = pkt;
+                executions.set(dispatchId, {
+                  taskId: String(taskId),
+                  stageId,
+                  role,
+                  action
+                });
+                publishExecutions([...executions.values()]);
+              },
+              onEnded: () => endExecution(pkt.dispatchId)
+            }
+          ).then(
+            (runRes) => enqueue(pkt.dispatchId, { runRes }),
+            (error) => enqueue(pkt.dispatchId, { error })
+          );
+        };
         const wait = async (seq) => {
           if (completed.length) return;
           if (seq === void 0) {
-            await new Promise((resolve4) => {
-              wake = resolve4;
+            await new Promise((resolve5) => {
+              wake = resolve5;
             });
             wake = void 0;
             return;
@@ -850,7 +1005,9 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
         let drainingForPause = false;
         while (true) {
           for (const { dispatchId, runRes, error } of completed.splice(0)) {
-            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
+            const flight = inFlight.get(dispatchId);
+            const { pkt, preconditions, ordinal, claim, attempts } = flight;
+            let retrying = false;
             try {
               if (error) throw error;
               const { diagnostic, ...usage2 } = collectUsage(
@@ -861,8 +1018,81 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                 runRes.signal !== null || runRes.status !== 0 || runRes.error !== null,
                 adapterInfo.source === "builtin"
               );
+              const control = runRes.control ?? {};
+              const resumeAttempted = Boolean(claim.sessionId);
+              const resumed = resumeAttempted && attempts.length === 0 && Boolean(control.sessionId);
+              const normalExit = runRes.status === 0 && !runRes.signal && !runRes.error;
+              const nativeSession = adapterInfo.source === "builtin" && adapterInfo.id === "copilot" && profile;
+              const currentFailure = control.failure || (resumeAttempted && attempts.length === 0 && !resumed ? "resume-failed" : null);
+              const part = control.beforeWork && !normalExit ? normalizeUsage(
+                {
+                  input_tokens: 0,
+                  output_tokens: 0,
+                  cache_read_tokens: 0,
+                  billing_units: 0
+                },
+                {
+                  source: "no-model-call",
+                  billingUnit: nativeSession ? premiumRequests : usage2.billingUnit
+                }
+              ) : nativeSession ? resumeAttempted && attempts.length === 0 ? differenceUsage(claim.priorUsage, control.copilotUsage) : normalizeUsage(control.copilotUsage?.usage, {
+                source: "copilot.current-turn",
+                billingUnit: premiumRequests
+              }) : usage2;
+              attempts.push({
+                index: attempts.length,
+                outcome: currentFailure ? "session-error" : normalExit ? "exited" : "failed",
+                reason: currentFailure,
+                sessionReused: resumed,
+                firstOutputMs: control.firstOutputMs ?? null,
+                ...part
+              });
+              if (control.invalid)
+                console.warn(
+                  "[SILVERMOON_RUNNER_SESSION:control] Invalid adapter session control."
+                );
+              if (!fatalError && !drainingForPause && resumeAttempted && attempts.length === 1 && control.beforeWork && control.failure && !normalExit && runRes.exited && !runRes.signal && !runRes.error && !diagnostic.stale && !diagnostic.blocked) {
+                await withExclusiveLock(
+                  getLedgerLockPath(ledgerDir),
+                  async () => {
+                    const state = loadLedgerState(ledgerDir);
+                    if (!canRetryWorkerDispatch(
+                      ledgerDir,
+                      state,
+                      preconditions
+                    ) || flight.retryIdentity === null || flight.retryIdentity !== dispatchRetryIdentity(pkt) || pkt.objectPathsExpireAt && Date.parse(pkt.objectPathsExpireAt) <= Date.now())
+                      return;
+                    const workspace = await resolveWorkspaceRuntime(
+                      ledgerDir,
+                      state.tasks.get(pkt.taskId),
+                      {
+                        storage,
+                        projectSlug: state.project.slug
+                      }
+                    );
+                    if (workspace.cwd !== pkt.workspace.cwd || workspace.resourceLockKey !== pkt.workspace.resourceLockKey)
+                      return;
+                    launch(flight, { v: 1, mode: "new" });
+                    retrying = true;
+                  }
+                ).catch(() => {
+                  console.warn(
+                    "[SILVERMOON_RUNNER_SESSION:retry] Cannot verify a safe retry."
+                  );
+                });
+                if (retrying) continue;
+              }
               let classification = { outcome: null, matchedEvent: null };
               let record;
+              const resetReason = attempts[0].reason ?? claim.reason;
+              const combined = attemptUsage(
+                attempts.map(({ usage: usage3, state, source, billingUnit }) => ({
+                  usage: usage3,
+                  state,
+                  source,
+                  billingUnit
+                }))
+              );
               try {
                 classification = await settleWorkerDispatch({
                   ledgerDir,
@@ -886,9 +1116,29 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                   outcome: classification.outcome,
                   exitCode: runRes.status,
                   signal: runRes.signal,
-                  ...usage2
+                  ...combined,
+                  sessionReused: resumed,
+                  sessionResetReason: resumed ? null : resetReason,
+                  resumeAttempted,
+                  attempts,
+                  firstOutputMs: attempts.find((attempt) => attempt.firstOutputMs !== null)?.firstOutputMs ?? null,
+                  dispatchStartSeq: preconditions.dispatchStartSeq,
+                  launchConfirmed: flight.launchReceipt.recorded,
+                  contextTelemetry: control.contextTelemetry ?? null,
+                  comparable: comparableTokens(
+                    combined,
+                    nativeSession ? true : void 0
+                  )
                 });
               }
+              claim.finish?.({
+                sessionId: classification.outcome === "completed" && normalExit && !currentFailure ? control.sessionId : null,
+                contextTelemetry: control.contextTelemetry,
+                matchedEvent: classification.matchedEvent,
+                failure: currentFailure || (control.contextTelemetry?.compactedByHarness ? "compacted" : null),
+                reused: resumed,
+                copilotUsage: control.copilotUsage
+              });
               dispatches[ordinal] = {
                 ...record,
                 model: pkt.model,
@@ -901,9 +1151,11 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             } catch (error2) {
               fatalError ??= error2;
             } finally {
-              endExecution(dispatchId);
-              inFlight.delete(dispatchId);
-              publish();
+              if (!retrying) {
+                endExecution(dispatchId);
+                inFlight.delete(dispatchId);
+                publish();
+              }
             }
           }
           if (fatalError) {
@@ -917,6 +1169,10 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
           if (completed.length) continue;
           try {
             const state = loadLedgerState(ledgerDir);
+            sessions.prune(
+              state,
+              new Set([...inFlight.values()].map(({ pkt }) => pkt.taskId))
+            );
             const setting = state.runner.concurrencySetting;
             if (setting && setting.seq > seenSettingSeq) {
               target = setting.value;
@@ -1059,27 +1315,33 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
               }
               for (const [index, pkt] of batch.entries()) {
                 const { dispatchId } = pkt;
-                inFlight.set(dispatchId, {
+                const startedAt = performance.now();
+                const claim = sessions.claim(
+                  pkt,
+                  profile,
+                  latest.tasks.get(pkt.taskId)
+                );
+                const flight = {
                   pkt,
                   preconditions: preconditions[index],
-                  ordinal: steps++
-                });
+                  ordinal: steps++,
+                  claim,
+                  attempts: [],
+                  launchReceipt: { recorded: false },
+                  startedAt,
+                  retryIdentity: claim.sessionId ? dispatchRetryIdentity(pkt) : null
+                };
+                inFlight.set(dispatchId, flight);
                 launchedIds.add(dispatchId);
-                startDispatch(adapterInfo, pkt, storage, preconditions[index], {
-                  onStarted() {
-                    const { taskId, stageId, role, action } = pkt;
-                    executions.set(dispatchId, {
-                      taskId: String(taskId),
-                      stageId,
-                      role,
-                      action
-                    });
-                    publishExecutions([...executions.values()]);
-                  },
-                  onEnded: () => endExecution(dispatchId)
-                }).then(
-                  (runRes) => enqueue(dispatchId, { runRes }),
-                  (error) => enqueue(dispatchId, { error })
+                const instrument = profile && (sessionPolicy.mode !== "off" || adapterInfo.source === "builtin");
+                launch(
+                  flight,
+                  claim.sessionId ? {
+                    v: 1,
+                    mode: "resume",
+                    sessionId: claim.sessionId,
+                    delta: claim.delta
+                  } : instrument ? { v: 1, mode: "new" } : null
                 );
               }
               publish();
@@ -1112,7 +1374,12 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             );
           }
         } : check,
-        onContention: once ? () => observeContendedRunner(observe) : void 0,
+        onContention: sessionPolicy.resetKey ? () => {
+          throw runnerBlocked(
+            observe(),
+            "session-reset-requires-new-owner"
+          );
+        } : once ? () => observeContendedRunner(observe) : void 0,
         renewIntervalMs: 5e3,
         runnerInfo: () => {
           const setting = loadLedgerState(ledgerDir).runner.concurrencySetting;
@@ -1364,7 +1631,7 @@ function statusTaskView(next, tasks, focused) {
 }
 
 // src/cli/worker.mjs
-import { resolve as resolve2 } from "node:path";
+import { resolve as resolve3 } from "node:path";
 import {
   approveStage,
   assertMasterTaskPriority,
@@ -1593,7 +1860,7 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
       const pre = readDispatchPreconditionsStrict(flags, {
         requireManual: false
       });
-      if (!pre || !process.env.SILVERMOON_LEDGER || resolve2(process.env.SILVERMOON_LEDGER) !== ledgerDir || process.env.SILVERMOON_ROLE !== role || process.env.SILVERMOON_TASK_ID !== blockOptions.taskId || process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId || process.env.SILVERMOON_ACTION !== pre.action || process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId) {
+      if (!pre || !process.env.SILVERMOON_LEDGER || resolve3(process.env.SILVERMOON_LEDGER) !== ledgerDir || process.env.SILVERMOON_ROLE !== role || process.env.SILVERMOON_TASK_ID !== blockOptions.taskId || process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId || process.env.SILVERMOON_ACTION !== pre.action || process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId) {
         const error = new Error(
           "block-stage requires the Worker's own active Runner dispatch."
         );
@@ -1827,9 +2094,9 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
 
 // src/cli/silvermoon.mjs
 var __dirname2 = dirname2(fileURLToPath2(import.meta.url));
-var skillRoot2 = resolve3(__dirname2, "..");
+var skillRoot2 = resolve4(__dirname2, "..");
 function getPackageVersion() {
-  const pkg = JSON.parse(readFileSync(join3(skillRoot2, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync2(join4(skillRoot2, "package.json"), "utf8"));
   return pkg.version || "0.0.0";
 }
 function printHelp3() {
@@ -1981,7 +2248,7 @@ function readJsonArg(raw) {
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     return JSON.parse(trimmed);
   }
-  return JSON.parse(readFileSync(resolve3(trimmed), "utf8"));
+  return JSON.parse(readFileSync2(resolve4(trimmed), "utf8"));
 }
 function parseWorkspaceFlags(flags, prefix2 = "workspace-") {
   const mode = getFlagString3(flags, `${prefix2}mode`, null);
@@ -2557,10 +2824,10 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         const objDir = await resolveBoundObject(
           ledgerDir,
           role.cid,
-          join3(ledgerDir, "roles", role.id),
+          join4(ledgerDir, "roles", role.id),
           { stable: true }
         );
-        const content = readFileSync(join3(objDir, "index.md"), "utf8");
+        const content = readFileSync2(join4(objDir, "index.md"), "utf8");
         printOutput3(flags, { ok: true, role, objectDir: objDir, content });
         break;
       }
@@ -2644,7 +2911,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
         const objDir = await resolveBoundObject(
           ledgerDir,
           tpl.cid,
-          join3(ledgerDir, "templates", tpl.id),
+          join4(ledgerDir, "templates", tpl.id),
           { stable: true }
         );
         printOutput3(flags, { ok: true, template: tpl, objectDir: objDir });

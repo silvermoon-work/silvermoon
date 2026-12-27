@@ -168,6 +168,28 @@ baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 For persistent dispatch stalls and explicit recovery, see
 [阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
 
+### Runner role sessions
+
+`run --session-mode auto` (default) can resume a verified local harness session
+for the same project, task, role, model, role definition and workspace. A review
+rejection, stage change or ordinary `reopen-stage` does not itself reset the
+session. The current dispatch always replaces old authorization. On a cold
+dispatch the Worker uses the current ledger and its structured role note.
+
+The verified native Copilot CLI version is 1.0.129; other built-in harnesses,
+unverified versions/shims, and custom adapters without `sessionProtocol: 1`
+remain stateless. Session handles live in local user state, not in the ledger or
+archive. Use `--session-mode off` for a cold baseline; it invalidates any local
+slot it touches. Use `--reset-session 53:dev` when starting a new Runner to
+reset only that task and role. `--dry-run` does not change local state.
+
+By default a verified context window reaching `--session-context-ratio 0.60`
+triggers a rebuild on the next dispatch. Compaction or overflow invalidates the
+session independently. Without exact window data, the default is
+`--session-max-dispatches 12`. Runner JSON and usage records report reuse, reset
+reason, attempt coverage and attributable cache and first-output data; missing
+supplier data remains unknown.
+
 ### 运行中调整 Runner 并发
 
 ```sh

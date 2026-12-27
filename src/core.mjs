@@ -5,6 +5,8 @@ export * from "./object-views.mjs";
 export * from "./migrate-objects.mjs";
 export * from "./dispatch-comparisons.mjs";
 export * from "./dispatch-launch.mjs";
+export { openRunnerSessions, parseSessionPolicy } from "./runner-sessions.mjs";
+export * from "./stage-convergence.mjs";
 export * from "./bundle.mjs";
 export * from "./config.mjs";
 export {

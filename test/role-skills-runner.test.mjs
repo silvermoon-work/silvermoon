@@ -25,6 +25,9 @@ import {
   getObjectCacheRoot,
   initProject,
   loadLedgerState,
+  measureStageConvergence,
+  readEvents,
+  reopenStage,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
@@ -59,6 +62,9 @@ async function setup(
     worktree = false,
     invalid = false,
     unique = false,
+    stages = [
+      { id: "work", proposer: "dev", approvers: [], deliverable: "01-work" },
+    ],
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "sm-skills-run-"));
@@ -81,6 +87,18 @@ async function setup(
   );
   const { cid } = await defineRole({ ledgerDir, fromDir: source });
   await setRoleModel({ ledgerDir, role: "dev", harness, model: "test-model" });
+  if (stages.some(({ approvers }) => approvers.includes("qa"))) {
+    const qa = join(root, "qa");
+    mkdirSync(qa);
+    writeFileSync(join(qa, "index.md"), "---\nid: qa\n---\n# qa\n");
+    await defineRole({ ledgerDir, fromDir: qa });
+    await setRoleModel({
+      ledgerDir,
+      role: "qa",
+      harness,
+      model: "test-model",
+    });
+  }
   let workspace;
   if (worktree) {
     const path = join(root, "worktree-source");
@@ -109,9 +127,7 @@ async function setup(
     ledgerDir,
     title: "Test Runner",
     towerJson: {
-      stages: [
-        { id: "work", proposer: "dev", approvers: [], deliverable: "01-work" },
-      ],
+      stages,
     },
     workspace,
     activate: true,
@@ -365,7 +381,7 @@ else console.log(JSON.stringify({ args, stdin: readFileSync(0, "utf8") }));`,
   },
 );
 
-function runnerEnv(root, script) {
+function runnerEnv(root, script, sessionProtocol) {
   const home = join(root, "home");
   const adapter = join(root, "adapter.mjs");
   mkdirSync(home);
@@ -373,11 +389,228 @@ function runnerEnv(root, script) {
   writeFileSync(
     join(home, "config.json"),
     JSON.stringify({
-      adapters: { mock: { executable: process.execPath, args: [adapter] } },
+      adapters: {
+        mock: {
+          executable: process.execPath,
+          args: [adapter],
+          sessionProtocol,
+        },
+      },
     }),
   );
   return { ...process.env, SILVERMOON_HOME: home };
 }
+
+test("role sessions survive rejection, ordinary reopen and Runner replacement; missing handle retries once", async (t) => {
+  const { root, ledgerDir, task } = await setup(t, {
+    harness: "mock",
+    stages: [
+      {
+        id: "work",
+        proposer: "dev",
+        approvers: ["qa"],
+        deliverable: "01-work",
+      },
+      {
+        id: "next",
+        proposer: "dev",
+        approvers: ["qa"],
+        deliverable: "02-next",
+      },
+    ],
+  });
+  const captures = join(root, "observations.jsonl");
+  const env = {
+    ...runnerEnv(
+      root,
+      `
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { composeDispatchPrompt } from ${JSON.stringify(coreUrl)};
+const pkt = JSON.parse(readFileSync(0, "utf8"));
+const { session, dispatchId, role, taskId, stageId } = pkt;
+const prompt = composeDispatchPrompt(pkt);
+const resume = session?.mode === "resume";
+const emit = (fields) => writeFileSync(4, JSON.stringify({ v:1, dispatchId, ...fields })+"\\n");
+appendFileSync(${JSON.stringify(captures)}, JSON.stringify({ dispatchId, role, stageId, mode:session?.mode, prompt })+"\\n");
+if (stageId === "next" && role === "dev" && resume) {
+  emit({kind:"error", code:"missing", beforeWork:true});
+  process.exit(1);
+}
+const run = (command, args, input) => spawnSync(process.execPath, [
+  pkt.cliPath,"worker","--as",role,"--ledger",pkt.ledgerDir,command,
+  "--task",taskId,"--stage",stageId,...args,"--json"
+], {encoding:"utf8", input});
+const ok = (res) => {
+  assert.equal(res.status,0,res.stderr || res.stdout);
+  return JSON.parse(res.stdout);
+};
+assert.equal(process.env.SILVERMOON_DISPATCH_ID, dispatchId);
+assert.equal(process.env.SILVERMOON_EXPECTED_PROPOSAL_ID, String(pkt.expectedProposalId));
+if (session) {
+  emit({kind:"session", state:resume?"resumed":"created", sessionId:session.sessionId??randomUUID()});
+  emit({kind:"first-output"});
+}
+if (pkt.action === "review") {
+  if (stageId === "next") {
+    const text = readFileSync(join(pkt.currentDeliverablePath,"index.md"),"utf8");
+    assert.match(text,/F1 resolved under current upstream consensus/);
+    ok(run("approve-stage",["--proposal",String(pkt.expectedProposalId)]));
+  } else if (!resume) ok(run("reject-stage",["--proposal",String(pkt.expectedProposalId),"--reason","-"],"Fix B1; retain B2."));
+  else {
+    const task = JSON.parse(spawnSync(process.execPath, [pkt.cliPath,"worker","--as",role,"--ledger",pkt.ledgerDir,"show-task","--task",taskId,"--json"],{encoding:"utf8"}).stdout).task;
+    const previous = task.stages[0].proposals[0].proposalId;
+    const stale = run("approve-stage",["--proposal",String(previous)]);
+    assert.notEqual(stale.status,0);
+    assert.match(stale.stderr + stale.stdout,/STALE_DISPATCH|INVALID_PROPOSAL/);
+    assert.match(readFileSync(join(pkt.currentDeliverablePath,"index.md"),"utf8"),/B1 resolved; B2 retained/);
+    ok(run("approve-stage",["--proposal",String(pkt.expectedProposalId)]));
+    emit({kind:"error", code:"overflow", beforeWork:false});
+    process.exitCode = 7;
+  }
+} else {
+  const { draftDir } = ok(run("prepare-draft",[]));
+  let content = "B2 retained";
+  if (stageId === "work" && resume) content = "B1 resolved; B2 retained";
+  if (stageId === "next") {
+    assert.match(readFileSync(pkt.contextPath,"utf8"),/Unresolved F1/);
+    assert.match(prompt,/Current ledger and dispatch override stale notes/);
+    content = "F1 resolved under current upstream consensus";
+  }
+  writeFileSync(join(draftDir,"deliverable","index.md"),content);
+  const draftNote = join(draftDir,"context","draft.md");
+  writeFileSync(draftNote,"Unresolved F1; prior decision superseded by ledger.");
+  ok(run("propose-stage",["--from",join(draftDir,"deliverable"),"--summary",content]));
+  ok(run("commit-context",["--from",draftDir,"--cleanup"]));
+}
+console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
+`,
+      1,
+    ),
+    LOCALAPPDATA: join(root, "local"),
+    XDG_STATE_HOME: join(root, "local"),
+    IPAB_EVAL_RUN_ID: "session-regression",
+  };
+  const runner = (...extra) =>
+    JSON.parse(
+      success(
+        run(
+          process.execPath,
+          [
+            bin,
+            "run",
+            "--ledger",
+            ledgerDir,
+            "--adapter",
+            "mock",
+            "--max-rejections",
+            "1",
+            "--max-steps",
+            "1",
+            "--json",
+            ...extra,
+          ],
+          { env },
+        ),
+      ),
+    );
+  const step = (...extra) => runner(...extra).dispatches[0];
+  const one = step();
+  const reject = step();
+  assert.equal(one.sessionResetReason, "no-local-session");
+  assert.equal(reject.sessionResetReason, "no-local-session");
+  await reopenStage({
+    ledgerDir,
+    taskId: task.id,
+    stageId: "work",
+    reason: "Finish B1 without losing B2.",
+  });
+  const repropose = step();
+  const review = step();
+  for (const row of [repropose, review]) {
+    assert.equal(row.outcome, "completed");
+    assert.equal(row.sessionReused, true);
+    assert.equal(row.sessionResetReason, null);
+  }
+  assert.equal(review.exitCode, 7);
+  assert.equal(review.attempts[0].reason, "overflow");
+  assert.equal(review.attempts.length, 1);
+  const retry = step();
+  assert.equal(retry.outcome, "completed");
+  assert.equal(retry.sessionReused, false);
+  assert.equal(retry.sessionResetReason, "session-missing");
+  assert.equal(retry.attempts.length, 2);
+  assert.equal(retry.usage.input_tokens, 10);
+  assert.equal(retry.launchConfirmed, true);
+  assert.doesNotMatch(
+    JSON.stringify([one, reject, repropose, review, retry]),
+    /sessionId|copilotUsage/,
+  );
+  const observations = readFileSync(captures, "utf8")
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(
+    observations.map(({ mode }) => mode),
+    ["new", "new", "resume", "resume", "resume", "new"],
+  );
+  const [, , hotProposal, hotReview, failedResume, coldRetry] = observations;
+  assert.match(
+    hotProposal.prompt,
+    /^These instructions and authorizations replace all prior/,
+  );
+  assert.match(hotProposal.prompt, /expectedProposalId=null/);
+  assert.match(hotProposal.prompt, /Fix B1; retain B2/);
+  assert.doesNotMatch(hotProposal.prompt, /Tower Roadmap/);
+  assert.match(
+    hotReview.prompt,
+    new RegExp(`--proposal ${repropose.matchedEvent.seq}`),
+  );
+  assert.equal(failedResume.dispatchId, coldRetry.dispatchId);
+  const events = readEvents(ledgerDir);
+  assert.equal(
+    events.filter((event) => event.payload.dispatchId === retry.dispatchId)
+      .length,
+    1,
+  );
+  const convergence = measureStageConvergence(
+    [...events, ...events],
+    [one, reject, repropose, review, retry],
+  );
+  assert.deepEqual(
+    convergence.map(({ stageId, rejections, reworkRounds, status }) => [
+      stageId,
+      rejections,
+      reworkRounds,
+      status,
+    ]),
+    [
+      ["work", 1, 1, "passed"],
+      ["next", 0, 0, "unpassed"],
+    ],
+  );
+  const slots = join(env.LOCALAPPDATA, "silvermoon", "runner-sessions", "v1");
+  const fileNames = () =>
+    readdirSync(slots).filter((name) => name.endsWith(".json"));
+  const before = fileNames().map((name) =>
+    readFileSync(join(slots, name), "utf8"),
+  );
+  assert.equal(before.length, 2);
+  const reset = ["--reset-session", `${task.id}:qa`];
+  assert.equal(runner(...reset, "--dry-run").dryRun, true);
+  assert.deepEqual(
+    fileNames().map((name) => readFileSync(join(slots, name), "utf8")),
+    before,
+  );
+  const final = step(...reset);
+  assert.equal(final.sessionResetReason, "explicit");
+  assert.equal(final.sessionReused, false);
+  assert.equal(final.outcome, "completed");
+  assert.deepEqual(fileNames(), []);
+});
 
 test("Runner forwards only schema-valid skill diagnostics after a successful dispatch", async (t) => {
   const { root, ledgerDir, cid } = await setup(t, {

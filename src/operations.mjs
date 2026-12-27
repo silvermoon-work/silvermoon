@@ -2226,6 +2226,21 @@ function assertCurrentWorkerDispatch(state, pre) {
   return { task, idx, stage };
 }
 
+// Caller holds the ledger lock through starting the replacement process.
+export function canRetryWorkerDispatch(ledgerDir, state, pre) {
+  if (state.runner.paused || state.latestSeq !== pre.dispatchStartSeq)
+    return false;
+  try {
+    assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+    assertCurrentWorkerDispatch(state, pre);
+    return true;
+  } catch (error) {
+    if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+      return false;
+    throw error;
+  }
+}
+
 const STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
 
 function eventsSinceDispatch(ledgerDir, pre) {

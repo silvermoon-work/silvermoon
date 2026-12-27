@@ -91,6 +91,7 @@ export function recordDispatchLaunch(pkt) {
     taskId: pkt.taskId,
     stageId: pkt.stageId,
     action: pkt.action,
+    role: pkt.role,
     status: "started",
     order: (launches.at(-1)?.order ?? 0) + 1,
     watermark: pkt.eventWatermark,
@@ -109,6 +110,17 @@ export function recordDispatchLaunch(pkt) {
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+export function hasLaterRoleLaunch(ledgerDir, task, role, anchor) {
+  return task.tower.stages.some((stage) =>
+    readLaunches(ledgerDir, task.id, stage.stageId).some(
+      (launch) =>
+        launch.dispatchId !== anchor.payload.dispatchId &&
+        launch.watermark >= anchor.seq &&
+        (launch.role === role || launch.role === undefined),
+    ),
+  );
 }
 
 function historicInputs(history, taskId, consensusId) {

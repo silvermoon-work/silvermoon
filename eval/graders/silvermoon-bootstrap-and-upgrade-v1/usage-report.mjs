@@ -28,6 +28,23 @@ const limit = 10_000;
 const bytesLimit = 32 * 1024 * 1024;
 const states = ["unknown", "complete", "partial", "incomparable"];
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
+const resetReasons = new Set([
+  "disabled",
+  "explicit",
+  "unsupported",
+  "no-local-session",
+  "invalid-state",
+  "harness-changed",
+  "model-changed",
+  "role-changed",
+  "workspace-changed",
+  "resume-failed",
+  "session-missing",
+  "compacted",
+  "overflow",
+  "context-ratio",
+  "max-dispatches",
+]);
 const identifier = (value) =>
   typeof value === "string" && value.length > 0 && value.length <= 256;
 
@@ -104,7 +121,8 @@ function validPart(record) {
     const value = record.usage[metric];
     const state = record.state[metric];
     return value === null
-      ? state === "unknown"
+      ? state === "unknown" ||
+          (metric === "billing_units" && state === "incomparable")
       : validValue(metric, value) &&
           (state === "complete" || state === "partial");
   });
@@ -114,6 +132,7 @@ export function readWorkerUsage(ledgerDir, run, snapshotDir) {
   const diagnostics = new Set();
   const sourceIds = [];
   const summaries = [];
+  const dispatches = [];
   const budget = { entries: limit, bytes: bytesLimit, limited: false };
   let uncertain = run?.captureComplete !== true;
   if (uncertain) diagnostics.add("capture-incomplete");
@@ -198,12 +217,67 @@ export function readWorkerUsage(ledgerDir, run, snapshotDir) {
             continue;
           }
           sourceIds.push(runnerRunId);
-          const leaves = [...parts]
+          const accepted = [...parts]
             .filter(([index]) => !conflicts.has(index))
-            .sort(([a], [b]) => a - b)
-            .map(([index, record]) =>
-              summarizePart(record, `${runnerRunId}:${index}`),
-            );
+            .sort(([a], [b]) => a - b);
+          for (const [, record] of accepted) {
+            const { comparable } = record;
+            const input = comparable?.input;
+            const cacheRead = comparable?.cacheRead;
+            const tokens =
+              count(input) && count(cacheRead) && cacheRead <= input
+                ? {
+                    input,
+                    cacheRead,
+                    totalTokens:
+                      count(comparable.totalTokens) &&
+                      comparable.totalTokens >= input
+                        ? comparable.totalTokens
+                        : null,
+                  }
+                : null;
+            dispatches.push({
+              taskId:
+                typeof record.taskId === "string" && /^\d+$/.test(record.taskId)
+                  ? record.taskId
+                  : null,
+              stageId:
+                typeof record.stageId === "string" &&
+                /^[a-z0-9_-]{1,96}$/i.test(record.stageId)
+                  ? record.stageId
+                  : null,
+              dispatchStartSeq: count(record.dispatchStartSeq)
+                ? record.dispatchStartSeq
+                : null,
+              launchConfirmed: record.launchConfirmed === true,
+              sessionReused:
+                typeof record.sessionReused === "boolean"
+                  ? record.sessionReused
+                  : null,
+              sessionResetReason: resetReasons.has(record.sessionResetReason)
+                ? record.sessionResetReason
+                : null,
+              resumeAttempted:
+                typeof record.resumeAttempted === "boolean"
+                  ? record.resumeAttempted
+                  : null,
+              attempts:
+                Array.isArray(record.attempts) &&
+                record.attempts.length >= 1 &&
+                record.attempts.length <= 2
+                  ? record.attempts.length
+                  : null,
+              firstOutputMs:
+                Number.isFinite(record.firstOutputMs) &&
+                record.firstOutputMs >= 0
+                  ? record.firstOutputMs
+                  : null,
+              comparable: tokens,
+            });
+          }
+          const leaves = accepted.map(([index, record]) =>
+            summarizePart(record, `${runnerRunId}:${index}`),
+          );
           const closed = validManifest && manifest.closed === true;
           const missing = closed ? manifest.attemptCount - leaves.length : null;
           if (!closed) warn("runner-unclosed");
@@ -233,8 +307,45 @@ export function readWorkerUsage(ledgerDir, run, snapshotDir) {
   const workers = aggregateUsage(summaries, uncertain ? null : 0);
   return {
     workers,
+    dispatches,
     sourceIds,
     diagnostics: [...diagnostics, ...workers.diagnostics],
+  };
+}
+
+export function sessionMetrics(dispatches) {
+  const known = dispatches.filter(
+    ({ sessionReused }) => sessionReused !== null,
+  );
+  const latencies = dispatches
+    .flatMap(({ firstOutputMs }) =>
+      firstOutputMs === null ? [] : [firstOutputMs],
+    )
+    .sort((a, b) => a - b);
+  const tokens = dispatches.flatMap(({ comparable }) =>
+    comparable ? [comparable] : [],
+  );
+  const sum = (key, samples = tokens) =>
+    samples.reduce((total, item) => total + item[key], 0);
+  const input = sum("input");
+  const cacheRead = sum("cacheRead");
+  const totals = tokens.filter(({ totalTokens }) => totalTokens !== null);
+  return {
+    sm_session_dispatches: dispatches.length,
+    sm_session_known: known.length,
+    sm_session_reused: known.length
+      ? known.filter((row) => row.sessionReused).length
+      : null,
+    sm_session_cache_known: tokens.length,
+    sm_session_cache_read_ratio: input > 0 ? cacheRead / input : null,
+    sm_session_uncached_input: tokens.length ? input - cacheRead : null,
+    sm_session_total_tokens_known: totals.length,
+    sm_session_total_tokens: totals.length ? sum("totalTokens", totals) : null,
+    sm_session_first_output_known: latencies.length,
+    sm_session_first_output_p50_ms:
+      latencies[Math.ceil(latencies.length * 0.5) - 1] ?? null,
+    sm_session_first_output_p95_ms:
+      latencies[Math.ceil(latencies.length * 0.95) - 1] ?? null,
   };
 }
 
@@ -284,7 +395,7 @@ export function flatUsage(usage) {
 }
 
 export function graderUsage(ctx, ledgerDir, notes) {
-  const { workers, diagnostics } = readWorkerUsage(
+  const { workers, diagnostics, dispatches } = readWorkerUsage(
     ledgerDir,
     ctx.run,
     ctx.snapshotDir,
@@ -305,7 +416,7 @@ export function graderUsage(ctx, ledgerDir, notes) {
       `Silvermoon usage: incomparable billing (${parts.join(", ")}${usage.total.billingParts.length > 20 ? ", …" : ""})`,
     );
   }
-  return flatUsage(usage);
+  return { ...flatUsage(usage), ...sessionMetrics(dispatches) };
 }
 
 export function reconcileWorkers(workers, telemetry, hasSnapshot, diagnostics) {
