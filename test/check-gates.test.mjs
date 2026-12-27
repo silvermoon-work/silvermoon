@@ -15,13 +15,16 @@ import {
 } from "../src/check-contract.mjs";
 import { collectObjectReferences } from "../src/archive-ledger.mjs";
 import { reduceEvents, deriveStageStatus } from "../src/tower.mjs";
-import { getLatestSeq, loadLedgerState } from "../src/events.mjs";
+import { getLatestSeq, loadLedgerState, transact } from "../src/events.mjs";
 import {
   activateTask,
+  configureTower,
   createTask,
   importPreset,
   initProject,
+  proposeStage,
   reopenStage,
+  setTaskDeps,
   setTower,
   setRoleModel,
   setWorkspace,
@@ -609,6 +612,112 @@ test("only complete formal results establish gate consensus; archive records bot
     [...collectObjectReferences(events).keys()].sort(),
     [cid, resultCid].sort(),
   );
+});
+
+test("formal auto-consensus releases whole-task chains and workspace invalidation fences milestone waiters", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sm-check-wait-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ledgerDir = join(root, "ledger");
+  await initProject({ ledgerDir, slug: "wait", goal: "Release Check waits" });
+  await importPreset({
+    ledgerDir,
+    presetRef: "software-dev",
+    skillRoot: join(import.meta.dirname, ".."),
+  });
+  const draft = join(root, "evidence");
+  await mkdir(draft);
+  await writeFile(join(draft, "index.md"), "Candidate.");
+  const deliverableCid =
+    "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi";
+  const add = async (stages) =>
+    (
+      await createTask({
+        ledgerDir,
+        title: "Check milestone",
+        activate: true,
+        towerJson: { stages },
+      })
+    ).id;
+  const submit = (taskId) =>
+    proposeStage({ ledgerDir, taskId, stageId, role: "dev", fromDir: draft });
+  const work = { id: stageId, proposer: "dev", approvers: [] };
+  const producer = await add([
+    {
+      ...work,
+      checks: [{ key: "deliverable", cid: deliverableCid, bind: {} }],
+    },
+  ]);
+  const { proposalId } = await submit(producer);
+  const dependent = async (target) => {
+    const taskId = await add([work, { ...work, id: "optional" }]);
+    await submit(taskId);
+    await setTaskDeps({ ledgerDir, taskId, add: [target] });
+    await configureTower({ ledgerDir, taskId, skip: ["optional"] });
+    return taskId;
+  };
+  const first = await dependent(producer);
+  const second = await dependent(first);
+  const state = () => loadLedgerState(ledgerDir);
+  for (const id of [producer, first, second])
+    assert.equal(state().tasks.get(id).status, "active");
+  await transact(ledgerDir, (st) => {
+    const { workspaceRevision, tower } = st.tasks.get(producer);
+    const stage = tower.stages[0];
+    const proposal = stage.proposals[0];
+    const identity = {
+      taskId: producer,
+      stageId,
+      proposalId,
+      artifactCid: proposal.artifactCid,
+      upstreamConsensusId: null,
+      contractRevision: stage.contractRevision,
+      approvalPolicyRevision: stage.approvalPolicyRevision,
+      workspaceRevision,
+      paramsDigest: proposal.gatePlan.paramsDigest,
+      gateDigest: proposal.gatePlan.gateDigest,
+      attemptId: "fixture",
+    };
+    const check = (type, extra) => ({
+      type,
+      actor: "silvermoon",
+      payload: { ...identity, ...extra },
+    });
+    return {
+      events: [
+        check("check.started", { owner: "fixture" }),
+        check("check.recorded", {
+          ordinal: 0,
+          cid: deliverableCid,
+          key: "deliverable",
+          decision: "PASS",
+          resultCid,
+          trustDigest: "a".repeat(64),
+        }),
+        check("check.finished", {
+          decision: "PASS",
+          results: [st.latestSeq + 2],
+        }),
+      ],
+    };
+  });
+  for (const id of [producer, first, second])
+    assert.equal(state().tasks.get(id).status, "completed");
+
+  const waiter = await add([work]);
+  await setTaskDeps({
+    ledgerDir,
+    taskId: waiter,
+    at: stageId,
+    add: [`${producer}:${stageId}`],
+  });
+  const epoch = state().tasks.get(waiter).dispatchEpoch;
+  await setWorkspace({
+    ledgerDir,
+    taskId: producer,
+    workspace: { mode: "dir", path: root },
+  });
+  assert.equal(state().tasks.get(waiter).dispatchEpoch, epoch + 1);
+  await assert.rejects(submit(waiter), { code: "DEPENDENCY_UNSATISFIED" });
 });
 
 test("a partial attempt cannot PASS and authorization loss blocks, not rejects", () => {

@@ -36,12 +36,14 @@ const MILESTONE_EVENTS = new Set([
   "task.activated",
   "task.deactivated",
   "task.closed",
+  "task.workspace.set",
   "task.stage.approvers.set",
   "task.stage.updated",
   "task.stage.reopened",
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
+  "check.finished",
 ]);
 
 export const KNOWN_EVENT_TYPES = new Set([
