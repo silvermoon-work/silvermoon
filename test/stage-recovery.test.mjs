@@ -60,6 +60,38 @@ const relevantEvents = (events) =>
     ),
   );
 
+test("wait-event preserves the Check challenge kind and affected instance", async (t) => {
+  const f = await fixture(
+    t,
+    [
+      {
+        ...stage("design"),
+        checks: [
+          {
+            key: "workspace",
+            cid: "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
+            bind: {},
+          },
+        ],
+      },
+    ],
+    `
+failure(worker("block-stage", ["--check", "unknown", "--reason=-"], reason));
+success(worker("block-stage", ["--check", "workspace", "--reason=-"], reason));
+`,
+  );
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "blocked");
+  const { outcome, gates } = f.wait("--task", f.id);
+  assert.equal(outcome, "matched");
+  assert.equal(gates.length, 1);
+  const [gate] = gates;
+  assert.equal(gate.reason, "worker-blocked");
+  assert.equal(gate.kind, "challenged");
+  assert.equal(gate.checkKey, "workspace");
+  assert.equal(gate.stageId, "design");
+  assert.equal(gate.blockSeq, f.getTask().stageBlock.seq);
+});
+
 async function fixture(
   t,
   stages,
