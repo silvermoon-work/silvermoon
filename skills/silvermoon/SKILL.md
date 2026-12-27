@@ -88,9 +88,21 @@ dual-loop Runner (`silvermoon run`).
    `set-role-model --harness <h> --role <r> --model <m> [--reason <file|->]`).
 4. **Create & activate tasks**:
    `silvermoon create-task --project <slug> --title "<title>" [--description <file|->] --template feature --workspace-mode git-worktree --workspace-path "<repo>" --activate`
-5. **Run the deterministic dual-loop scheduler**:
-   `silvermoon run --project <slug> --adapter copilot --concurrency 3`
-6. **Handle `need-user` gates**:
+5. **Start the shared Runner & observe progress via `wait-event`**: Separate
+   execution from observation:
+   - Start (or confirm) the shared Runner as a detached/background process:
+     `silvermoon run --project <slug> --adapter <id> --if-not-running` (pass
+     `--concurrency <n>` only to override the initial target). Never rely on
+     waiting for `run` to exit—a shared Runner may keep running for other
+     sessions' tasks even after your task hits a gate.
+   - Track progress for your session's scope with event-driven
+     `silvermoon wait-event` (scoped by `--task`, `--tag`, or `--workspace` with
+     `--on need-user --on task-terminal --on runner-stopped`, advancing with
+     `--after-seq <latestSeq>`). Never poll `show-status` or `runner-status` in
+     a loop. See **Multi-Session Collaboration** below for full `wait-event`
+     examples and cursor rules.
+6. **Handle `need-user` gates**: When `wait-event` reports `need-user` for your
+   scope:
    - `user-approval`: review deliverable with user, then
      `approve-stage --task <id> --stage <stage> --proposal <proposalId> --confirmation <file|-> [--comment <file|->]`
      or
@@ -103,6 +115,12 @@ dual-loop Runner (`silvermoon run`).
      or `wait-event --on need-user`. After verifying the target, use
      `reopen-stage --task <id> --stage <stage> --reason <file|->`. Reopening
      requires fresh consensus without rewriting the audit history.
+
+   After resolving a gate, start the Runner with
+   `silvermoon run --project <slug> --adapter <id> --if-not-running`
+   (detached/background) if work remains and resume `wait-event` with
+   `--after-seq <latestSeq>`.
+
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
    - Directives remain visible in every matching Worker session until retired.
