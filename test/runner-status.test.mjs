@@ -18,6 +18,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   closeTask,
   createTask,
@@ -956,6 +957,18 @@ writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
         meta.concurrency === concurrency && meta.activeWorkers === activeWorkers
       );
     }, `target ${concurrency}, active ${activeWorkers}`);
+  const observeExecutions = (runner, expected, pauseState = running) =>
+    until(
+      () => {
+        assert.equal(runner.isClosed(), false, runner.stderr());
+        const observed = inspectRunnerExecutions(f.ledger, pauseState);
+        return (
+          observed.runner.pid === runner.child.pid &&
+          isDeepStrictEqual(observed.executions, expected)
+        );
+      },
+      `Runner to publish executions ${JSON.stringify(expected)}`,
+    );
   const seen = (id, stagePhase = "work-started") =>
     existsSync(file(id, stagePhase));
   const started = async (id) => {
@@ -977,6 +990,7 @@ writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
     start,
     metrics,
     observe,
+    observeExecutions,
     seen,
     started,
     summary,
@@ -1416,9 +1430,7 @@ test("Non-watch pause drains existing workers without admitting new work", async
   await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
   setConcurrency(s.f, 2);
   await s.observe(runner, 2, 1);
-  assert.deepEqual(inspectRunnerExecutions(s.f.ledger, pause).executions, [
-    execution(a),
-  ]);
+  await s.observeExecutions(runner, [execution(a)], pause);
   s.finish(a);
   const result = await s.summary(runner);
   assert.equal(result.stopReason, "paused");
@@ -1435,6 +1447,8 @@ test("Built Runner crash revokes execution; a new Runner starts empty", async (t
   const a = await s.task({ title: "fail" });
   const runner = s.start(["--concurrency", "1"]);
   const { pid } = await s.started(a);
+  // The adapter can write its marker before the Runner confirms and publishes launch.
+  await s.observeExecutions(runner, [execution(a)]);
   const abort = new AbortController();
   const server = await startStatusServer({
     port: 0,
@@ -1544,15 +1558,11 @@ test("Built Runner crash revokes execution; a new Runner starts empty", async (t
     await close(a);
     const gate = await s.gate();
     const successor = s.start(["--watch", "--concurrency", "1"]);
-    await until(
-      () =>
-        sample().runner.pid === successor.child.pid &&
-        sample().executions?.length === 0,
-      "new Runner publishes its own empty set",
-    );
+    await s.observeExecutions(successor, []);
     assert.deepEqual((await status()).executions, []);
     const b = await s.task();
     await s.started(b);
+    await s.observeExecutions(successor, [execution(b)]);
     assert.deepEqual((await status()).executions, [execution(b)]);
     s.finish(b);
     await close(gate);

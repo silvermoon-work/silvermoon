@@ -122,9 +122,11 @@ function startCli(t, f, args, nodeArgs = []) {
 
 function waitingForInput(t, f, args) {
   const preload = join(f.dir, "observe-stdin.mjs");
-  writeFileSync(
-    preload,
-    `
+  // Both children import this file; don't truncate it while one may be loading it.
+  if (!existsSync(preload)) {
+    writeFileSync(
+      preload,
+      `
 const stdin = process.stdin;
 const iterate = stdin[Symbol.asyncIterator];
 stdin[Symbol.asyncIterator] = function () {
@@ -142,7 +144,8 @@ stdin[Symbol.asyncIterator] = function () {
   return iterator;
 };
 `,
-  );
+    );
+  }
   const { child, done } = startCli(t, f, args, [
     "--import",
     pathToFileURL(preload).href,
