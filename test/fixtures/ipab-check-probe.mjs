@@ -1154,7 +1154,7 @@ if (args.includes("host") && args.includes("status"))
     await waitFor(() => existsSync(registration), "registration live");
     await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
       record = JSON.parse(await readFile(registration, "utf8"));
-      let current = "";
+      let current;
       const cutoff = performance.now() + 25_000;
       do {
         current = await readFile(observations, "utf8");
