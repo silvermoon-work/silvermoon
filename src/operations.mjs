@@ -2646,6 +2646,7 @@ async function prepareCheckReview(
     dispatchEpoch: task.dispatchEpoch,
     towerRevision: task.towerRevision,
     workspaceRevision: task.workspaceRevision,
+    dispatchPreconditions: pre,
   });
 }
 
@@ -3271,6 +3272,8 @@ export async function approveStage({
         `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
       );
     }
+    if (ticket && dispatchPreconditions)
+      assertActiveDispatch(absLedger, st, task.id, dispatchPreconditions);
     assertCheckTicket(task, idx, targetProposalId, ticket);
     const propReviews = stage.reviews.filter(
       (r) => r.proposalId === targetProposalId,
@@ -3432,6 +3435,8 @@ export async function rejectStage({
         `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
       );
     }
+    if (ticket && dispatchPreconditions)
+      assertActiveDispatch(absLedger, st, task.id, dispatchPreconditions);
     assertCheckTicket(task, idx, targetProposalId, ticket);
 
     const effectiveAck = resolveValidatedAckDirectiveSeq(

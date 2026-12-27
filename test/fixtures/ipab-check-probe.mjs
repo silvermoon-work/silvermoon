@@ -635,6 +635,19 @@ const call = (...args) => spawnSync(process.execPath, [
   ${JSON.stringify(cliPath)}, "worker", "--as", SILVERMOON_ROLE, ...args,
   "--task", SILVERMOON_TASK_ID, "--stage", SILVERMOON_STAGE_ID, "--json",
 ], { encoding: "utf8", windowsHide: true });
+if (SILVERMOON_ROLE === "arch") {
+  const { existsSync } = await import("node:fs");
+  const { setTimeout } = await import("node:timers/promises");
+  process.env.IPAB_CLI_ENTRY = process.env.CHECK_FIXTURE_APPROVAL_CLIENT;
+  const result = call("approve-stage");
+  writeFileSync(${JSON.stringify(join(root, "lost-owner-vote"))}, JSON.stringify({
+    status: result.status,
+    code: result.stderr ? JSON.parse(result.stderr.trim()).code : null,
+  }));
+  while (!existsSync(${JSON.stringify(join(root, "lost-owner-release"))}))
+    await setTimeout(25);
+  process.exit(0);
+}
 const draft = call("prepare-draft");
 assert.equal(draft.status, 0, draft.stderr);
 const { deliverableDir } = JSON.parse(draft.stdout);
@@ -657,6 +670,12 @@ assert.equal(submission.status, 0, submission.stderr);
     ledgerDir,
     harness: "preflight",
     role: "dev",
+    model: "test",
+  });
+  await setRoleModel({
+    ledgerDir,
+    harness: "preflight",
+    role: "arch",
     model: "test",
   });
   await writeFile(
@@ -1105,6 +1124,71 @@ if (args.includes("host") && args.includes("status"))
   assert.equal(deriveStageStatus(status(contested), 0), "approved");
   console.log(
     "Direct approval: checking rejected the early vote; a proof expiring while queued on the real ledger lock did not record a vote or block, and a fresh proof approved.",
+  );
+
+  const review = await create([{ ...approvedWork, approvers: ["arch"] }]);
+  await submit(review, "work");
+  await run();
+  await writeFile(observations, "");
+  const registration = join(
+    ledgerDir,
+    "tasks",
+    review,
+    ".active-dispatch.json",
+  );
+  const outcome = join(root, "lost-owner-vote");
+  const released = join(root, "lost-owner-release");
+  const waitFor = async (predicate, description) => {
+    const cutoff = performance.now() + 25_000;
+    while (performance.now() < cutoff) {
+      if (predicate()) return;
+      await setTimeout(25);
+    }
+    assert.fail(`Unreached approval fixture barrier: ${description}`);
+  };
+  instrumented.CHECK_FIXTURE_APPROVAL_CLIENT = proofForward;
+  const reviewer = run();
+  void reviewer.catch(() => {});
+  let record;
+  try {
+    await waitFor(() => existsSync(registration), "registration live");
+    await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
+      record = JSON.parse(await readFile(registration, "utf8"));
+      let current = "";
+      const cutoff = performance.now() + 25_000;
+      do {
+        current = await readFile(observations, "utf8");
+        if (current === "host observed\nhost observed\n") break;
+        await setTimeout(25);
+      } while (performance.now() < cutoff);
+      assert.equal(current, "host observed\nhost observed\n");
+      await writeFile(
+        registration,
+        JSON.stringify({ ...record, ownerToken: "superseded-fixture-owner" }),
+      );
+    });
+    await waitFor(() => existsSync(outcome), "queued vote returned");
+    assert.deepEqual(JSON.parse(await readFile(outcome, "utf8")), {
+      status: 1,
+      code: "STALE_DISPATCH",
+    });
+    assert.equal(deriveStageStatus(status(review), 0), "proposed");
+    assert.equal(
+      readEventsAfter(ledgerDir, 0).some(
+        ({ type, payload }) =>
+          payload.taskId === review &&
+          (type === "stage.approved" || type === "check.authorizationLost"),
+      ),
+      false,
+    );
+  } finally {
+    if (record) await writeFile(registration, JSON.stringify(record));
+    await writeFile(released, "{}");
+    await reviewer;
+    delete instrumented.CHECK_FIXTURE_APPROVAL_CLIENT;
+  }
+  console.log(
+    "Queued review: loss of Runner ownership recorded no vote or block.",
   );
 }
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { assertActiveDispatch } from "./active-dispatch.mjs";
 import { writeBundleManifest } from "./bundle.mjs";
 import { loadCheckBundle } from "./check-bundle.mjs";
 import { gateSatisfied, resolveCheckParameters } from "./check-contract.mjs";
@@ -495,6 +496,13 @@ export async function authorizeCheckRelease(ledgerDir, packet) {
   } catch (error) {
     await transact(ledgerDir, (latest) => {
       const actual = current(latest, packet);
+      if (packet.dispatchPreconditions)
+        assertActiveDispatch(
+          ledgerDir,
+          latest,
+          actual.task.id,
+          packet.dispatchPreconditions,
+        );
       if (actual.proposal.check?.finishedSeq !== proposal.check.finishedSeq)
         throw checkError("CHECK_EVENT_FENCE");
       return {
