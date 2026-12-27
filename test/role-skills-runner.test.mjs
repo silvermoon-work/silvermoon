@@ -1142,8 +1142,6 @@ if (pkt.role === "qa") {
           );
           assert.equal(row.usage.billing_units, 1);
           if (retries) assert.equal(row.attempts[0].source, "no-model-call");
-        } else if (scenario === "seq") {
-          assert.equal(row.outcome, "stale");
         } else {
           assert.equal(row.sessionReused, true);
           runStep();
@@ -1154,6 +1152,8 @@ if (pkt.role === "qa") {
             scenario === "compacted" ? "compacted" : "overflow",
           );
         }
+      } else if (scenario === "seq") {
+        assert.equal(row.outcome, "stale");
       } else {
         assert.equal(row.outcome, "failed");
         assert.equal(results[0].type, "stage.dispatch.failed");
