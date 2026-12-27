@@ -256,6 +256,49 @@ test("cancellation waits for termination instead of accepting late PASS", async 
   assert.ok(performance.now() - startTime < 5000);
 });
 
+test("a thread crash cancels and drains the in-flight trust recheck before returning", async () => {
+  let worker;
+  let recheckDrained = false;
+  const start = (data, transferList) => {
+    worker = new Worker(
+      `
+      const {workerData:{port}} = require("node:worker_threads");
+      port.on("message", () => { throw new Error("Fixture crash"); });
+      `,
+      {
+        workerData: data,
+        transferList,
+        eval: true,
+        stdout: true,
+        stderr: true,
+      },
+    );
+    return worker;
+  };
+  await assert.rejects(
+    runCheckThread(plan, input([]), {
+      start,
+      async beforeSend(signal) {
+        await once(worker, "online", { signal });
+        // The injected failure happens while the pre-send observation is outstanding.
+        worker.emit("error", new Error("Fixture crash"));
+        try {
+          await setTimeout(1000, null, { signal });
+          assert.fail("Trust recheck was not canceled");
+        } catch (error) {
+          if (error.name !== "AbortError") throw error;
+          await setTimeout(15);
+          recheckDrained = true;
+          signal.throwIfAborted();
+        }
+      },
+    }),
+    { code: "CHECK_THREAD_CRASH" },
+  );
+  assert.equal(recheckDrained, true);
+  assert.equal(worker.threadId, -1);
+});
+
 test("an isolated worker exceeding its heap budget yields no verdict", async () => {
   let worker;
   const start = (data, transferList) => {

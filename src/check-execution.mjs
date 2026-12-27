@@ -124,21 +124,35 @@ export async function runCheckThread(
     throw checkError("CHECK_INPUT_INVALID");
   signal.throwIfAborted();
   const { port1, port2 } = new MessageChannel();
+  const sendingCancellation = new AbortController();
+  const sendSignal = AbortSignal.any([signal, sendingCancellation.signal]);
   let handle;
+  let sending;
+  const send = async () => {
+    await beforeSend(sendSignal);
+    sendSignal.throwIfAborted();
+    port1.postMessage(frame);
+  };
   try {
     const worker = start({ plan: canonicalJson(plan), port: port2 }, [port2]);
     handle = watchThread(worker, port1, signal);
-    const response = await handle.respond(async () => {
-      await beforeSend();
-      signal.throwIfAborted();
-      port1.postMessage(frame);
+    const response = await handle.respond(() => {
+      sending = send();
+      return sending;
     });
     const result = parseCheckJson(response, RESPONSE_LIMIT);
     validateCheckResult(check, result);
     return canonicalJson(result);
   } finally {
-    if (handle) await handle.cleanup();
-    else {
+    sendingCancellation.abort();
+    if (handle) {
+      try {
+        await handle.cleanup();
+      } finally {
+        // The response race may have settled before the pre-send Trust read.
+        await sending?.catch(() => {});
+      }
+    } else {
       port1.close();
       port2.close();
     }
@@ -164,7 +178,7 @@ export async function executeAuthorizedCheck({
   const response = await runCheckThread(plan, frame, {
     signal,
     start,
-    beforeSend: recheck,
+    beforeSend: (sendSignal) => recheckTrust(observe, trust, sendSignal),
   });
   await recheck();
   return { response, trust };

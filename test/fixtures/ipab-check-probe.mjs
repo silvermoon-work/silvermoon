@@ -55,8 +55,9 @@ const entry = process.argv[2];
 if (!entry || !isAbsolute(entry))
   throw new Error("Pass the absolute IPAB entry.");
 const approvalOnly = process.argv.includes("--approval-only");
+const recoveryOnly = process.argv.includes("--recovery-only");
 const supplementalOnly =
-  approvalOnly || process.argv.includes("--supplemental-only");
+  approvalOnly || recoveryOnly || process.argv.includes("--supplemental-only");
 const reviewOnly = process.argv.includes("--review-only");
 const root = await mkdtemp(join(tmpdir(), "silvermoon-isolated-check-"));
 let state = join(root, "state");
@@ -442,50 +443,53 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(finished.payload.gateDigest, result.identity.gateDigest);
     return result;
   };
-  await takeOne();
-  assert.equal(status(), "checking");
-  const first = { proposalId: stage().currentProposalId };
-  assert.equal(await readFile(preflightMarker, "utf8"), "PASS");
-  assert.equal(
-    readEventsAfter(ledgerDir, 0).filter(({ type }) => type === "check.started")
-      .length,
-    0,
-  );
-  await takeOne();
-  expectStatus("rejected");
-  assert.deepEqual(
-    (await inspect(first.proposalId, "FAIL")).rules.map(({ code }) => code),
-    ["missing.1"],
-  );
-  assert.equal(existsSync(launchMarker), false);
-  await writeFile(join(draft, "evidence.json"), "{}");
-  const second = await proposal();
-  await takeOne();
-  expectStatus("proposed");
-  await inspect(second.proposalId, "PASS");
-  await writeFile(revokeMarker, "");
-  await takeOne();
-  assert.equal(await readFile(launchMarker, "utf8"), stageId);
-  assert.equal(status(), "blocked");
-  const history = readEventsAfter(ledgerDir, 0);
-  assert.equal(
-    history.filter(({ type }) => type === "check.authorizationLost").length,
-    1,
-  );
-  assert.equal(
-    history.filter(({ type }) => type === "stage.approved").length,
-    0,
-  );
-  await cli("trust", "approve", cid);
-  assert.equal(status(), "blocked");
-  await rm(revokeMarker);
-  await rm(launchMarker);
-  await reopenStage({
-    ledgerDir,
-    taskId,
-    stageId,
-    reason: "Fixture repaired authorization.",
-  });
+  if (!reviewOnly) {
+    await takeOne();
+    assert.equal(status(), "checking");
+    const first = { proposalId: stage().currentProposalId };
+    assert.equal(await readFile(preflightMarker, "utf8"), "PASS");
+    assert.equal(
+      readEventsAfter(ledgerDir, 0).filter(
+        ({ type }) => type === "check.started",
+      ).length,
+      0,
+    );
+    await takeOne();
+    expectStatus("rejected");
+    assert.deepEqual(
+      (await inspect(first.proposalId, "FAIL")).rules.map(({ code }) => code),
+      ["missing.1"],
+    );
+    assert.equal(existsSync(launchMarker), false);
+    await writeFile(join(draft, "evidence.json"), "{}");
+    const second = await proposal();
+    await takeOne();
+    expectStatus("proposed");
+    await inspect(second.proposalId, "PASS");
+    await writeFile(revokeMarker, "");
+    await takeOne();
+    assert.equal(await readFile(launchMarker, "utf8"), stageId);
+    assert.equal(status(), "blocked");
+    const history = readEventsAfter(ledgerDir, 0);
+    assert.equal(
+      history.filter(({ type }) => type === "check.authorizationLost").length,
+      1,
+    );
+    assert.equal(
+      history.filter(({ type }) => type === "stage.approved").length,
+      0,
+    );
+    await cli("trust", "approve", cid);
+    assert.equal(status(), "blocked");
+    await rm(revokeMarker);
+    await rm(launchMarker);
+    await reopenStage({
+      ledgerDir,
+      taskId,
+      stageId,
+      reason: "Fixture repaired authorization.",
+    });
+  } else await writeFile(join(draft, "evidence.json"), "{}");
   const third = await proposal();
   await takeOne();
   expectStatus("proposed");
@@ -493,9 +497,10 @@ if (approval.status === null || (approval.status === 0) === revoke)
   await takeOne();
   assert.equal(await readFile(launchMarker, "utf8"), stageId);
   assert.equal(status(), "approved");
-  console.log(
-    "Real Runner: advisory PASS did not replace a formal FAIL; formal PASS was retained; in-flight revoke blocked Worker approval; re-approve did not unblock; reopen retested and released a real Worker review.",
-  );
+  if (!reviewOnly)
+    console.log(
+      "Real Runner: advisory PASS did not replace a formal FAIL; formal PASS was retained; in-flight revoke blocked Worker approval; re-approve did not unblock; reopen retested and released a real Worker review.",
+    );
   const before = loadLedgerState(ledgerDir).tasks.get(taskId);
   const resultCid = stage().proposals.find(
     ({ proposalId }) => proposalId === third.proposalId,
@@ -572,12 +577,13 @@ if (approval.status === null || (approval.status === 0) === revoke)
     taskId,
     workspace: {
       mode: "git-worktree",
-      path: replacement.cwd,
+      path: replacement.checkout,
       baseRef: "replacement-base",
     },
   });
   const rebound = loadLedgerState(restoredDir).tasks.get(taskId);
   assert.equal(rebound.workspaceRevision, restored.workspaceRevision + 1);
+  assert.equal(rebound.workspace.path, replacement.checkout);
   assert.equal(rebound.towerRevision, restored.towerRevision);
   assert.deepEqual(rebound.params, restored.params);
   assert.equal(rebound.paramsDigest, restored.paramsDigest);
@@ -757,6 +763,20 @@ syncBuiltinESMExports();
       work,
     });
   if (approvalOnly) return approvalProbe();
+  if (recoveryOnly)
+    return proveRunnerReservation({
+      call,
+      cid,
+      create,
+      draft,
+      instrumented,
+      ledgerDir,
+      root,
+      run,
+      status,
+      submit,
+      work,
+    });
   const bad = {
     key: "parameters",
     cid: constraintCid,
@@ -874,6 +894,113 @@ await import(pathToFileURL(process.argv[1]).href);
   );
   instrumented.IPAB_CLI_ENTRY = entry;
   await approvalProbe();
+}
+
+async function proveRunnerReservation({
+  call,
+  cid,
+  create,
+  draft,
+  instrumented,
+  ledgerDir,
+  root,
+  run,
+  status,
+  submit,
+  work,
+}) {
+  const taskId = await create([work([{ key: "deliverable", cid, bind: {} }])]);
+  await writeFile(join(draft, "evidence.json"), "{}");
+  await submit(taskId, "work");
+  const marker = join(root, "withheld-worker-exit");
+  const release = join(root, "release-worker-exit");
+  const replacement = join(root, "stuck-worker.mjs");
+  await writeFile(
+    replacement,
+    `
+import { EventEmitter } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+const threads = createRequire(import.meta.url)("node:worker_threads");
+threads.Worker = class extends threads.Worker {
+  constructor(filename, options) {
+    if (!String(filename).endsWith("/lib/check-worker.mjs")) {
+      super(filename, options);
+      return;
+    }
+    const worker = new EventEmitter();
+    worker.stdout = new PassThrough();
+    worker.stderr = new PassThrough();
+    const port = options.workerData.port;
+    worker.terminate = async () => {
+      writeFileSync(${JSON.stringify(marker)}, "terminate acknowledged");
+      return 1;
+    };
+    setImmediate(() => worker.emit("error", new Error("Fixture worker failure")));
+    const retired = setInterval(() => {
+      if (!existsSync(${JSON.stringify(release)})) return;
+      clearInterval(retired);
+      port.close();
+      worker.stdout.end();
+      worker.stderr.end();
+      worker.emit("exit", 1);
+    }, 25);
+    return worker;
+  }
+};
+syncBuiltinESMExports();
+`,
+  );
+  const previous = instrumented.NODE_OPTIONS;
+  instrumented.NODE_OPTIONS = `--import=${pathToFileURL(replacement).href}`;
+  const stalled = run();
+  const failure = assert.rejects(stalled, (error) => {
+    assert.match(error.stderr + error.stdout, /CHECK_THREAD_RECOVERY/u);
+    return true;
+  });
+  void failure.catch(() => {});
+  try {
+    let stderr = "";
+    stalled.child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const limit = performance.now() + 50_000;
+    while (
+      !stderr.includes("exit unconfirmed") &&
+      performance.now() < limit &&
+      stalled.child.exitCode === null
+    )
+      await setTimeout(25);
+    assert.match(stderr, /CHECK_THREAD_RECOVERY/u);
+    assert.equal(await readFile(marker, "utf8"), "terminate acknowledged");
+    assert.equal(stalled.child.exitCode, null);
+    assert.equal(deriveStageStatus(status(taskId), 0), "checking");
+    instrumented.NODE_OPTIONS = previous;
+    const { stdout } = await call(
+      "run",
+      "--adapter",
+      "preflight",
+      "--if-not-running",
+    );
+    assert.match(stdout, /already-running/u);
+    assert.equal(
+      readEventsAfter(ledgerDir, 0).filter(
+        ({ type }) => type === "check.started",
+      ).length,
+      1,
+    );
+  } finally {
+    await writeFile(release, "Exit confirmed");
+    await failure;
+  }
+  await run();
+  const recovered = status(taskId);
+  assert.equal(deriveStageStatus(recovered, 0), "blocked");
+  assert.equal(recovered.stageBlock.reason, "CHECK_INTERRUPTED");
+  console.log(
+    "Runner did not release its OS reservation on terminate acknowledgement; after exact exit and restart, the interrupted attempt became one ERROR without retrying the old thread.",
+  );
 }
 
 async function proveQueuedApproval({
