@@ -54,7 +54,9 @@ import { deriveStageStatus } from "../../src/tower.mjs";
 const entry = process.argv[2];
 if (!entry || !isAbsolute(entry))
   throw new Error("Pass the absolute IPAB entry.");
-const supplementalOnly = process.argv.includes("--supplemental-only");
+const approvalOnly = process.argv.includes("--approval-only");
+const supplementalOnly =
+  approvalOnly || process.argv.includes("--supplemental-only");
 const reviewOnly = process.argv.includes("--review-only");
 const root = await mkdtemp(join(tmpdir(), "silvermoon-isolated-check-"));
 let state = join(root, "state");
@@ -740,6 +742,21 @@ syncBuiltinESMExports();
     proposeStage({ ledgerDir, taskId, stageId, role: "dev", fromDir: draft });
   const status = (taskId) => loadLedgerState(ledgerDir).tasks.get(taskId);
   const run = () => call("run", "--adapter", "preflight", "--max-steps", "1");
+  const approvalProbe = () =>
+    proveQueuedApproval({
+      call,
+      cid,
+      create,
+      draft,
+      instrumented,
+      ledgerDir,
+      root,
+      run,
+      status,
+      submit,
+      work,
+    });
+  if (approvalOnly) return approvalProbe();
   const bad = {
     key: "parameters",
     cid: constraintCid,
@@ -856,6 +873,22 @@ await import(pathToFileURL(process.argv[1]).href);
     "Result retention write failed (including ERROR receipt); the writable ledger recorded only an ERROR terminal decision, with no Result reference or consensus.",
   );
   instrumented.IPAB_CLI_ENTRY = entry;
+  await approvalProbe();
+}
+
+async function proveQueuedApproval({
+  call,
+  cid,
+  create,
+  draft,
+  instrumented,
+  ledgerDir,
+  root,
+  run,
+  status,
+  submit,
+  work,
+}) {
   const approvedWork = {
     ...work([{ key: "deliverable", cid, bind: {} }]),
     approvers: ["user"],
@@ -882,7 +915,12 @@ await import(pathToFileURL(process.argv[1]).href);
     return true;
   });
   await run();
-  assert.equal(deriveStageStatus(status(contested), 0), "proposed");
+  const checked = status(contested);
+  assert.equal(
+    deriveStageStatus(checked, 0),
+    "proposed",
+    checked.stageBlock?.reason,
+  );
   const proofForward = join(root, "proof-forward.mjs");
   const observations = join(root, "approver-observations.txt");
   await writeFile(
@@ -1067,6 +1105,7 @@ await import(pathToFileURL(entry).href);
     );
     if (action === "interrupt") {
       const expected = assert.rejects(run, { signal: "SIGTERM" });
+      void expected.catch(() => {});
       while (
         !existsSync(marker) &&
         run.child.exitCode === null &&
