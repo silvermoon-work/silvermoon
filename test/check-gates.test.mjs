@@ -15,15 +15,17 @@ import {
 } from "../src/check-contract.mjs";
 import { collectObjectReferences } from "../src/archive-ledger.mjs";
 import { reduceEvents, deriveStageStatus } from "../src/tower.mjs";
-import { loadLedgerState } from "../src/events.mjs";
+import { getLatestSeq, loadLedgerState } from "../src/events.mjs";
 import {
   activateTask,
   createTask,
   importPreset,
   initProject,
+  reopenStage,
   setTower,
   setRoleModel,
   setWorkspace,
+  updateStage,
 } from "../src/operations.mjs";
 
 const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
@@ -108,11 +110,15 @@ test("concurrent live Check appends return the same receipt without repeating th
   };
   if (packet.role === "arch") {
     const declaration = ${JSON.stringify(join(root, "review-checks.json"))};
-    const item = { target: "later", slot: "worktree", key: "check", args: {} };
+    const item = { target: "later", slot: "review", key: "check", args: {} };
     writeFileSync(declaration, JSON.stringify([item, item]));
     const approval = result(worker("approve-stage", "--append-checks", declaration));
     assert.deepEqual(result(worker("approve-stage", "--append-checks", declaration)), approval);
     assert.equal(approval.proposalId, JSON.parse(readFileSync(${JSON.stringify(evidence)}, "utf8")).proposalId);
+    process.exit(0);
+  }
+  if (packet.role === "pm") {
+    result(worker("approve-stage"));
     process.exit(0);
   }
   const draft = result(worker("prepare-draft"));
@@ -144,26 +150,33 @@ test("concurrent live Check appends return the same receipt without repeating th
     presetRef: "software-dev",
     skillRoot: join(import.meta.dirname, ".."),
   });
-  for (const role of ["dev", "arch"])
+  for (const role of ["dev", "arch", "pm"])
     await setRoleModel({ ledgerDir, harness: "receipt", role, model: "test" });
+  const proposerSlot = {
+    slot: "worktree",
+    cid,
+    bind: {
+      remote: { const: "https://example.invalid/fixture" },
+      branch: { const: "main" },
+    },
+  };
+  const reviewSlot = {
+    slot: "review",
+    cid: "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
+    bind: {},
+  };
   const { id } = await createTask({
     ledgerDir,
     title: "Append",
     activate: true,
     towerJson: {
       stages: [
-        { id: "source", proposer: "dev", approvers: ["arch"] },
+        { id: "source", proposer: "dev", approvers: ["arch", "pm"] },
         {
           id: "later",
           proposer: "dev",
           approvers: [],
-          checkSlots: [
-            {
-              slot: "worktree",
-              cid: "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
-              bind: {},
-            },
-          ],
+          checkSlots: [proposerSlot, reviewSlot],
         },
       ],
     },
@@ -194,16 +207,40 @@ test("concurrent live Check appends return the same receipt without repeating th
       },
     );
   const current = () => loadLedgerState(ledgerDir).tasks.get(id);
+  const updateSlots = (checkSlots) =>
+    updateStage({
+      ledgerDir,
+      taskId: id,
+      stageId: "later",
+      patch: { checkSlots },
+    });
+  const assertFenced = async (checkSlots) => {
+    const before = getLatestSeq(ledgerDir);
+    await assert.rejects(updateSlots(checkSlots), {
+      code: "CHECK_DANGLING_SLOT",
+    });
+    assert.equal(getLatestSeq(ledgerDir), before);
+  };
+  const rebound = {
+    ...proposerSlot,
+    bind: { ...proposerSlot.bind, branch: { const: "release" } },
+  };
   await run();
   assert.equal(effectiveChecks(current(), 1).length, 0);
+  await assertFenced([reviewSlot]);
+  await assertFenced([rebound, reviewSlot]);
+  await run();
+  assert.equal(current().tower.stages[0].currentConsensusId, null);
+  assert.equal(effectiveChecks(current(), 1).length, 0);
+  await assertFenced([proposerSlot]);
   await run();
   const task = current();
   const [source] = task.tower.stages;
   const receipt = JSON.parse(await readFile(evidence, "utf8"));
   assert.equal(source.proposals.length, 1);
   assert.notEqual(source.currentConsensusId, receipt.proposalId);
-  assert.equal(source.reviews.length, 1);
-  assert.equal(source.currentConsensusId, source.reviews[0].seq);
+  assert.equal(source.reviews.length, 2);
+  assert.equal(source.currentConsensusId, source.reviews[1].seq);
   assert.deepEqual(
     effectiveChecks(task, 1).map(({ source }) => [
       source.role,
@@ -215,6 +252,14 @@ test("concurrent live Check appends return the same receipt without repeating th
       ["arch", receipt.proposalId, source.reviews[0].seq],
     ],
   );
+  await reopenStage({
+    ledgerDir,
+    taskId: id,
+    stageId: "source",
+    reason: "Discard source additions.",
+  });
+  await updateSlots([rebound]);
+  assert.deepEqual(current().tower.stages[1].checkSlots, [rebound]);
 });
 
 test("preset business parameters are validated at task creation and first activation", async (t) => {

@@ -16,6 +16,7 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { build } from "esbuild";
 import { loadCheckBundle } from "../../src/check-bundle.mjs";
 import { collectProposalFiles } from "../../src/check-facts.mjs";
 import { computeDirectoryCid } from "../../src/cid.mjs";
@@ -50,14 +51,19 @@ import {
 } from "../../src/events.mjs";
 import { resolveObject } from "../../src/objects.mjs";
 import { deriveStageStatus } from "../../src/tower.mjs";
+import { assertWorktreeIdle } from "../../src/workspace.mjs";
 
 const entry = process.argv[2];
 if (!entry || !isAbsolute(entry))
   throw new Error("Pass the absolute IPAB entry.");
 const approvalOnly = process.argv.includes("--approval-only");
 const recoveryOnly = process.argv.includes("--recovery-only");
+const landingResultOnly = process.argv.includes("--landing-result-only");
 const supplementalOnly =
-  approvalOnly || recoveryOnly || process.argv.includes("--supplemental-only");
+  approvalOnly ||
+  recoveryOnly ||
+  landingResultOnly ||
+  process.argv.includes("--supplemental-only");
 const reviewOnly = process.argv.includes("--review-only");
 const root = await mkdtemp(join(tmpdir(), "silvermoon-isolated-check-"));
 let state = join(root, "state");
@@ -490,6 +496,97 @@ if (approval.status === null || (approval.status === 0) === revoke)
       reason: "Fixture repaired authorization.",
     });
   } else await writeFile(join(draft, "evidence.json"), "{}");
+  if (reviewOnly) {
+    const expired = await proposal();
+    await takeOne();
+    expectStatus("proposed");
+    await inspect(expired.proposalId, "PASS");
+    const runner = join(root, "slow-workspace-runner.mjs");
+    const delayed = join(root, "workspace-delay-completed");
+    const runnerModule = join(root, "bin", "runner.mjs");
+    const coreUrl = pathToFileURL(join(repo, "lib", "core.mjs")).href;
+    await mkdir(join(root, "lib"));
+    await build({
+      entryPoints: [join(repo, "src", "cli", "runner.mjs")],
+      outfile: runnerModule,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      external: ["../lib/core.mjs"],
+    });
+    await writeFile(
+      join(root, "lib", "core.mjs"),
+      `export * from ${JSON.stringify(coreUrl)};\n`,
+    );
+    await writeFile(
+      join(root, "bin", "silvermoon.mjs"),
+      `import ${JSON.stringify(pathToFileURL(join(repo, "bin", "silvermoon.mjs")).href)};\n`,
+    );
+    await writeFile(
+      runner,
+      `
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+import { runRunnerCli } from ${JSON.stringify(pathToFileURL(runnerModule).href)};
+import { resolveWorkspaceRuntime } from ${JSON.stringify(coreUrl)};
+await runRunnerCli(process.argv.slice(2), {
+  async prepareWorkspace(...args) {
+    const start = performance.now();
+    await setTimeout(2250);
+    execFileSync(process.execPath, [process.env.IPAB_CLI_ENTRY, "trust", "revoke", ${JSON.stringify(cid)}, "--json"]);
+    const workspace = await resolveWorkspaceRuntime(...args);
+    writeFileSync(${JSON.stringify(delayed)}, String(performance.now() - start));
+    return workspace;
+  },
+});
+`,
+    );
+    const before = readEventsAfter(ledgerDir, 0).at(-1).seq;
+    const { stdout } = await execute(
+      process.execPath,
+      [
+        runner,
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "fixture",
+        "--max-steps",
+        "1",
+        "--json",
+      ],
+      { timeout: 60_000, windowsHide: true, env },
+    );
+    const report = JSON.parse(stdout);
+    assert.ok(Number(await readFile(delayed, "utf8")) > 2000);
+    assert.equal(report.stepsExecuted, 0);
+    assert.deepEqual(report.dispatches, []);
+    assert.equal(existsSync(launchMarker), false);
+    assert.equal(
+      existsSync(join(ledgerDir, "tasks", taskId, ".active-dispatch.json")),
+      false,
+    );
+    assertWorktreeIdle(ledgerDir, taskId);
+    expectStatus("blocked");
+    assert.deepEqual(
+      readEventsAfter(ledgerDir, before)
+        .filter(({ type }) =>
+          ["check.authorizationLost", "stage.approved"].includes(type),
+        )
+        .map(({ type }) => type),
+      ["check.authorizationLost"],
+    );
+    await cli("trust", "approve", cid);
+    await reopenStage({
+      ledgerDir,
+      taskId,
+      stageId,
+      reason: "Restore Trust after delayed workspace probe.",
+    });
+    console.log(
+      "Delayed locked workspace: fresh Trust denied release; zero old-ticket starts or reservations.",
+    );
+  }
   const third = await proposal();
   await takeOne();
   expectStatus("proposed");
@@ -500,6 +597,10 @@ if (approval.status === null || (approval.status === 0) === revoke)
   if (!reviewOnly)
     console.log(
       "Real Runner: advisory PASS did not replace a formal FAIL; formal PASS was retained; in-flight revoke blocked Worker approval; re-approve did not unblock; reopen retested and released a real Worker review.",
+    );
+  else
+    console.log(
+      "Reopened proposal with fresh Trust launched and approved normally.",
     );
   const before = loadLedgerState(ledgerDir).tasks.get(taskId);
   const resultCid = stage().proposals.find(
@@ -782,6 +883,84 @@ syncBuiltinESMExports();
       work,
     });
   if (approvalOnly) return approvalProbe();
+  if (landingResultOnly) {
+    const remote = join(root, "sampled-remote");
+    await mkdir(remote);
+    const git = (...args) =>
+      execFileSync("git", args, {
+        cwd: remote,
+        encoding: "utf8",
+        windowsHide: true,
+      }).trim();
+    const advance = () => {
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=check@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=.git/no-hooks",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Fixture commit",
+      );
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-b", "release");
+    const candidate = advance();
+    const sampledTip = advance();
+    const landingCid = await persistIpabObject(
+      join(repo, "presets", "software-dev", "checks", "landing"),
+    );
+    await cli("trust", "approve", landingCid);
+    instrumented.SILVERMOON_CHECK_REMOTES = JSON.stringify([remote]);
+    const taskId = await create([
+      work([], "implementation"),
+      work(
+        [
+          {
+            key: "landing",
+            cid: landingCid,
+            bind: { remote: { const: remote }, branch: { param: "/branch" } },
+          },
+        ],
+        "landing",
+      ),
+    ]);
+    await writeFile(
+      join(draft, "candidate.json"),
+      JSON.stringify({ sha: candidate }),
+    );
+    await submit(taskId, "implementation");
+    await submit(taskId, "landing");
+    await run();
+    assert.equal(deriveStageStatus(status(taskId), 1), "approved");
+    const [proposal] = status(taskId).tower.stages[1].proposals;
+    assert.equal(proposal.check.decision, "PASS");
+    const [{ resultCid }] = proposal.check.results;
+    assert.notEqual(advance(), sampledTip);
+    const directory = await resolveObject(ledgerDir, resultCid, {
+      fresh: true,
+    });
+    const record = JSON.parse(
+      await readFile(join(directory, "result.json"), "utf8"),
+    );
+    assert.equal(record.decision, "PASS");
+    assert.equal(record.rules, undefined);
+    assert.deepEqual(record.evidence, { sampledTip });
+    assert.notEqual(candidate, sampledTip);
+    console.log(
+      "Formal landing PASS retained Result",
+      resultCid,
+      "with historical sampled tip",
+      sampledTip,
+      "after remote branch advance.",
+    );
+    return;
+  }
   if (recoveryOnly)
     return proveRunnerReservation({
       call,

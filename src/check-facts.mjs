@@ -9,7 +9,7 @@ import { readRegularFile } from "./read-regular-file.mjs";
 import { checkPath } from "./check-plan.mjs";
 
 const execute = promisify(execFile);
-const sha = (value) =>
+export const isCheckCommitSha = (value) =>
   typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
 const git = async (cwd, args, signal) => {
   const env = Object.fromEntries(
@@ -100,7 +100,7 @@ async function sampleWorktree(cwd, signal) {
     signal,
   );
   if (
-    !sha(head) ||
+    !isCheckCommitSha(head) ||
     head !== (await git(cwd, ["rev-parse", "--verify", "HEAD"], signal))
   )
     throw checkError("CHECK_FACT_DRIFT");
@@ -113,7 +113,7 @@ async function sampleTargetHistory(
   signal,
 ) {
   if (
-    !sha(candidate) ||
+    !isCheckCommitSha(candidate) ||
     typeof remote !== "string" ||
     !allowed.includes(remote) ||
     typeof branch !== "string" ||
@@ -173,7 +173,7 @@ async function sampleTargetHistory(
       signal,
     );
     if (
-      !sha(tip) ||
+      !isCheckCommitSha(tip) ||
       (await git(
         directory,
         ["rev-parse", "--is-shallow-repository"],
@@ -212,7 +212,7 @@ function readCandidate(directory) {
     readRegularFile(join(directory, "candidate.json"), { limit: 4096 }),
     4096,
   );
-  if (!shape(proof, ["sha"]) || !sha(proof.sha))
+  if (!shape(proof, ["sha"]) || !isCheckCommitSha(proof.sha))
     throw checkError("CHECK_FACT_CANDIDATE");
   return proof.sha;
 }

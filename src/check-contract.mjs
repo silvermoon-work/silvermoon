@@ -199,6 +199,65 @@ export function normalizeAdditions(task, index, input, plans) {
   }
   return [...unique.values()];
 }
+function currentAdditionEvents(stage) {
+  const proposal = stage.proposals.find(
+    ({ proposalId }) => proposalId === stage.currentProposalId,
+  );
+  if (!proposal) return [];
+  return [
+    { ...proposal, role: proposal.proposer },
+    ...stage.reviews
+      .filter(
+        (review) =>
+          review.proposalId === proposal.proposalId &&
+          review.decision === "approved" &&
+          stage.approvers.includes(review.approver),
+      )
+      .map((review) => ({ ...review, role: review.approver })),
+  ].sort((a, b) => a.seq - b.seq);
+}
+
+export function assertReferencedSlotsUnchanged(task, index, checkSlots = []) {
+  const target = task.tower.stages[index];
+  function assertUnchanged({ slot, cid, bind }) {
+    const next = checkSlots.find((entry) => entry.slot === slot);
+    if (
+      !next ||
+      next.cid !== cid ||
+      canonicalJson(next.bind) !== canonicalJson(bind)
+    )
+      throw checkError("CHECK_DANGLING_SLOT");
+  }
+  for (const instance of effectiveChecks(task, index)) {
+    if (instance.source) assertUnchanged(instance);
+  }
+  for (const stage of task.tower.stages.slice(0, index)) {
+    if (stage.skipped || stage.currentConsensusId !== null) continue;
+    const events = currentAdditionEvents(stage);
+    const [proposal] = events;
+    if (
+      !proposal ||
+      proposal.check?.decision === "FAIL" ||
+      stage.reviews.some(
+        ({ proposalId, decision }) =>
+          proposalId === proposal.proposalId && decision === "rejected",
+      )
+    )
+      continue;
+    for (const event of events) {
+      for (const item of event.appendChecks ?? []) {
+        if (item.target !== target.stageId) continue;
+        const current = target.checkSlots?.find(
+          ({ slot }) => slot === item.slot,
+        );
+        if (!current || current.cid !== item.cid)
+          throw checkError("CHECK_DANGLING_SLOT");
+        assertUnchanged(current);
+      }
+    }
+  }
+}
+
 export function effectiveChecks(task, index) {
   const target = task.tower.stages[index];
   const selected = (target.checks ?? []).map((instance) => ({
@@ -207,28 +266,11 @@ export function effectiveChecks(task, index) {
   }));
   for (const stage of task.tower.stages.slice(0, index)) {
     if (stage.skipped || stage.currentConsensusId === null) continue;
-    const proposal = stage.proposals.find(
-      ({ proposalId }) => proposalId === stage.currentProposalId,
-    );
-    if (!proposal) continue;
-    const events = [
-      { ...proposal, role: proposal.proposer },
-      ...stage.reviews
-        .filter(
-          (review) =>
-            review.proposalId === proposal.proposalId &&
-            review.decision === "approved" &&
-            stage.approvers.includes(review.approver),
-        )
-        .map((review) => ({ ...review, role: review.approver })),
-    ].sort((a, b) => a.seq - b.seq);
+    const events = currentAdditionEvents(stage);
     const seen = new Map();
     for (const event of events) {
       for (const item of event.appendChecks ?? []) {
         if (item.target !== target.stageId) continue;
-        const slot = target.checkSlots?.find(({ slot }) => slot === item.slot);
-        if (!slot || slot.cid !== item.cid)
-          throw checkError("CHECK_DANGLING_SLOT");
         const key = `${stage.stageId}:${event.role}:${item.slot}:${item.key}`;
         if (seen.has(key)) {
           if (seen.get(key) !== canonicalJson(item.args))
@@ -243,6 +285,9 @@ export function effectiveChecks(task, index) {
             entry.sourceConsensusId === stage.currentConsensusId,
         );
         if (correction?.remove) continue;
+        const slot = target.checkSlots?.find(({ slot }) => slot === item.slot);
+        if (!slot || slot.cid !== item.cid)
+          throw checkError("CHECK_DANGLING_SLOT");
         selected.push({
           ...slot,
           key,
@@ -251,7 +296,7 @@ export function effectiveChecks(task, index) {
             stageId: stage.stageId,
             role: event.role,
             seq: event.seq,
-            proposalId: proposal.proposalId,
+            proposalId: event.proposalId,
             consensusId: stage.currentConsensusId,
           },
         });

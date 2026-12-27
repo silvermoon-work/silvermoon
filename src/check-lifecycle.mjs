@@ -7,12 +7,13 @@ import { writeBundleManifest } from "./bundle.mjs";
 import { loadCheckBundle } from "./check-bundle.mjs";
 import { gateSatisfied, resolveCheckParameters } from "./check-contract.mjs";
 import { executeAuthorizedCheck } from "./check-execution.mjs";
-import { sampleCheckFacts } from "./check-facts.mjs";
+import { isCheckCommitSha, sampleCheckFacts } from "./check-facts.mjs";
 import {
   canonicalJson,
   checkDigest,
   checkError,
   parseCheckJson,
+  shape,
 } from "./check-json.mjs";
 import { createTrustObserver, recheckTrust } from "./check-trust.mjs";
 import { loadLedgerState, readEventsAfter, transact } from "./events.mjs";
@@ -68,6 +69,7 @@ export async function evaluateCheckInstance({
     },
   );
   let evidenceDigest;
+  let sampledTip;
   const { response, trust } = await executeAuthorizedCheck({
     cid: instance.cid,
     plan,
@@ -105,6 +107,11 @@ export async function evaluateCheckInstance({
         recheck,
       });
       evidenceDigest = checkDigest(facts);
+      if (facts.targetHistory) {
+        sampledTip = facts.targetHistory.tip;
+        if (!isCheckCommitSha(sampledTip))
+          throw checkError("CHECK_FACT_HISTORY");
+      }
       return canonicalJson({ version: 1, parameter, facts });
     },
   });
@@ -114,6 +121,7 @@ export async function evaluateCheckInstance({
     ...(result === "PASS" ? {} : result),
     parameterDigest: checkDigest(parameter),
     evidenceDigest,
+    ...(sampledTip === undefined ? {} : { evidence: { sampledTip } }),
     trust,
   };
 }
@@ -224,6 +232,10 @@ async function readResults(ledgerDir, task, stage, proposal, signal) {
       recorded.ordinal !== record.ordinal ||
       canonicalJson(instance.source) !== canonicalJson(record.source) ||
       recorded.decision !== record.decision ||
+      (Object.hasOwn(record, "evidence") &&
+        (!record.trust ||
+          !shape(record.evidence, ["sampledTip"]) ||
+          !isCheckCommitSha(record.evidence?.sampledTip))) ||
       (record.trust
         ? record.trust.cid !== instance.cid ||
           record.trust.scope !== null ||

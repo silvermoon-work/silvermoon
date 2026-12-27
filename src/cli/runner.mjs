@@ -149,7 +149,7 @@ async function observeContendedRunner(observe) {
 
 export async function runRunnerCli(
   argv = process.argv.slice(2),
-  { onBeforeBatchLock } = {},
+  { onBeforeBatchLock, prepareWorkspace = resolveWorkspaceRuntime } = {},
 ) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
@@ -527,41 +527,11 @@ export async function runRunnerCli(
               await onBeforeBatchLock(next.latestSeq, batch);
             if (getLatestSeq(ledgerDir) !== next.latestSeq) continue;
 
-            const checkReleases = new Map();
-            let recompute = false;
-            for (const pkt of batch) {
-              if (pkt.checkFinishedSeq === undefined) continue;
-              try {
-                const release = await authorizeCheckRelease(ledgerDir, pkt);
-                checkReleases.set(pkt.dispatchId, release);
-              } catch (error) {
-                if (
-                  !["CHECK_AUTHORIZATION_LOST", "CHECK_EVENT_FENCE"].includes(
-                    error.code,
-                  )
-                )
-                  throw error;
-                recompute = true;
-                break;
-              }
-            }
-            if (recompute) continue;
-            // Serialize the freshness check and process start, not the workers' execution.
-            const preconditions = batch.map((pkt) =>
-              pkt.action === "check"
-                ? null
-                : dispatchPreconditions(pkt, next.latestSeq),
-            );
-            await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
-              if (
-                getLatestSeq(ledgerDir) !== next.latestSeq ||
-                completed.length ||
-                [...checkReleases.values()].some(
-                  (release) =>
-                    !release || release.deadline <= performance.now(),
-                )
-              )
-                return;
+            const ledgerLock = getLedgerLockPath(ledgerDir);
+            const batchIsCurrent = () =>
+              getLatestSeq(ledgerDir) === next.latestSeq && !completed.length;
+            const prepareBatch = async () => {
+              if (!batchIsCurrent()) return false;
               const latest = loadLedgerState(ledgerDir);
               for (const pkt of batch) {
                 const task = latest.tasks.get(pkt.taskId);
@@ -569,19 +539,14 @@ export async function runRunnerCli(
                   !task ||
                   task.status !== "active" ||
                   task.workspaceRevision !== pkt.workspaceRevision ||
-                  (pkt.objectPathsExpireAt &&
-                    Date.parse(pkt.objectPathsExpireAt) <= Date.now())
+                  objectPathsExpired(pkt)
                 )
-                  return;
-                const workspace = await resolveWorkspaceRuntime(
-                  ledgerDir,
-                  task,
-                  {
-                    ensure: true,
-                    storage,
-                    projectSlug: latest.project.slug,
-                  },
-                );
+                  return false;
+                const workspace = await prepareWorkspace(ledgerDir, task, {
+                  ensure: true,
+                  storage,
+                  projectSlug: latest.project.slug,
+                });
                 if (
                   workspace.cwd !== pkt.workspace.cwd ||
                   workspace.resourceLockKey !== pkt.workspace.resourceLockKey
@@ -592,23 +557,52 @@ export async function runRunnerCli(
                 }
                 pkt.workspace = workspace;
               }
-              if (completed.length) return;
+              return !completed.length;
+            };
+            const objectPathsExpired = (pkt) =>
+              pkt.objectPathsExpireAt &&
+              Date.parse(pkt.objectPathsExpireAt) <= Date.now();
+            const gated = batch.find(
+              (pkt) => pkt.checkFinishedSeq !== undefined,
+            );
+            let release;
+            if (gated) {
+              // Git and repository locks may outlast a fresh Trust observation.
+              if (!(await withExclusiveLock(ledgerLock, prepareBatch)))
+                continue;
+              try {
+                release = await authorizeCheckRelease(ledgerDir, gated);
+              } catch (error) {
+                if (
+                  !["CHECK_AUTHORIZATION_LOST", "CHECK_EVENT_FENCE"].includes(
+                    error.code,
+                  )
+                )
+                  throw error;
+                continue;
+              }
+            }
+            const releaseExpired = () =>
+              !release || release.deadline <= performance.now();
+            const preconditions = batch.map((pkt) =>
+              pkt.action === "check"
+                ? null
+                : dispatchPreconditions(pkt, next.latestSeq),
+            );
+            await withExclusiveLock(ledgerLock, async () => {
+              if (gated) {
+                if (
+                  !batchIsCurrent() ||
+                  batch.some(objectPathsExpired) ||
+                  releaseExpired()
+                )
+                  return;
+              } else if (!(await prepareBatch())) return;
               const marked = [];
               const registered = [];
-              try {
-                for (const pkt of batch) {
-                  if (pkt.workspace.mode !== "git-worktree") continue;
-                  markWorktreeInUse(ledgerDir, pkt);
-                  marked.push(pkt);
-                }
-                for (const pre of preconditions) {
-                  if (!pre) continue;
-                  registerActiveDispatch(ledgerDir, pre, ownerToken);
-                  registered.push(pre);
-                }
-                telemetry.reserve(preconditions.filter(Boolean).length);
-              } catch (err) {
+              const clearReservations = (dispatchId) => {
                 for (const pre of registered) {
+                  if (dispatchId && dispatchId !== pre.dispatchId) continue;
                   try {
                     clearActiveDispatch(
                       ledgerDir,
@@ -620,21 +614,43 @@ export async function runRunnerCli(
                     console.error(
                       `Failed to clear active dispatch for task ${pre.taskId}: ${cleanupError.message}`,
                     );
+                    if (dispatchId) throw cleanupError;
                   }
                 }
                 for (const pkt of marked) {
+                  if (dispatchId && dispatchId !== pkt.dispatchId) continue;
                   try {
                     clearWorktreeInUse(ledgerDir, pkt);
                   } catch (cleanupError) {
                     console.error(
                       `Failed to clear worktree marker for task ${pkt.taskId}: ${cleanupError.message}`,
                     );
+                    if (dispatchId) throw cleanupError;
                   }
                 }
+              };
+              try {
+                for (const pkt of batch) {
+                  if (pkt.workspace.mode !== "git-worktree") continue;
+                  markWorktreeInUse(ledgerDir, pkt);
+                  marked.push(pkt);
+                }
+                for (const pre of preconditions) {
+                  if (!pre) continue;
+                  registerActiveDispatch(ledgerDir, pre, ownerToken);
+                  registered.push(pre);
+                }
+              } catch (err) {
+                clearReservations();
                 throw err;
               }
+              const attemptsBefore = workerAttempts;
               for (const [index, pkt] of batch.entries()) {
                 const { dispatchId } = pkt;
+                if (pkt === gated && releaseExpired()) {
+                  clearReservations(dispatchId);
+                  continue;
+                }
                 inFlight.set(dispatchId, {
                   pkt,
                   preconditions: preconditions[index],
@@ -667,6 +683,7 @@ export async function runRunnerCli(
                   (error) => enqueue(dispatchId, { error }),
                 );
               }
+              telemetry.reserve(workerAttempts - attemptsBefore);
               publish();
             });
           } catch (error) {

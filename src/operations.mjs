@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  assertReferencedSlotsUnchanged,
   bindTaskParameters,
   effectiveChecks,
   gateSatisfied,
@@ -2325,19 +2326,7 @@ export async function updateStage({
     };
     const normalized = normalizeStageSpec(mergedRaw);
     simulated[idx] = normalized;
-    for (const instance of effectiveChecks(task, idx)) {
-      if (
-        instance.source &&
-        !normalized.checkSlots?.some(
-          ({ slot, cid, bind }) =>
-            slot === instance.slot &&
-            cid === instance.cid &&
-            JSON.stringify(bind) === JSON.stringify(instance.bind),
-        )
-      ) {
-        throw checkError("CHECK_DANGLING_SLOT");
-      }
-    }
+    assertReferencedSlotsUnchanged(task, idx, normalized.checkSlots);
     await validateTowerSpec(
       { stages: simulated, parametersSchema: task.tower.parametersSchema },
       { roles: st.roles, ledgerDir: absLedger },
