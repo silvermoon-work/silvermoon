@@ -67,6 +67,30 @@ publication reports `OBJECT_VIEW_PENDING`, the event already committed; use
 Use an absent or empty output directory for `export-preset`. Export refuses a
 nonempty or changed destination rather than replacing its contents.
 
+### Programmatic stage checks
+
+A tower can declare `parametersSchema` and pin stage `checks` by IPAB Content
+Bundle CID. The Master supplies immutable task parameters with `--params <file>`
+on creation or activation. Local workspace settings are separate. The
+`software-dev` preset includes an opt-in `gated-development` template and a
+`research` template; existing templates do not acquire gates automatically.
+
+Run the gated tower against a healthy local IPAB Host. Set `IPAB_STATE_DIR`
+explicitly and set `SILVERMOON_CHECK_TRUST_ROOT` to the absolute path of the
+administrator-pinned public root JWK. Authorize each exact Check CID in that
+Host's Trust store. Check Bundles are declarative data, not installed apps or
+repository scripts. For remote landing checks, the operator also sets
+`SILVERMOON_CHECK_REMOTES` to a JSON array of allowed remote URLs.
+
+The Runner records formal Check results before sending a proposal for review.
+Failed rules return the proposal to its proposer; execution or authorization
+errors block the stage for Master intervention. A dispatched proposer can use
+`worker run-check --task <id> --stage <stage> --from <draft-deliverable>` for
+advisory feedback only, or `worker block-stage ... --check <key>` to challenge
+an invalid check. A live proposer or reviewer can attach downstream additions
+with `--append-checks <file>` for slots declared by the tower. Those additions
+become effective only when their source stage reaches consensus.
+
 ### Offline project archives
 
 ```sh

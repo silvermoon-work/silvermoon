@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli/silvermoon.mjs
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 import { dirname as dirname2, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parseArgs as parseStrictArgs } from "node:util";
@@ -559,6 +559,7 @@ import {
   BUILTIN_ADAPTER_NAMES,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
+  authorizeCheckRelease,
   guardProjectAccess,
   clearWorktreeInUse,
   computeNextAction,
@@ -585,6 +586,7 @@ import {
   resolveStorage,
   resolveWorkspaceRuntime,
   runDoctorWithIpab,
+  runCheckJob,
   startDispatch,
   waitForLedgerEvent,
   withExclusiveLock
@@ -846,13 +848,26 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
         let fatalError;
         let consumedSeq;
         let steps = 0;
+        let workerAttempts = 0;
         let stopReason;
         let drainingForPause = false;
         while (true) {
           for (const { dispatchId, runRes, error } of completed.splice(0)) {
-            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
+            const { pkt, preconditions, ordinal, attemptIndex } = inFlight.get(dispatchId);
             try {
               if (error) throw error;
+              if (pkt.action === "check") {
+                if (pkt.workspace.mode === "git-worktree")
+                  clearWorktreeInUse(ledgerDir, pkt);
+                dispatches[ordinal] = {
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  dispatchId,
+                  action: "check",
+                  outcome: runRes.decision
+                };
+                continue;
+              }
               const { diagnostic, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
@@ -877,7 +892,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                   }
                 });
               } finally {
-                record = telemetry.record(ordinal, {
+                record = telemetry.record(attemptIndex, {
                   dispatchId,
                   taskId: pkt.taskId,
                   stageId: pkt.stageId,
@@ -961,18 +976,26 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             }
             const batch = [];
             const occupied = [...inFlight.values()].map(({ pkt }) => pkt);
+            let checkJobs = occupied.filter(
+              ({ action }) => action === "check"
+            ).length;
+            let gatedReview = false;
             const usedTasks = new Set(occupied.map((pkt) => pkt.taskId));
             const usedResourceKeys = new Set(
               occupied.map((pkt) => pkt.workspace?.resourceLockKey).filter(Boolean)
             );
             for (const pkt of next.parallelizable || []) {
               if (batch.length >= free) break;
+              if (pkt.action === "check" && checkJobs >= 2) continue;
+              if (pkt.checkFinishedSeq !== void 0 && gatedReview) continue;
               if (inFlight.size && failures.has(failureKey(pkt))) continue;
               if (usedTasks.has(pkt.taskId)) continue;
               const resKey = pkt.workspace?.resourceLockKey || null;
               if (resKey && usedResourceKeys.has(resKey)) continue;
               usedTasks.add(pkt.taskId);
               if (resKey) usedResourceKeys.add(resKey);
+              if (pkt.action === "check") checkJobs++;
+              if (pkt.checkFinishedSeq !== void 0) gatedReview = true;
               batch.push(pkt);
             }
             if (!batch.length) {
@@ -987,14 +1010,37 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
               await wait(next.latestSeq);
               continue;
             }
-            await executeComparisons(ledgerDir, batch);
+            await executeComparisons(
+              ledgerDir,
+              batch.filter(({ action }) => action !== "check")
+            );
             if (onBeforeBatchLock)
               await onBeforeBatchLock(next.latestSeq, batch);
+            if (getLatestSeq(ledgerDir) !== next.latestSeq) continue;
+            const checkReleases = /* @__PURE__ */ new Map();
+            let recompute = false;
+            for (const pkt of batch) {
+              if (pkt.checkFinishedSeq === void 0) continue;
+              try {
+                const release = await authorizeCheckRelease(ledgerDir, pkt);
+                checkReleases.set(pkt.dispatchId, release);
+              } catch (error) {
+                if (!["CHECK_AUTHORIZATION_LOST", "CHECK_EVENT_FENCE"].includes(
+                  error.code
+                ))
+                  throw error;
+                recompute = true;
+                break;
+              }
+            }
+            if (recompute) continue;
             const preconditions = batch.map(
-              (pkt) => dispatchPreconditions(pkt, next.latestSeq)
+              (pkt) => pkt.action === "check" ? null : dispatchPreconditions(pkt, next.latestSeq)
             );
             await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
-              if (getLatestSeq(ledgerDir) !== next.latestSeq || completed.length)
+              if (getLatestSeq(ledgerDir) !== next.latestSeq || completed.length || [...checkReleases.values()].some(
+                (release) => !release || release.deadline <= performance.now()
+              ))
                 return;
               const latest = loadLedgerState(ledgerDir);
               for (const pkt of batch) {
@@ -1027,10 +1073,11 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                   marked.push(pkt);
                 }
                 for (const pre of preconditions) {
+                  if (!pre) continue;
                   registerActiveDispatch(ledgerDir, pre, ownerToken);
                   registered.push(pre);
                 }
-                telemetry.reserve(batch.length);
+                telemetry.reserve(preconditions.filter(Boolean).length);
               } catch (err) {
                 for (const pre of registered) {
                   try {
@@ -1062,9 +1109,17 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                 inFlight.set(dispatchId, {
                   pkt,
                   preconditions: preconditions[index],
-                  ordinal: steps++
+                  ordinal: steps++,
+                  attemptIndex: pkt.action === "check" ? null : workerAttempts++
                 });
                 launchedIds.add(dispatchId);
+                if (pkt.action === "check") {
+                  runCheckJob(ledgerDir, pkt, ownerToken).then(
+                    (runRes) => enqueue(dispatchId, { runRes }),
+                    (error) => enqueue(dispatchId, { error })
+                  );
+                  continue;
+                }
                 startDispatch(adapterInfo, pkt, storage, preconditions[index], {
                   onStarted() {
                     const { taskId, stageId, role, action } = pkt;
@@ -1276,7 +1331,7 @@ function getStageRecoveryOptions(command, flags, args) {
     "stage",
     "reason",
     "json",
-    ...worker ? ["as", "target-stage"] : ["project"]
+    ...worker ? ["as", "target-stage", "check"] : ["project"]
   ]);
   if (args.length || Object.keys(flags).some((key) => !allowed.has(key)) || flags.json !== void 0 && flags.json !== true) {
     throw new Error(`Invalid arguments for ${command}. See --help.`);
@@ -1288,11 +1343,15 @@ function getStageRecoveryOptions(command, flags, args) {
     throw new Error(`${command} requires a positive decimal --task ID.`);
   const stageId = validateStageId(getStrictOptionalString(flags, "stage"));
   const target = getStrictOptionalString(flags, "target-stage");
+  const checkKey = getStrictOptionalString(flags, "check");
+  if (checkKey !== void 0 && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,383}$/u.test(checkKey))
+    throw new Error("Invalid --check key.");
   return {
     taskId,
     stageId,
     ...worker && {
-      targetStageId: target === void 0 ? null : validateStageId(target)
+      targetStageId: target === void 0 ? null : validateStageId(target),
+      ...checkKey !== void 0 && { checkKey }
     }
   };
 }
@@ -1385,6 +1444,7 @@ import {
   planTextInputs,
   prepareDraftDir,
   prepareWikiDraft,
+  preflightStageChecks,
   printOutput as printOutput2,
   proposeStage,
   readContextNote,
@@ -1395,7 +1455,9 @@ import {
   selectListedTasks,
   setStageApprovers,
   updateWiki,
-  validateRoleId
+  validateRoleId,
+  effectiveChecks,
+  describeCheckAdditions
 } from "../lib/core.mjs";
 function printHelp2() {
   console.log(`Silvermoon Worker CLI (Perspective-Isolated Role Entrypoint)
@@ -1415,10 +1477,12 @@ Commands:
     add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
-    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
-    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
+    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
+    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
     block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+                    Use --check <key> to challenge an effective gate.
+    run-check       --task <id> --stage <stage> --from <draft deliverable> (preflight only)
     Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
     If supplied, --ack-directives must be a non-negative safe integer in decimal digits.
     Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
@@ -1555,8 +1619,10 @@ function formatTask(task) {
     dependsOn: task.dependsOn,
     relatedTo: task.relatedTo,
     workspace: task.workspace,
+    ...task.params !== void 0 ? { params: task.params, paramsDigest: task.paramsDigest } : {},
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...task.stageBlock?.kind ? { stageBlock: task.stageBlock } : {},
     ...task.latestReopen && { latestReopen: task.latestReopen },
     stages: task.tower ? task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
@@ -1572,7 +1638,13 @@ function formatTask(task) {
       currentProposalId: s.currentProposalId,
       currentConsensusId: s.currentConsensusId,
       proposals: s.proposals,
-      reviews: s.reviews
+      reviews: s.reviews,
+      ...s.checks ? { checks: s.checks } : {},
+      ...s.checkSlots ? { checkSlots: s.checkSlots } : {},
+      ...s.checks || s.checkSlots ? {
+        effectiveChecks: effectiveChecks(task, idx),
+        checkAdditions: describeCheckAdditions(task, idx)
+      } : {}
     })) : []
   };
 }
@@ -1583,6 +1655,12 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
     process.exit(0);
   }
   try {
+    if (Object.hasOwn(flags, "append-checks") && !["propose-stage", "approve-stage"].includes(command))
+      throw new Error(
+        "--append-checks is only accepted by propose-stage or approve-stage."
+      );
+    if (Object.hasOwn(flags, "params"))
+      throw new Error("Only the Master may bind task parameters.");
     const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
@@ -1687,7 +1765,8 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           fromDir,
           summary: getFlagString2(flags, "summary"),
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: readDirectiveAck(flags)
+          ackDirectiveSeq: readDirectiveAck(flags),
+          appendChecksFile: getStrictOptionalString2(flags, "append-checks")
         });
         printOutput2(flags, { ok: true, ...res });
         break;
@@ -1702,9 +1781,27 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
           proposalId: getFlagInt2(flags, "proposal", null),
           comment: textInputs.comment ?? null,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
-          ackDirectiveSeq: readDirectiveAck(flags)
+          ackDirectiveSeq: readDirectiveAck(flags),
+          appendChecksFile: getStrictOptionalString2(flags, "append-checks")
         });
         printOutput2(flags, { ok: true, ...res });
+        break;
+      }
+      case "run-check": {
+        const fromDir = getStrictOptionalString2(flags, "from");
+        if (!fromDir)
+          throw new Error("run-check requires --from <draft deliverable>.");
+        const result = await preflightStageChecks({
+          ledgerDir,
+          role,
+          taskId: getFlagString2(flags, "task"),
+          stageId: getFlagString2(flags, "stage"),
+          fromDir,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false
+          })
+        });
+        printOutput2(flags, result);
         break;
       }
       case "reject-stage": {
@@ -1825,11 +1922,110 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
   }
 }
 
+// src/errors.mjs
+function makeError(code, message, details = null) {
+  const err = new Error(message);
+  err.code = code;
+  if (details) err.details = details;
+  return err;
+}
+
+// src/check-json.mjs
+var checkError = (code) => makeError(code, code);
+var safeKey = (key) => !["__proto__", "constructor", "prototype"].includes(key);
+function parseCheckJson(bytes, limit2, depthLimit = 16) {
+  if (Buffer.byteLength(bytes) > limit2) throw checkError("CHECK_JSON_LIMIT");
+  let text;
+  let value;
+  try {
+    text = typeof bytes === "string" ? bytes : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes
+    );
+    value = JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof TypeError))
+      throw error;
+    throw checkError("CHECK_JSON_INVALID");
+  }
+  const token = /"(?:[^"\\]|\\.)*"|[{}[\]:,]|[^\s{}[\]:,"]+/gu;
+  const stack = [];
+  for (const match of text.matchAll(token)) {
+    const part = match[0];
+    const frame = stack.at(-1);
+    if (part === "{") stack.push({ keys: /* @__PURE__ */ new Set(), expectingKey: true });
+    else if (part === "[") stack.push(null);
+    else if (part === "}" || part === "]") stack.pop();
+    else if (frame && part === ",") frame.expectingKey = true;
+    else if (frame?.expectingKey) {
+      const key = JSON.parse(part);
+      if (!safeKey(key) || !key.isWellFormed() || frame.keys.has(key))
+        throw checkError("CHECK_JSON_KEY");
+      frame.keys.add(key);
+      frame.expectingKey = false;
+    } else if (part.startsWith('"')) {
+      if (!JSON.parse(part).isWellFormed())
+        throw checkError("CHECK_JSON_INVALID");
+    } else if (/^-?\d/u.test(part)) {
+      const number = Number(part);
+      if (!Number.isFinite(number) || Number.isInteger(number) && !Number.isSafeInteger(number))
+        throw checkError("CHECK_JSON_NUMBER");
+    }
+    if (stack.length > depthLimit) throw checkError("CHECK_JSON_DEPTH");
+  }
+  return value;
+}
+var bounds = {
+  string: ["minLength", "maxLength"],
+  integer: ["minimum", "maximum"],
+  number: ["minimum", "maximum"],
+  array: ["minItems", "maxItems"]
+};
+var types = [...Object.keys(bounds), "object", "boolean", "null"];
+
+// src/read-regular-file.mjs
+import {
+  closeSync as closeSync2,
+  constants,
+  fstatSync,
+  lstatSync as lstatSync2,
+  openSync as openSync2,
+  readFileSync,
+  readSync
+} from "node:fs";
+function readRegularFile2(path, { optional = false, limit: limit2 } = {}) {
+  const entry = lstatSync2(path, { bigint: true, throwIfNoEntry: !optional });
+  if (!entry) return null;
+  if (!entry.isFile()) throw new Error("Expected a regular file.");
+  const fd = openSync2(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  );
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    const current = lstatSync2(path, { bigint: true });
+    if (!opened.isFile() || !current.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.dev !== current.dev || opened.ino !== current.ino) {
+      throw new Error("File changed during open.");
+    }
+    if (limit2 === void 0) return readFileSync(fd);
+    if (opened.size > limit2) throw new Error("File is too large.");
+    const bytes = Buffer.alloc(limit2 + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (!count) return bytes.subarray(0, length);
+      length += count;
+    }
+    throw new Error("File is too large.");
+  } finally {
+    closeSync2(fd);
+  }
+}
+
 // src/cli/silvermoon.mjs
 var __dirname2 = dirname2(fileURLToPath2(import.meta.url));
 var skillRoot2 = resolve3(__dirname2, "..");
 function getPackageVersion() {
-  const pkg = JSON.parse(readFileSync(join3(skillRoot2, "package.json"), "utf8"));
+  const pkg = JSON.parse(readFileSync2(join3(skillRoot2, "package.json"), "utf8"));
   return pkg.version || "0.0.0";
 }
 function printHelp3() {
@@ -1898,6 +2094,7 @@ Master Commands:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
+                        [--params <file>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
@@ -1907,6 +2104,7 @@ Master Commands:
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
+                        [--params <file>]
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
@@ -1979,9 +2177,20 @@ function readJsonArg(raw) {
   if (!raw) return null;
   const trimmed = String(raw).trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    return JSON.parse(trimmed);
+    return parseCheckJson(trimmed, 1024 * 1024);
   }
-  return JSON.parse(readFileSync(resolve3(trimmed), "utf8"));
+  return parseCheckJson(
+    readRegularFile2(resolve3(trimmed), { limit: 1024 * 1024 }),
+    1024 * 1024
+  );
+}
+function readCheckParams(flags) {
+  const file = getStrictOptionalString3(flags, "params");
+  if (file === void 0) return void 0;
+  return parseCheckJson(
+    readRegularFile2(resolve3(file), { limit: 64 * 1024 }),
+    64 * 1024
+  );
 }
 function parseWorkspaceFlags(flags, prefix2 = "workspace-") {
   const mode = getFlagString3(flags, `${prefix2}mode`, null);
@@ -2149,6 +2358,8 @@ function formatTaskSummary(task) {
     relatedTo: task.relatedTo,
     workspace: task.workspace,
     workspaceRevision: task.workspaceRevision,
+    ...task.params !== void 0 ? { params: task.params, paramsDigest: task.paramsDigest } : {},
+    ...task.stageBlock ? { stageBlock: task.stageBlock } : {},
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
     ...task.latestReopen && { latestReopen: task.latestReopen },
@@ -2168,7 +2379,9 @@ function formatTaskSummary(task) {
       currentConsensusId: s.currentConsensusId,
       consensusPolicyRevision: s.consensusPolicyRevision,
       proposals: s.proposals,
-      reviews: s.reviews
+      reviews: s.reviews,
+      ...s.checks ? { checks: s.checks } : {},
+      ...s.checkSlots ? { checkSlots: s.checkSlots } : {}
     })) : []
   };
 }
@@ -2560,7 +2773,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           join3(ledgerDir, "roles", role.id),
           { stable: true }
         );
-        const content = readFileSync(join3(objDir, "index.md"), "utf8");
+        const content = readFileSync2(join3(objDir, "index.md"), "utf8");
         printOutput3(flags, { ok: true, role, objectDir: objDir, content });
         break;
       }
@@ -2669,6 +2882,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           relatedTo: lists.related,
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
+          params: readCheckParams(flags),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
           activate: getFlagBool2(flags, "activate", false),
           reopenParent: getFlagBool2(flags, "reopen-parent", false)
@@ -2682,7 +2896,8 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           ledgerDir,
           taskId: getFlagString3(flags, "task"),
           templateId: getFlagString3(flags, "template"),
-          towerJson: readJsonArg(getFlagString3(flags, "tower"))
+          towerJson: readJsonArg(getFlagString3(flags, "tower")),
+          params: readCheckParams(flags)
         });
         printOutput3(flags, { ok: true, ...res });
         break;
@@ -2709,6 +2924,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           taskId: getFlagString3(flags, "task"),
           templateId: getFlagString3(flags, "template"),
           towerJson: readJsonArg(getFlagString3(flags, "tower")),
+          params: readCheckParams(flags),
           workspace: parseWorkspaceFlags(flags, "workspace-")
         });
         printOutput3(flags, { ok: true, ...res });

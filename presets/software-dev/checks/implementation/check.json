@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "parameter": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "facts": ["worktree"],
+  "checkpoints": [
+    {
+      "id": "candidate",
+      "rules": [
+        {
+          "code": "implementation.dirtyOrWrongHead",
+          "predicate": "cleanWorktree@1",
+          "args": { "snapshot": { "fact": "worktree" } },
+          "instructions": "Commit the reviewed changes in the task worktree, remove unrelated worktree changes, and verify the declared candidate matches HEAD."
+        }
+      ]
+    }
+  ]
+}

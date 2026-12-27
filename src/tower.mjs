@@ -6,6 +6,13 @@ import {
   validateTaskPriority,
 } from "./task-priority.mjs";
 import { normalizeTaskTags } from "./task-tags.mjs";
+import {
+  bindTaskParameters,
+  gateSatisfied,
+  proposalGatePlan,
+} from "./check-contract.mjs";
+import { canonicalJson } from "./check-json.mjs";
+import { isObjectCid } from "./ipab-store.mjs";
 
 export const EVENT_SCHEMA_VERSION = 1;
 export const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -38,6 +45,10 @@ export const KNOWN_EVENT_TYPES = new Set([
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
+  "check.started",
+  "check.recorded",
+  "check.finished",
+  "check.authorizationLost",
   "directive.added",
   "directive.retired",
   "runner.paused",
@@ -272,6 +283,10 @@ function buildStageStateFromSpec(specStage) {
     waitForChildren: Boolean(specStage.waitForChildren),
     propose: cloneJson(specStage.propose),
     review: cloneJson(specStage.review),
+    ...(specStage.checks ? { checks: cloneJson(specStage.checks) } : {}),
+    ...(specStage.checkSlots
+      ? { checkSlots: cloneJson(specStage.checkSlots) }
+      : {}),
     contractRevision: 1,
     approvalPolicyRevision: 1,
     currentProposalId: null,
@@ -286,6 +301,9 @@ function buildTowerFromPayload(towerSpec, origin, assetReferences) {
   if (!towerSpec || !Array.isArray(towerSpec.stages)) return null;
   return {
     origin: cloneJson(origin || { kind: "custom" }),
+    ...(towerSpec.parametersSchema
+      ? { parametersSchema: cloneJson(towerSpec.parametersSchema) }
+      : {}),
     assetReferences: cloneJson(assetReferences || []),
     stages: towerSpec.stages.map((s) => buildStageStateFromSpec(s)),
   };
@@ -329,6 +347,7 @@ export function isStageConsensusValid(task, stageIndex) {
     (p) => p.proposalId === stage.currentProposalId,
   );
   if (!proposal) return false;
+  if (!gateSatisfied(task, stageIndex, proposal)) return false;
   if (proposal.contractRevision !== stage.contractRevision) return false;
   const expectedUpstream = getNearestActiveUpstreamConsensusId(
     task,
@@ -539,6 +558,11 @@ function applyDispatchBlock(state, ev, p) {
       source: "worker-blocked",
       targetStageId: p.targetStageId,
       reason: p.reason,
+      ...(p.kind ? { kind: p.kind } : {}),
+      ...(p.checkKey ? { checkKey: p.checkKey } : {}),
+      ...(p.checkTargetStageId
+        ? { checkTargetStageId: p.checkTargetStageId }
+        : {}),
     };
   }
 }
@@ -966,6 +990,7 @@ export function applyEventToRawState(rawState, ev) {
           : [],
         status: p.status === "active" ? "active" : "backlog",
         tower,
+        ...bindTaskParameters(p.towerSpec, p.params),
         towerRevision: tower ? 1 : 0,
         dispatchEpoch: 1,
         workspace: cloneJson(p.workspace || { mode: "none" }),
@@ -1016,11 +1041,21 @@ export function applyEventToRawState(rawState, ev) {
       if (!task) {
         throw new Error(`Unknown task "${p.taskId}" in task.tower.set.`);
       }
+      const binding = bindTaskParameters(p.towerSpec, p.params);
+      if (
+        task.paramsDigest !== undefined &&
+        binding.paramsDigest !== task.paramsDigest
+      )
+        throw makeError(
+          "CHECK_PARAMS_FROZEN",
+          "Already-bound task parameters cannot be changed.",
+        );
       task.tower = buildTowerFromPayload(
         p.towerSpec,
         p.origin,
         p.assetReferences,
       );
+      Object.assign(task, binding);
       clearDispatchBlock(task);
       task.towerRevision += 1;
       task.updatedAt = ev.ts;
@@ -1034,6 +1069,22 @@ export function applyEventToRawState(rawState, ev) {
       }
       task.workspace = cloneJson(p.workspace);
       task.workspaceRevision += 1;
+      const gated =
+        task.tower?.stages.findIndex((stage) =>
+          stage.proposals.some(
+            (proposal) =>
+              proposal.proposalId === stage.currentProposalId &&
+              proposal.gatePlan,
+          ),
+        ) ?? -1;
+      if (gated !== -1) {
+        invalidateStagesFrom(task, gated);
+        finalizeTaskStateTransition(
+          rawState,
+          task,
+          task.status === "completed",
+        );
+      }
       clearDispatchBlock(task);
       task.updatedAt = ev.ts;
       break;
@@ -1151,6 +1202,7 @@ export function applyEventToRawState(rawState, ev) {
       clearDispatchBlock(task, (id) => id === stage.stageId);
       stage.approvalPolicyRevision += 1;
       task.towerRevision += 1;
+      if (proposalGatePlan(task, idx)) invalidateStagesFrom(task, idx);
 
       // Never reuse old consensusId on approver change.
       if (stage.currentProposalId !== null) {
@@ -1259,6 +1311,28 @@ export function applyEventToRawState(rawState, ev) {
 
       const stage = task.tower.stages[idx];
       const patch = p.stage || {};
+      if (p.checkCorrection !== undefined) {
+        const correction = p.checkCorrection;
+        const plan = proposalGatePlan(task, idx);
+        const instance = plan?.checks.find(
+          ({ key }) => key === correction?.key,
+        );
+        if (
+          ev.actor !== "silvermoon" ||
+          p.reopen !== true ||
+          !instance ||
+          task.stageBlock?.stageId !== p.stageId ||
+          task.stageBlock?.seq !== correction.blockSeq ||
+          plan.gateDigest !== correction.gateDigest ||
+          correction.sourceSeq !== instance.source?.seq ||
+          correction.sourceConsensusId !== instance.source?.consensusId
+        )
+          throw makeError(
+            "CHECK_CORRECTION_CONFLICT",
+            "Check correction is stale.",
+          );
+        validateStageReason(correction.reason);
+      }
       if (patch.label !== undefined) stage.label = patch.label;
       if (patch.deliverable !== undefined)
         stage.deliverable = patch.deliverable;
@@ -1271,6 +1345,14 @@ export function applyEventToRawState(rawState, ev) {
       }
       if (patch.propose !== undefined) stage.propose = cloneJson(patch.propose);
       if (patch.review !== undefined) stage.review = cloneJson(patch.review);
+      if (patch.checks !== undefined) stage.checks = cloneJson(patch.checks);
+      if (patch.checkSlots !== undefined)
+        stage.checkSlots = cloneJson(patch.checkSlots);
+      if (p.checkCorrection?.sourceSeq !== undefined)
+        stage.checkCorrections = [
+          ...(stage.checkCorrections ?? []),
+          cloneJson(p.checkCorrection),
+        ];
 
       stage.contractRevision += 1;
       task.towerRevision += 1;
@@ -1349,6 +1431,12 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      const gatePlan = proposalGatePlan(task, idx);
+      if (canonicalJson(gatePlan) !== canonicalJson(p.gatePlan ?? null))
+        throw makeError(
+          "CHECK_GATE_PLAN",
+          "Proposal is missing its current gate plan.",
+        );
       clearDispatchBlock(task, (id) => id === stage.stageId);
       const proposal = {
         proposalId: ev.seq,
@@ -1360,11 +1448,15 @@ export function applyEventToRawState(rawState, ev) {
         proposer: p.proposer || ev.actor,
         seq: ev.seq,
         ts: ev.ts,
+        ...(gatePlan ? { gatePlan: cloneJson(gatePlan) } : {}),
+        ...(p.appendChecks?.length
+          ? { appendChecks: cloneJson(p.appendChecks) }
+          : {}),
       };
       stage.proposals.push(proposal);
       stage.currentProposalId = ev.seq;
 
-      if (stage.approvers.length === 0) {
+      if (stage.approvers.length === 0 && !gatePlan) {
         stage.currentConsensusId = ev.seq;
         stage.consensusPolicyRevision = stage.approvalPolicyRevision;
       } else {
@@ -1399,6 +1491,14 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      const current = stage.proposals.find(
+        ({ proposalId }) => proposalId === p.proposalId,
+      );
+      if (
+        stage.currentProposalId === p.proposalId &&
+        !gateSatisfied(task, idx, current)
+      )
+        throw makeError("CHECK_GATE_PENDING", "Current gate has not passed.");
       const review = {
         proposalId: p.proposalId,
         approver: p.approver,
@@ -1410,6 +1510,9 @@ export function applyEventToRawState(rawState, ev) {
         dispatchId: p.dispatchId || null,
         seq: ev.seq,
         ts: ev.ts,
+        ...(p.appendChecks?.length
+          ? { appendChecks: cloneJson(p.appendChecks) }
+          : {}),
       };
       stage.reviews.push(review);
 
@@ -1456,6 +1559,14 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      const current = stage.proposals.find(
+        ({ proposalId }) => proposalId === p.proposalId,
+      );
+      if (
+        stage.currentProposalId === p.proposalId &&
+        !gateSatisfied(task, idx, current)
+      )
+        throw makeError("CHECK_GATE_PENDING", "Current gate has not passed.");
       stage.reviews.push({
         proposalId: p.proposalId,
         approver: p.approver,
@@ -1476,6 +1587,135 @@ export function applyEventToRawState(rawState, ev) {
       }
       recordDirectiveAck(rawState, task.id, p.approver, p.ackDirectiveSeq);
       finalizeTaskStateTransition(rawState, task, wasCompleted);
+      task.updatedAt = ev.ts;
+      break;
+    }
+
+    case "check.started":
+    case "check.recorded":
+    case "check.finished":
+    case "check.authorizationLost": {
+      const task = rawState.tasks.get(String(p.taskId));
+      const idx =
+        task?.tower?.stages.findIndex((stage) => stage.stageId === p.stageId) ??
+        -1;
+      const stage = idx < 0 ? null : task.tower.stages[idx];
+      const proposal = stage?.proposals.find(
+        ({ proposalId }) => proposalId === p.proposalId,
+      );
+      const check = proposal?.check;
+      const plan = proposal?.gatePlan;
+      const reject = () => {
+        throw makeError("CHECK_EVENT_FENCE", "Invalid or stale check event.");
+      };
+      if (
+        ev.actor !== "silvermoon" ||
+        task?.status !== "active" ||
+        stage?.currentProposalId !== p.proposalId ||
+        !plan ||
+        currentStageIndex(task) !== idx ||
+        stage.currentConsensusId !== null ||
+        task.stageBlock ||
+        p.artifactCid !== proposal.artifactCid ||
+        p.upstreamConsensusId !== proposal.upstreamConsensusId ||
+        p.contractRevision !== proposal.contractRevision ||
+        p.approvalPolicyRevision !== stage.approvalPolicyRevision ||
+        p.workspaceRevision !== task.workspaceRevision ||
+        p.paramsDigest !== plan.paramsDigest ||
+        p.gateDigest !== plan.gateDigest ||
+        canonicalJson(plan) !== canonicalJson(proposalGatePlan(task, idx))
+      )
+        reject();
+      if (ev.type === "check.started") {
+        if (
+          check ||
+          typeof p.attemptId !== "string" ||
+          !p.attemptId ||
+          typeof p.owner !== "string" ||
+          !p.owner
+        )
+          reject();
+        proposal.check = {
+          attemptId: p.attemptId,
+          owner: p.owner,
+          startedSeq: ev.seq,
+          results: [],
+        };
+      } else {
+        if (check?.attemptId !== p.attemptId) reject();
+        if (ev.type === "check.recorded") {
+          const instance = plan.checks[p.ordinal];
+          if (
+            check.decision ||
+            !Number.isSafeInteger(p.ordinal) ||
+            p.ordinal !== check.results.length ||
+            !instance ||
+            instance.cid !== p.cid ||
+            instance.key !== p.key ||
+            !["PASS", "FAIL", "ERROR"].includes(p.decision) ||
+            !isObjectCid(p.resultCid) ||
+            (p.decision === "ERROR"
+              ? p.trustDigest !== null ||
+                !/^CHECK_[A-Z0-9_]{1,80}$/u.test(p.code)
+              : !/^[0-9a-f]{64}$/u.test(p.trustDigest) || p.code !== undefined)
+          )
+            reject();
+          check.results.push({ ...cloneJson(p), seq: ev.seq });
+        } else if (ev.type === "check.finished") {
+          const complete = check.results.length === plan.checks.length;
+          const sorted = [...check.results].sort(
+            (a, b) => a.ordinal - b.ordinal,
+          );
+          const expected =
+            !complete || sorted.some(({ decision }) => decision === "ERROR")
+              ? "ERROR"
+              : sorted.some(({ decision }) => decision === "FAIL")
+                ? "FAIL"
+                : "PASS";
+          if (
+            check.decision ||
+            !["PASS", "FAIL", "ERROR"].includes(p.decision) ||
+            (p.decision !== "ERROR" && p.decision !== expected) ||
+            canonicalJson(p.results) !==
+              canonicalJson(sorted.map(({ seq }) => seq))
+          )
+            reject();
+          check.decision = p.decision;
+          check.finishedSeq = ev.seq;
+          if (p.decision === "PASS" && stage.approvers.length === 0) {
+            stage.currentConsensusId = ev.seq;
+            stage.consensusPolicyRevision = stage.approvalPolicyRevision;
+            invalidateStagesFrom(task, idx + 1);
+          }
+        } else {
+          if (
+            check.decision !== "PASS" ||
+            check.finishedSeq !== p.finishedSeq ||
+            check.authorizationLostSeq !== undefined
+          )
+            reject();
+          check.authorizationLostSeq = ev.seq;
+        }
+      }
+      if (
+        ev.type === "check.authorizationLost" ||
+        (ev.type === "check.finished" && p.decision === "ERROR")
+      ) {
+        validateStageReason(p.reason);
+        task.stageBlock = {
+          stageId: p.stageId,
+          action: "propose",
+          role: stage.proposer,
+          seq: ev.seq,
+          source: "worker-blocked",
+          kind: "execution-error",
+          targetStageId: null,
+          reason: p.reason,
+          ...(p.checkKey ? { checkKey: p.checkKey } : {}),
+        };
+        task.dispatchEpoch += 1;
+      }
+      finalizeTaskStateTransition(rawState, task, false);
       task.updatedAt = ev.ts;
       break;
     }
@@ -1548,6 +1788,7 @@ export function applyEventToRawState(rawState, ev) {
   if (
     ev.type === "stage.proposed" ||
     ev.type === "stage.approved" ||
+    ev.type === "check.finished" ||
     ev.type === "task.stage.approvers.set"
   ) {
     const taskId = String(p.taskId);
@@ -1723,6 +1964,18 @@ export function deriveStageStatus(task, stageIndex) {
   if (stage.skipped) return "skipped";
   if (isStageConsensusValid(task, stageIndex)) return "approved";
   if (stage.currentProposalId === null) return "pending";
+  const proposal = stage.proposals.find(
+    ({ proposalId }) => proposalId === stage.currentProposalId,
+  );
+  if (proposal?.gatePlan && !gateSatisfied(task, stageIndex, proposal)) {
+    if (proposal.check?.decision === "FAIL") return "rejected";
+    if (
+      proposal.check?.decision === "ERROR" ||
+      proposal.check?.authorizationLostSeq
+    )
+      return "blocked";
+    return "checking";
+  }
   const proposalReviews = stage.reviews.filter(
     (r) => r.proposalId === stage.currentProposalId,
   );

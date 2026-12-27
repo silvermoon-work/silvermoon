@@ -7,5 +7,10 @@
   "defaultTaskKind": "bug",
   "guide": "guide.md",
   "roles": ["pm", "arch", "dev", "qa"],
-  "templates": ["feature", "bug"]
+  "templates": ["feature", "bug", "gated-development", "research"],
+  "checks": {
+    "deliverable": "bafybeieu3utqvqdgrgp5q5iaxtp5kksxd3qhpl3j5nz52kysuksabluar4",
+    "implementation": "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
+    "landing": "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue"
+  }
 }

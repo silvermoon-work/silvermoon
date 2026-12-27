@@ -93,6 +93,8 @@ import { runServeCli } from "./serve.mjs";
 import { getStageRecoveryOptions } from "./stage-recovery.mjs";
 import { statusTaskView } from "./status-view.mjs";
 import { runWorkerCli } from "./worker.mjs";
+import { parseCheckJson } from "../check-json.mjs";
+import { readRegularFile } from "../read-regular-file.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -168,6 +170,7 @@ Master Commands:
     create-task         --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
                         [--priority <level>]
                         [--depends-on <id>]... [--related <id>]... [--template <id> | --tower <file-or-json>]
+                        [--params <file>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--reopen-parent] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
@@ -177,6 +180,7 @@ Master Commands:
     set-tower           --task <id> (--template <id> | --tower <file-or-json>)
     set-workspace       --task <id> --mode none|dir|git-worktree [--path <path>] [--base-ref <ref>]
     activate-task       --task <id> [--template <id> | --tower <file-or-json>]
+                        [--params <file>]
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
@@ -250,11 +254,22 @@ function readJsonArg(raw) {
   if (!raw) return null;
   const trimmed = String(raw).trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    return JSON.parse(trimmed);
+    return parseCheckJson(trimmed, 1024 * 1024);
   }
-  return JSON.parse(readFileSync(resolve(trimmed), "utf8"));
+  return parseCheckJson(
+    readRegularFile(resolve(trimmed), { limit: 1024 * 1024 }),
+    1024 * 1024,
+  );
 }
 
+function readCheckParams(flags) {
+  const file = getStrictOptionalString(flags, "params");
+  if (file === undefined) return undefined;
+  return parseCheckJson(
+    readRegularFile(resolve(file), { limit: 64 * 1024 }),
+    64 * 1024,
+  );
+}
 function parseWorkspaceFlags(flags, prefix = "workspace-") {
   const mode = getFlagString(flags, `${prefix}mode`, null);
   const wsPath = getFlagString(flags, `${prefix}path`, null);
@@ -444,6 +459,10 @@ function formatTaskSummary(task) {
     relatedTo: task.relatedTo,
     workspace: task.workspace,
     workspaceRevision: task.workspaceRevision,
+    ...(task.params !== undefined
+      ? { params: task.params, paramsDigest: task.paramsDigest }
+      : {}),
+    ...(task.stageBlock ? { stageBlock: task.stageBlock } : {}),
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
     ...(task.latestReopen && { latestReopen: task.latestReopen }),
@@ -465,6 +484,8 @@ function formatTaskSummary(task) {
           consensusPolicyRevision: s.consensusPolicyRevision,
           proposals: s.proposals,
           reviews: s.reviews,
+          ...(s.checks ? { checks: s.checks } : {}),
+          ...(s.checkSlots ? { checkSlots: s.checkSlots } : {}),
         }))
       : [],
   };
@@ -1034,6 +1055,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           relatedTo: lists.related,
           templateId: getFlagString(flags, "template"),
           towerJson: readJsonArg(getFlagString(flags, "tower")),
+          params: readCheckParams(flags),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
           activate: getFlagBool(flags, "activate", false),
           reopenParent: getFlagBool(flags, "reopen-parent", false),
@@ -1049,6 +1071,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           taskId: getFlagString(flags, "task"),
           templateId: getFlagString(flags, "template"),
           towerJson: readJsonArg(getFlagString(flags, "tower")),
+          params: readCheckParams(flags),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -1081,6 +1104,7 @@ A joint cycle is rejected with DEPENDENCY_CYCLE and the closed path.`);
           taskId: getFlagString(flags, "task"),
           templateId: getFlagString(flags, "template"),
           towerJson: readJsonArg(getFlagString(flags, "tower")),
+          params: readCheckParams(flags),
           workspace: parseWorkspaceFlags(flags, "workspace-"),
         });
         printOutput(flags, { ok: true, ...res });

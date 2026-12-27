@@ -1329,7 +1329,7 @@ test("Master and Worker apply every repeatable list item to the ledger", async (
   );
   assert.deepEqual(
     imported.templateMappings.map(({ targetId }) => targetId).sort(),
-    ["defect", "enhancement"],
+    ["defect", "enhancement", "gated-development", "research"],
   );
   const first = await f.add("First", { tags: ["old", "stale"] });
   const second = await f.add("Second");

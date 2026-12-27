@@ -1,6 +1,12 @@
 import { existsSync, statSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import { resolveObject } from "./objects.mjs";
+import {
+  normalizeCheckSchema,
+  normalizeStageChecks,
+  validateCheckBinding,
+} from "./check-contract.mjs";
+import { loadCheckBundle } from "./check-bundle.mjs";
 
 export const ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -236,6 +242,7 @@ export function normalizeStageSpec(
     id,
     label,
     deliverable,
+    ...normalizeStageChecks(rawStage),
     proposer,
     approvers,
     allowSelfReview: assertStrictBoolean(
@@ -289,7 +296,7 @@ export function normalizeTowerSpec(
   const stages = rawSpec.stages.map((s) =>
     normalizeStageSpec(s, { templateCid, roleRenameMap }),
   );
-  return { stages };
+  return { stages, ...normalizeCheckSchema(rawSpec.parametersSchema) };
 }
 
 export function extractAssetReferences(towerSpec) {
@@ -322,6 +329,7 @@ export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
   }
 
   const stageIds = new Set();
+  const plans = new Map();
   const deliverables = new Set();
   let activeCount = 0;
   let waitForChildrenCount = 0;
@@ -329,6 +337,15 @@ export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
   for (const stage of spec.stages) {
     validateStageId(stage.id);
     validateDeliverableName(stage.deliverable);
+    for (const item of [...(stage.checks ?? []), ...(stage.checkSlots ?? [])]) {
+      if (!plans.has(item.cid))
+        plans.set(item.cid, await loadCheckBundle(item.cid));
+      validateCheckBinding(
+        item,
+        plans.get(item.cid).parameter.schema,
+        spec.parametersSchema,
+      );
+    }
 
     if (stageIds.has(stage.id)) {
       throw new Error(`Duplicate stage id in TowerSpec: "${stage.id}".`);

@@ -31,6 +31,7 @@ import {
 } from "./tower.mjs";
 import { resolveWorkspaceRuntime } from "./workspace.mjs";
 import { validateRoleId } from "./validate.mjs";
+import { checkFailureDetails } from "./check-lifecycle.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -120,6 +121,11 @@ function* projectDispatchBlocks(raw, adapter) {
       harness: adapter || null,
       blockSeq: block.seq,
       targetStageId: block.targetStageId,
+      ...(block.kind ? { kind: block.kind } : {}),
+      ...(block.checkKey ? { checkKey: block.checkKey } : {}),
+      ...(block.checkTargetStageId
+        ? { checkTargetStageId: block.checkTargetStageId }
+        : {}),
       message:
         block.source === "worker-blocked"
           ? Array.from(block.reason, (char) => {
@@ -177,9 +183,9 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
     }
 
     const stageStatus = deriveStageStatus(task, stageIdx);
-    const rejectionCount = stage.reviews.filter(
-      (review) => review.decision === "rejected",
-    ).length;
+    const rejectionCount =
+      stage.reviews.filter((review) => review.decision === "rejected").length +
+      stage.proposals.filter(({ check }) => check?.decision === "FAIL").length;
     if (stageStatus === "rejected" && rejectionCount >= maxRejections) {
       yield {
         gate: gate("max-rejections", stage.proposer, {
@@ -424,6 +430,26 @@ export async function computeNextAction(
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
+    if (stageStatus === "checking" && !task.stageBlock) {
+      parallelizable.push({
+        action: "check",
+        taskId: task.id,
+        stageId: stage.stageId,
+        dispatchId: `dsp_${randomUUID()}`,
+        expectedProposalId: stage.currentProposalId,
+        dispatchEpoch: task.dispatchEpoch,
+        towerRevision: task.towerRevision,
+        contractRevision: stage.contractRevision,
+        approvalPolicyRevision: stage.approvalPolicyRevision,
+        workspaceRevision: task.workspaceRevision,
+        workspace: resolveWorkspaceRuntime(ledgerDir, task, {
+          ensure: false,
+          storage,
+          projectSlug: state.project.slug,
+        }),
+      });
+      continue;
+    }
 
     // Build shared metadata for packets
     const towerRoadmap = task.tower.stages.map((s, idx) => ({
@@ -499,8 +525,13 @@ export async function computeNextAction(
         : null;
       const latestRejection =
         stageStatus === "rejected"
-          ? [...stage.reviews].reverse().find((r) => r.decision === "rejected")
-              ?.reason || null
+          ? currentProp?.check?.decision === "FAIL"
+            ? JSON.stringify(
+                await checkFailureDetails(ledgerDir, task, stage, currentProp),
+              )
+            : [...stage.reviews]
+                .reverse()
+                .find((r) => r.decision === "rejected")?.reason || null
           : null;
 
       return resolveDispatchBindings(
@@ -557,6 +588,11 @@ export async function computeNextAction(
           currentArtifactCid: currentProp?.artifactCid || null,
           currentDeliverablePath,
           rejectionReason: latestRejection,
+          ...(currentProp?.gatePlan && action === "review"
+            ? {
+                checkFinishedSeq: currentProp.check.finishedSeq,
+              }
+            : {}),
           ...(task.latestReopen?.stageId === stage.stageId && {
             latestReopen: task.latestReopen,
           }),

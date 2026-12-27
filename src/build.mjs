@@ -44,6 +44,28 @@ await build({
 });
 
 await build({
+  entryPoints: [join(rootDir, "src", "check-worker.mjs")],
+  outfile: join(rootDir, "lib", "check-worker.mjs"),
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: "node22",
+});
+
+await build({
+  entryPoints: [join(rootDir, "src", "check-stdio.mjs")],
+  outfile: join(rootDir, "lib", "check-stdio.mjs"),
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: "node22",
+  plugins: [stubUnusedRabinWasm],
+  banner: {
+    js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+  },
+});
+
+await build({
   entryPoints: [join(rootDir, "src", "cli", "silvermoon.mjs")],
   outfile: join(rootDir, "bin", "silvermoon.mjs"),
   bundle: true,

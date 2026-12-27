@@ -11,6 +11,28 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  bindTaskParameters,
+  effectiveChecks,
+  gateSatisfied,
+  normalizeAdditions,
+  proposalGatePlan,
+} from "./check-contract.mjs";
+import { loadCheckBundle, readCheckBundle } from "./check-bundle.mjs";
+import {
+  checkDigest,
+  checkError,
+  parseCheckJson,
+  shape,
+} from "./check-json.mjs";
+import {
+  authorizeCheckRelease,
+  checkRuntime,
+  evaluateCheckInstance,
+} from "./check-lifecycle.mjs";
+import { readRegularFile } from "./read-regular-file.mjs";
+import { resolveWorkspaceRuntime } from "./workspace.mjs";
+import { computeDirectoryCid } from "./cid.mjs";
+import {
   ensureValidBundle,
   ensureValidStageBundle,
   parseFrontmatter,
@@ -30,6 +52,7 @@ import {
   loadLedgerState,
   readEventsAfter,
   transact,
+  withExclusiveLock,
 } from "./events.mjs";
 import {
   copyDirSync,
@@ -358,7 +381,7 @@ function readTemplateFromDir(templateDir, overrides = {}) {
   if (!existsSync(tplJsonPath)) {
     throw new Error(`Template directory missing template.json: ${templateDir}`);
   }
-  const raw = JSON.parse(readFileSync(tplJsonPath, "utf8"));
+  const raw = parseCheckJson(readFileSync(tplJsonPath), 1024 * 1024);
   if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) {
     throw new Error(
       `Unsupported template schemaVersion ${raw.schemaVersion} in ${tplJsonPath}.`,
@@ -402,7 +425,9 @@ async function resolveTowerInput(state, ledgerDir, { templateId, towerJson }) {
   }
   if (towerJson) {
     const parsed =
-      typeof towerJson === "string" ? JSON.parse(towerJson) : towerJson;
+      typeof towerJson === "string"
+        ? parseCheckJson(towerJson, 1024 * 1024)
+        : towerJson;
     const towerSpec = normalizeTowerSpec(parsed);
     await validateTowerSpec(towerSpec, { roles: state.roles, ledgerDir });
     const assetReferences = extractAssetReferences(towerSpec);
@@ -587,6 +612,22 @@ async function importPresetImpl({
   const pack = JSON.parse(readFileSync(packPath, "utf8"));
   if (pack.schemaVersion !== 1 || !pack.id) {
     throw new Error(`Invalid pack.json in ${presetDir}`);
+  }
+  if (pack.checks !== undefined) {
+    if (
+      !pack.checks ||
+      typeof pack.checks !== "object" ||
+      Array.isArray(pack.checks)
+    )
+      throw checkError("CHECK_PRESET_MANIFEST");
+    for (const [name, cid] of Object.entries(pack.checks)) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/u.test(name))
+        throw checkError("CHECK_PRESET_MANIFEST");
+      const directory = join(presetDir, "checks", name);
+      await readCheckBundle(directory, cid);
+      if ((await storeObject(absLedger, directory)).cid !== cid)
+        throw checkError("CHECK_BUNDLE_CID");
+    }
   }
 
   const renameMap = parseRenameMap(renames);
@@ -857,6 +898,7 @@ async function exportPresetImpl({
   const templates = [...state.templates.values()];
 
   const rolesDir = join(absOut, "roles");
+  const checks = {};
   mkdirSync(rolesDir);
   mkdirSync(join(absOut, "templates"));
   for (const r of activeRoles) {
@@ -867,6 +909,20 @@ async function exportPresetImpl({
   for (const t of templates) {
     const objDir = await resolveObject(absLedger, t.cid);
     copyDirSync(objDir, join(absOut, "templates", t.id));
+    for (const stage of t.towerSpec.stages) {
+      for (const { cid } of [
+        ...(stage.checks ?? []),
+        ...(stage.checkSlots ?? []),
+      ]) {
+        if (Object.hasOwn(checks, cid)) continue;
+        const path = await resolveObject(absLedger, cid, { fresh: true });
+        await readCheckBundle(path, cid);
+        const checkDir = join(absOut, "checks");
+        mkdirSync(checkDir, { recursive: true });
+        copyDirSync(path, join(checkDir, cid));
+        checks[cid] = cid;
+      }
+    }
   }
 
   const presetId = id || state.project?.slug || "exported-preset";
@@ -882,6 +938,7 @@ async function exportPresetImpl({
     guide: "guide.md",
     roles: activeRoles.map((r) => r.id),
     templates: templates.map((t) => t.id),
+    ...(Object.keys(checks).length ? { checks } : {}),
   };
 
   writeFileSync(
@@ -1154,6 +1211,7 @@ async function createTaskImpl({
   relatedTo = [],
   templateId = null,
   towerJson = null,
+  params,
   workspace = null,
   activate = false,
   reopenParent = false,
@@ -1164,6 +1222,8 @@ async function createTaskImpl({
     throw new Error("create-task requires --title.");
   }
   const effectiveActivate = isWorker ? false : Boolean(activate);
+  if (isWorker && params !== undefined)
+    throw makeError("FORBIDDEN", "Only the Master may bind task parameters.");
   const initialTags = normalizeTaskTags(tags);
   const effectivePriority =
     priority === undefined
@@ -1215,6 +1275,7 @@ async function createTaskImpl({
       templateId,
       towerJson,
     });
+    const binding = bindTaskParameters(resolvedTower?.towerSpec, params);
     const resolvedWs = resolveWorkspaceForTask(
       workspace,
       resolvedTower?.templateWorkspace,
@@ -1266,6 +1327,7 @@ async function createTaskImpl({
             status: effectiveActivate ? "active" : "backlog",
             workspace: resolvedWs,
             towerSpec: resolvedTower?.towerSpec || null,
+            ...binding,
             origin: resolvedTower?.origin || null,
             assetReferences: resolvedTower?.assetReferences || [],
           },
@@ -1446,17 +1508,35 @@ export function countTaskTags(tasks) {
 // 3. BindTower & Workspace
 // ============================================================================
 
-export async function setTower({ ledgerDir, taskId, templateId, towerJson }) {
+export async function setTower({
+  ledgerDir,
+  taskId,
+  templateId,
+  towerJson,
+  params,
+}) {
   const absLedger = resolve(ledgerDir);
   const { events, result } = await transact(absLedger, async (state) => {
     const task = state.tasks.get(String(taskId));
     if (!task) throw new Error(`Unknown task "${taskId}".`);
-    if (task.status !== "backlog" || task.tower !== null) {
+    const replaceUnstarted =
+      task.tower &&
+      task.params !== undefined &&
+      task.tower.stages.every(({ proposals }) => proposals.length === 0);
+    if (
+      task.status !== "backlog" ||
+      (task.tower !== null && !replaceUnstarted)
+    ) {
       throw makeError(
         "INVALID_STATE",
         `set-tower is only allowed when status === "backlog" && tower === null (task ${task.id} has status=${task.status}, hasTower=${Boolean(task.tower)}).`,
       );
     }
+    if (replaceUnstarted && params !== undefined)
+      throw makeError(
+        "CHECK_PARAMS_FROZEN",
+        "Already-bound task parameters cannot be changed.",
+      );
     const resolved = await resolveTowerInput(state, absLedger, {
       templateId,
       towerJson,
@@ -1471,6 +1551,10 @@ export async function setTower({ ledgerDir, taskId, templateId, towerJson }) {
         payload: {
           taskId: task.id,
           towerSpec: resolved.towerSpec,
+          ...bindTaskParameters(
+            resolved.towerSpec,
+            replaceUnstarted ? task.params : params,
+          ),
           origin: resolved.origin,
           assetReferences: resolved.assetReferences,
         },
@@ -1543,6 +1627,7 @@ export async function activateTask({
   taskId,
   templateId = null,
   towerJson = null,
+  params,
   workspace = null,
 }) {
   const absLedger = resolve(ledgerDir);
@@ -1577,6 +1662,7 @@ export async function activateTask({
         payload: {
           taskId: task.id,
           towerSpec: resolved.towerSpec,
+          ...bindTaskParameters(resolved.towerSpec, params),
           origin: resolved.origin,
           assetReferences: resolved.assetReferences,
         },
@@ -1592,6 +1678,11 @@ export async function activateTask({
         }
       }
     } else {
+      if (params !== undefined)
+        throw makeError(
+          "CHECK_PARAMS_FROZEN",
+          "Already-bound task parameters cannot be changed.",
+        );
       if (!task.tower) {
         throw makeError(
           "INVALID_STATE",
@@ -1599,8 +1690,10 @@ export async function activateTask({
         );
       }
       // Re-validate existing tower against active roles & objects
+      bindTaskParameters(task.tower, task.params);
       await validateTowerSpec(
         {
+          parametersSchema: task.tower.parametersSchema,
           stages: task.tower.stages.map((s) => ({
             id: s.stageId,
             label: s.label,
@@ -1612,6 +1705,8 @@ export async function activateTask({
             waitForChildren: s.waitForChildren,
             propose: s.propose,
             review: s.review,
+            checks: s.checks,
+            checkSlots: s.checkSlots,
           })),
         },
         { roles: st.roles, ledgerDir: absLedger },
@@ -1907,7 +2002,7 @@ export async function configureTower({
           : s.skipped,
     }));
     await validateTowerSpec(
-      { stages: simulated },
+      { stages: simulated, parametersSchema: task.tower.parametersSchema },
       { roles: st.roles, ledgerDir: absLedger },
     );
 
@@ -1968,7 +2063,7 @@ export async function setStageApprovers({
     simulated[idx].approvers = nextApprovers;
     try {
       await validateTowerSpec(
-        { stages: simulated },
+        { stages: simulated, parametersSchema: task.tower.parametersSchema },
         { roles: st.roles, ledgerDir: absLedger },
       );
     } catch (error) {
@@ -2064,7 +2159,7 @@ export async function insertStage({
 
     simulated.splice(insertIdx, 0, normalizedStage);
     await validateTowerSpec(
-      { stages: simulated },
+      { stages: simulated, parametersSchema: task.tower.parametersSchema },
       { roles: st.roles, ledgerDir: absLedger },
     );
     const assetReferences = extractAssetReferences({
@@ -2117,6 +2212,94 @@ export async function updateStage({
       throw new Error(`Unknown stage "${stageId}" on task ${task.id}.`);
     }
     const stage = task.tower.stages[idx];
+    const correction = patch?.checkCorrection;
+    let recordedCorrection;
+    if (correction !== undefined) {
+      if (
+        !shape(patch, ["checkCorrection"]) ||
+        !shape(
+          correction,
+          ["blockSeq", "gateDigest", "key", "reason"],
+          ["sourceSeq", "args", "bind", "remove"],
+        )
+      )
+        throw checkError("CHECK_CORRECTION_CONFLICT");
+      const {
+        blockSeq,
+        gateDigest,
+        key,
+        reason,
+        sourceSeq,
+        args,
+        bind,
+        remove,
+      } = correction;
+      const livePlan = proposalGatePlan(task, idx);
+      const instance = livePlan?.checks.find((check) => check.key === key);
+      validateStageReason(reason);
+      if (
+        task.stageBlock?.seq !== blockSeq ||
+        task.stageBlock?.stageId !== stageId ||
+        livePlan?.gateDigest !== gateDigest ||
+        !instance ||
+        [remove === true, args !== undefined, bind !== undefined].filter(
+          Boolean,
+        ).length !== 1 ||
+        (remove !== undefined && remove !== true)
+      )
+        throw checkError("CHECK_CORRECTION_CONFLICT");
+      if (instance.source) {
+        if (sourceSeq !== instance.source.seq || bind !== undefined)
+          throw checkError("CHECK_CORRECTION_CONFLICT");
+        if (remove !== true) {
+          const plans = new Map([
+            [instance.cid, await loadCheckBundle(instance.cid)],
+          ]);
+          normalizeAdditions(
+            task,
+            idx - 1,
+            [
+              {
+                target: stageId,
+                slot: instance.slot,
+                key: "correction",
+                args,
+              },
+            ],
+            plans,
+          );
+        }
+        recordedCorrection = {
+          blockSeq,
+          gateDigest,
+          key,
+          sourceSeq,
+          sourceConsensusId: instance.source.consensusId,
+          reason,
+          ...(remove === true ? { remove: true } : { args }),
+        };
+      } else {
+        if (sourceSeq !== undefined || args !== undefined)
+          throw checkError("CHECK_CORRECTION_CONFLICT");
+        patch = {
+          checks: stage.checks.flatMap((entry) =>
+            entry.key !== key
+              ? [entry]
+              : remove === true
+                ? []
+                : [{ ...entry, bind }],
+          ),
+        };
+        recordedCorrection = {
+          blockSeq,
+          gateDigest,
+          key,
+          reason,
+          ...(remove === true ? { remove: true } : { bind }),
+        };
+      }
+      reopen = true;
+    }
     if (
       (task.status === "completed" || stage.currentConsensusId !== null) &&
       !reopen
@@ -2141,8 +2324,21 @@ export async function updateStage({
     };
     const normalized = normalizeStageSpec(mergedRaw);
     simulated[idx] = normalized;
+    for (const instance of effectiveChecks(task, idx)) {
+      if (
+        instance.source &&
+        !normalized.checkSlots?.some(
+          ({ slot, cid, bind }) =>
+            slot === instance.slot &&
+            cid === instance.cid &&
+            JSON.stringify(bind) === JSON.stringify(instance.bind),
+        )
+      ) {
+        throw checkError("CHECK_DANGLING_SLOT");
+      }
+    }
     await validateTowerSpec(
-      { stages: simulated },
+      { stages: simulated, parametersSchema: task.tower.parametersSchema },
       { roles: st.roles, ledgerDir: absLedger },
     );
 
@@ -2155,6 +2351,9 @@ export async function updateStage({
             taskId: task.id,
             stageId,
             stage: normalized,
+            ...(recordedCorrection
+              ? { checkCorrection: recordedCorrection }
+              : {}),
             reopen: Boolean(reopen),
           },
         },
@@ -2256,6 +2455,7 @@ export async function blockStage({
   dispatchPreconditions: pre,
   reason,
   targetStageId = null,
+  checkKey = null,
 }) {
   validateStageReason(reason);
   if (
@@ -2272,6 +2472,15 @@ export async function blockStage({
   const { events, result } = await transact(ledgerDir, (state) => {
     assertActiveDispatch(ledgerDir, state, taskId, pre);
     const { task, idx, stage } = assertCurrentWorkerDispatch(state, pre);
+    if (
+      checkKey !== null &&
+      (pre.action !== "propose" ||
+        !effectiveChecks(task, idx).some(({ key }) => key === checkKey))
+    )
+      throw makeError(
+        "FORBIDDEN",
+        "Only the current proposer may challenge an effective check.",
+      );
     validateBlockTarget(task, idx, targetStageId);
     if (
       eventsSinceDispatch(ledgerDir, pre).some(
@@ -2292,6 +2501,7 @@ export async function blockStage({
             ...dispatchEventPayload(pre, stage),
             reason,
             targetStageId,
+            ...(checkKey !== null ? { kind: "challenged", checkKey } : {}),
           },
         },
       ],
@@ -2402,6 +2612,341 @@ export async function reopenStage({ ledgerDir, taskId, stageId, reason }) {
   };
 }
 
+async function prepareCheckReview(
+  ledgerDir,
+  taskId,
+  stageId,
+  proposalId,
+  approver,
+  pre,
+) {
+  const state = loadLedgerState(ledgerDir);
+  const task = state.tasks.get(String(taskId));
+  const idx =
+    task?.tower?.stages.findIndex((stage) => stage.stageId === stageId) ?? -1;
+  const stage = task?.tower?.stages[idx];
+  const proposal = stage?.proposals.find(
+    ({ proposalId }) => proposalId === stage.currentProposalId,
+  );
+  if (!proposal?.gatePlan) return null;
+  if (
+    !stage.approvers.includes(approver) ||
+    task.stageBlock ||
+    task.status !== "active" ||
+    (proposalId !== null && Number(proposalId) !== proposal.proposalId)
+  )
+    throw checkError("CHECK_EVENT_FENCE");
+  assertDispatchPreconditions(state, task, stage, idx, "review", approver, pre);
+  if (pre) assertActiveDispatch(ledgerDir, state, task.id, pre);
+  return authorizeCheckRelease(ledgerDir, {
+    taskId: task.id,
+    stageId,
+    expectedProposalId: proposal.proposalId,
+    dispatchEpoch: task.dispatchEpoch,
+    towerRevision: task.towerRevision,
+    workspaceRevision: task.workspaceRevision,
+  });
+}
+
+function assertCheckTicket(task, idx, proposalId, ticket) {
+  const proposal = task.tower.stages[idx].proposals.find(
+    (prop) => prop.proposalId === proposalId,
+  );
+  if (!gateSatisfied(task, idx, proposal))
+    throw checkError("CHECK_GATE_PENDING");
+  if (
+    proposal?.gatePlan &&
+    (!ticket ||
+      ticket.finishedSeq !== proposal.check.finishedSeq ||
+      ticket.dispatchEpoch !== task.dispatchEpoch ||
+      ticket.towerRevision !== task.towerRevision ||
+      ticket.workspaceRevision !== task.workspaceRevision ||
+      ticket.deadline <= performance.now())
+  )
+    throw checkError("CHECK_EVENT_FENCE");
+}
+
+function findCheckAppendEvent(ledgerDir, pre) {
+  return eventsSinceDispatch(ledgerDir, pre).find(
+    (event) =>
+      event.payload.dispatchId === pre.dispatchId &&
+      (STAGE_RESULTS.includes(event.type) || event.type === "stage.blocked"),
+  );
+}
+
+function assertCheckAppendReplay(event, pre, digest) {
+  if (
+    event.type !==
+      (pre.action === "propose" ? "stage.proposed" : "stage.approved") ||
+    event.actor !== pre.role ||
+    event.payload.appendChecksDigest !== digest
+  )
+    throw checkError("CHECK_DISPATCH_CONSUMED");
+}
+
+function concurrentCheckAppend(ledgerDir, state, pre, addition) {
+  if (!addition?.digest) return null;
+  const event = findCheckAppendEvent(ledgerDir, pre);
+  if (!event) return null;
+  assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+  assertCheckAppendReplay(event, pre, addition.digest);
+  return event;
+}
+
+async function readCheckAdditions(ledgerDir, pre, from) {
+  if (from === undefined) return null;
+  if (!pre)
+    throw makeError("FORBIDDEN", "--append-checks requires a live dispatch.");
+  const state = loadLedgerState(ledgerDir);
+  assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+  const existing = findCheckAppendEvent(ledgerDir, pre);
+  let items;
+  try {
+    items = parseCheckJson(
+      readRegularFile(resolve(from), { limit: 64 * 1024 }),
+      64 * 1024,
+    );
+  } catch (error) {
+    if (existing) throw checkError("CHECK_DISPATCH_CONSUMED");
+    return {
+      error: error.code?.startsWith("CHECK_")
+        ? error.code
+        : "CHECK_ADDITION_FILE",
+    };
+  }
+  const digest = checkDigest(items);
+  if (existing) {
+    assertCheckAppendReplay(existing, pre, digest);
+    return { receipt: existing };
+  }
+  const { task, idx } = assertCurrentWorkerDispatch(state, pre);
+  for (const item of Array.isArray(items) ? items : []) {
+    if (typeof item?.target !== "string") continue;
+    const target = task.tower.stages.findIndex(
+      ({ stageId, skipped }) => !skipped && stageId === item.target,
+    );
+    if (target <= idx)
+      throw makeError(
+        "FORBIDDEN",
+        "A Worker may append checks only to a downstream stage.",
+      );
+    if (
+      typeof item.slot === "string" &&
+      !task.tower.stages[target].checkSlots?.some(
+        ({ slot }) => slot === item.slot,
+      )
+    )
+      throw makeError(
+        "FORBIDDEN",
+        "The downstream stage does not allow this Check slot.",
+      );
+  }
+  const single = Array.isArray(items) && items.length === 1 ? items[0] : null;
+  const diagnostic =
+    typeof single?.target === "string" &&
+    typeof single?.key === "string" &&
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/u.test(single.key)
+      ? { checkTargetStageId: single.target, checkKey: single.key }
+      : {};
+  const plans = new Map();
+  try {
+    for (const item of Array.isArray(items) ? items : []) {
+      const target = task.tower.stages.find(
+        ({ stageId }) => stageId === item?.target,
+      );
+      const slot = target?.checkSlots?.find(({ slot }) => slot === item?.slot);
+      if (slot && !plans.has(slot.cid))
+        plans.set(slot.cid, await loadCheckBundle(slot.cid));
+    }
+    return {
+      items: normalizeAdditions(task, idx, items, plans),
+      diagnostic,
+      digest,
+    };
+  } catch (error) {
+    return {
+      diagnostic,
+      error: error.code?.startsWith("CHECK_")
+        ? error.code
+        : "CHECK_ADDITION_SCHEMA",
+    };
+  }
+}
+
+function checkAppendReceipt(ledgerDir, { type, seq, payload }) {
+  const task = loadLedgerState(ledgerDir, { upToSeq: seq }).tasks.get(
+    payload.taskId,
+  );
+  const stage = task.tower.stages.find(
+    ({ stageId }) => stageId === payload.stageId,
+  );
+  return {
+    taskId: task.id,
+    stageId: stage.stageId,
+    currentConsensusId: stage.currentConsensusId,
+    taskStatus: task.status,
+    seq,
+    ...(type === "stage.proposed"
+      ? { proposalId: seq, artifactCid: payload.artifactCid }
+      : { proposalId: payload.proposalId, approver: payload.approver }),
+  };
+}
+
+function additionBlock(ledgerDir, state, pre, addition) {
+  if (!addition) return null;
+  assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+  const { task, idx, stage } = assertCurrentWorkerDispatch(state, pre);
+  if (
+    eventsSinceDispatch(ledgerDir, pre).some(
+      (event) =>
+        event.payload.dispatchId === pre.dispatchId &&
+        (STAGE_RESULTS.includes(event.type) || event.type === "stage.blocked"),
+    )
+  )
+    throw checkError("CHECK_DISPATCH_CONSUMED");
+  let errorCode = addition.error;
+  if (!errorCode) {
+    const projected = structuredClone(task);
+    const source = projected.tower.stages[idx];
+    const seq = state.latestSeq + 1;
+    source.currentConsensusId = seq;
+    if (pre.action === "propose") {
+      source.currentProposalId = seq;
+      source.proposals.push({
+        proposalId: seq,
+        seq,
+        proposer: pre.role,
+        appendChecks: addition.items,
+      });
+    } else {
+      source.reviews.push({
+        proposalId: source.currentProposalId,
+        seq,
+        approver: pre.role,
+        decision: "approved",
+        appendChecks: addition.items,
+      });
+    }
+    try {
+      for (const target of new Set(
+        addition.items.map(({ target }) => target),
+      )) {
+        effectiveChecks(
+          projected,
+          projected.tower.stages.findIndex(({ stageId }) => stageId === target),
+        );
+      }
+    } catch (error) {
+      if (
+        ![
+          "CHECK_ADDITION_CONFLICT",
+          "CHECK_CONTRACT_LIMIT",
+          "CHECK_DANGLING_SLOT",
+        ].includes(error.code)
+      )
+        throw error;
+      errorCode = error.code;
+    }
+  }
+  if (!errorCode) return null;
+  return {
+    events: [
+      {
+        type: "stage.blocked",
+        actor: pre.role,
+        payload: {
+          ...dispatchEventPayload(pre, stage),
+          reason: errorCode,
+          targetStageId: null,
+          kind: "invalid-addition",
+          ...addition.diagnostic,
+        },
+      },
+    ],
+    result: { error: errorCode },
+  };
+}
+
+export async function preflightStageChecks({
+  ledgerDir,
+  taskId,
+  stageId,
+  role,
+  fromDir,
+  dispatchPreconditions: pre,
+}) {
+  if (
+    !isCanonicalTaskId(taskId) ||
+    !pre ||
+    pre.action !== "propose" ||
+    pre.taskId !== taskId ||
+    pre.stageId !== stageId ||
+    pre.role !== role
+  )
+    throw makeError(
+      "FORBIDDEN",
+      "run-check requires the current proposer dispatch.",
+    );
+  const preflightLock = join(
+    ledgerDir,
+    "tasks",
+    taskId,
+    ".check-preflight.lock",
+  );
+  return withExclusiveLock(
+    preflightLock,
+    () =>
+      withObjectSnapshots(async () => {
+        const state = loadLedgerState(ledgerDir);
+        assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+        const { task, idx } = assertCurrentWorkerDispatch(state, pre);
+        const draftRoot = join(ledgerDir, "tasks", taskId, ".drafts");
+        const source = resolve(fromDir);
+        if (
+          dirname(dirname(source)) !== draftRoot ||
+          basename(source) !== "deliverable" ||
+          !lstatSync(draftRoot).isDirectory() ||
+          !lstatSync(dirname(source)).isDirectory()
+        )
+          throw checkError("CHECK_PREFLIGHT_DRAFT");
+        const directory = await stageObject(source);
+        const workspace = await resolveWorkspaceRuntime(ledgerDir, task, {
+          ensure: false,
+          projectSlug: state.project.slug,
+        });
+        const failed = [];
+        const signal = AbortSignal.timeout(120_000);
+        const instances = effectiveChecks(task, idx);
+        const runtime = instances.length ? checkRuntime() : null;
+        const cid = await computeDirectoryCid(directory);
+        for (const instance of instances) {
+          const result = await evaluateCheckInstance({
+            ledgerDir,
+            runtime,
+            instance,
+            task,
+            stageId,
+            artifactCid: cid,
+            directory,
+            cwd: workspace.cwd,
+            signal,
+          });
+          if (result.decision === "FAIL")
+            failed.push({ key: instance.key, rules: result.rules });
+        }
+        const latest = loadLedgerState(ledgerDir);
+        assertActiveDispatch(ledgerDir, latest, pre.taskId, pre);
+        assertCurrentWorkerDispatch(latest, pre);
+        return failed.length ? { checks: failed } : "PASS";
+      }),
+    {
+      onContention() {
+        throw checkError("CHECK_PREFLIGHT_BUSY");
+      },
+    },
+  );
+}
+
 async function proposeStageImpl({
   ledgerDir,
   role,
@@ -2411,6 +2956,7 @@ async function proposeStageImpl({
   summary = null,
   dispatchPreconditions = null,
   ackDirectiveSeq = null,
+  appendChecksFile,
 }) {
   const absLedger = resolve(ledgerDir);
   const preState = loadLedgerState(absLedger);
@@ -2422,107 +2968,157 @@ async function proposeStageImpl({
     );
   }
   const preStage = preTask?.tower?.stages.find((s) => s.stageId === stageId);
+  const addition = await readCheckAdditions(
+    absLedger,
+    dispatchPreconditions,
+    appendChecksFile,
+  );
   const absFrom = await stageObject(fromDir);
   ensureValidStageBundle(absFrom, {
     taskId: String(taskId),
     stageId,
     stageLabel: preStage?.label || stageId,
   });
+  const replay = (event, cid) => {
+    const { payload } = event;
+    if (
+      payload.taskId !== String(taskId) ||
+      payload.stageId !== stageId ||
+      payload.proposer !== role ||
+      payload.summary !== summary ||
+      cid !== payload.artifactCid
+    )
+      throw checkError("CHECK_DISPATCH_CONSUMED");
+    return checkAppendReceipt(absLedger, event);
+  };
+  if (addition?.receipt)
+    return replay(addition.receipt, await computeDirectoryCid(absFrom));
   const storedObj = await storeObject(absLedger, absFrom);
 
-  const { events, state } = await publishObjectViews(absLedger, (st) => {
-    const task = st.tasks.get(String(taskId));
-    if (!task || !task.tower) {
-      throw new Error(`Task "${taskId}" not found or has no tower.`);
-    }
-    if (task.status !== "active") {
-      throw makeError(
-        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
-        `Task ${task.id} is "${task.status}" (must be "active" to propose).`,
+  const { events, state, result } = await publishObjectViews(
+    absLedger,
+    (st) => {
+      const receipt = concurrentCheckAppend(
+        absLedger,
+        st,
+        dispatchPreconditions,
+        addition,
       );
-    }
-    const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
-    if (idx < 0 || task.tower.stages[idx].skipped) {
-      throw makeError(
-        dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
-        `Stage "${stageId}" does not exist or is skipped on task ${task.id}.`,
-      );
-    }
-    const stage = task.tower.stages[idx];
-    if (stage.proposer !== role) {
-      throw makeError(
-        dispatchPreconditions ? "STALE_DISPATCH" : "FORBIDDEN",
-        `Role "${role}" is not the proposer for stage "${stageId}" (expected "${stage.proposer}").`,
-      );
-    }
-
-    assertDispatchPreconditions(
-      st,
-      task,
-      stage,
-      idx,
-      "propose",
-      role,
-      dispatchPreconditions,
-    );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
-
-    // Re-check all dependsOn tasks are completed inside the transaction
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
-
-    // Check upstream consensus
-    for (let i = idx - 1; i >= 0; i -= 1) {
-      if (!task.tower.stages[i].skipped) {
-        if (!isStageConsensusValid(task, i)) {
-          throw makeError(
-            "UPSTREAM_INCOMPLETE",
-            `Cannot propose stage "${stageId}" before upstream stage "${task.tower.stages[i].stageId}" reaches valid consensus.`,
-          );
-        }
-        break;
+      if (receipt) return { views: [], result: replay(receipt, storedObj.cid) };
+      const task = st.tasks.get(String(taskId));
+      if (!task || !task.tower) {
+        throw new Error(`Task "${taskId}" not found or has no tower.`);
       }
-    }
+      if (task.status !== "active") {
+        throw makeError(
+          dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+          `Task ${task.id} is "${task.status}" (must be "active" to propose).`,
+        );
+      }
+      const idx = task.tower.stages.findIndex((s) => s.stageId === stageId);
+      if (idx < 0 || task.tower.stages[idx].skipped) {
+        throw makeError(
+          dispatchPreconditions ? "STALE_DISPATCH" : "INVALID_STATE",
+          `Stage "${stageId}" does not exist or is skipped on task ${task.id}.`,
+        );
+      }
+      const stage = task.tower.stages[idx];
+      if (stage.proposer !== role) {
+        throw makeError(
+          dispatchPreconditions ? "STALE_DISPATCH" : "FORBIDDEN",
+          `Role "${role}" is not the proposer for stage "${stageId}" (expected "${stage.proposer}").`,
+        );
+      }
 
-    // Check waitForChildren gate (covers both propose and zero-approver auto-consensus)
-    assertWaitForChildrenGate(st, task, idx);
+      assertDispatchPreconditions(
+        st,
+        task,
+        stage,
+        idx,
+        "propose",
+        role,
+        dispatchPreconditions,
+      );
+      assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
 
-    const upstreamConsensusId = getNearestActiveUpstreamConsensusId(task, idx);
-    const effectiveAck = resolveValidatedAckDirectiveSeq(
-      st,
-      task.id,
-      role,
-      ackDirectiveSeq,
-      dispatchPreconditions,
-    );
+      // Re-check all dependsOn tasks are completed inside the transaction
+      assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
 
-    return {
-      events: [
-        {
-          type: "stage.proposed",
-          actor: role,
-          payload: {
-            taskId: task.id,
-            stageId,
-            proposer: role,
-            artifactCid: storedObj.cid,
-            summary,
-            contractRevision: stage.contractRevision,
-            upstreamConsensusId,
-            dispatchId: dispatchPreconditions?.dispatchId || null,
-            ackDirectiveSeq: effectiveAck,
+      // Check upstream consensus
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (!task.tower.stages[i].skipped) {
+          if (!isStageConsensusValid(task, i)) {
+            throw makeError(
+              "UPSTREAM_INCOMPLETE",
+              `Cannot propose stage "${stageId}" before upstream stage "${task.tower.stages[i].stageId}" reaches valid consensus.`,
+            );
+          }
+          break;
+        }
+      }
+
+      // Check waitForChildren gate (covers both propose and zero-approver auto-consensus)
+      assertWaitForChildrenGate(st, task, idx);
+      const block = additionBlock(
+        absLedger,
+        st,
+        dispatchPreconditions,
+        addition,
+      );
+      if (block) return { ...block, views: [] };
+
+      const upstreamConsensusId = getNearestActiveUpstreamConsensusId(
+        task,
+        idx,
+      );
+      const gatePlan = proposalGatePlan(task, idx);
+      const effectiveAck = resolveValidatedAckDirectiveSeq(
+        st,
+        task.id,
+        role,
+        ackDirectiveSeq,
+        dispatchPreconditions,
+      );
+
+      return {
+        events: [
+          {
+            type: "stage.proposed",
+            actor: role,
+            payload: {
+              taskId: task.id,
+              stageId,
+              proposer: role,
+              artifactCid: storedObj.cid,
+              summary,
+              contractRevision: stage.contractRevision,
+              upstreamConsensusId,
+              ...(gatePlan ? { gatePlan } : {}),
+              ...(addition?.items?.length
+                ? { appendChecks: addition.items }
+                : {}),
+              ...(addition?.digest
+                ? { appendChecksDigest: addition.digest }
+                : {}),
+              dispatchId: dispatchPreconditions?.dispatchId || null,
+              ackDirectiveSeq: effectiveAck,
+            },
           },
-        },
-      ],
-      views: [
-        {
-          parts: ["tasks", task.id, stage.deliverable],
-          cid: storedObj.cid,
-          source: storedObj.objectDir,
-        },
-      ],
-    };
-  });
+        ],
+        views: [
+          {
+            parts: ["tasks", task.id, stage.deliverable],
+            cid: storedObj.cid,
+            source: storedObj.objectDir,
+          },
+        ],
+      };
+    },
+  );
 
+  if (result) return result;
+  if (events[0].type === "stage.blocked")
+    throw checkError(events[0].payload.reason);
   const updatedTask = state.tasks.get(String(taskId));
   const updatedStage = updatedTask.tower.stages.find(
     (s) => s.stageId === stageId,
@@ -2553,6 +3149,7 @@ export async function approveStage({
   confirmation = null,
   dispatchPreconditions = null,
   ackDirectiveSeq = null,
+  appendChecksFile,
 }) {
   const absLedger = resolve(ledgerDir);
   if (approver === "user" && actor !== "silvermoon") {
@@ -2576,7 +3173,45 @@ export async function approveStage({
     );
   }
 
-  const { events, state } = await transact(absLedger, (st) => {
+  const addition = await readCheckAdditions(
+    absLedger,
+    dispatchPreconditions,
+    appendChecksFile,
+  );
+  const replay = (event) => {
+    const { payload } = event;
+    if (
+      payload.taskId !== String(taskId) ||
+      payload.stageId !== stageId ||
+      payload.approver !== approver ||
+      event.actor !== actor ||
+      (proposalId !== null && Number(proposalId) !== payload.proposalId) ||
+      payload.comment !== comment
+    )
+      throw checkError("CHECK_DISPATCH_CONSUMED");
+    return checkAppendReceipt(absLedger, event);
+  };
+  if (addition?.receipt) return replay(addition.receipt);
+  const findReceipt = (st) =>
+    concurrentCheckAppend(absLedger, st, dispatchPreconditions, addition);
+  let ticket;
+  try {
+    ticket = await prepareCheckReview(
+      absLedger,
+      taskId,
+      stageId,
+      proposalId,
+      approver,
+      dispatchPreconditions,
+    );
+  } catch (error) {
+    const receipt = addition?.digest && findReceipt(loadLedgerState(absLedger));
+    if (receipt) return replay(receipt);
+    throw error;
+  }
+  const { events, state, result } = await transact(absLedger, (st) => {
+    const receipt = findReceipt(st);
+    if (receipt) return { result: replay(receipt) };
     const task = st.tasks.get(String(taskId));
     if (!task || !task.tower) {
       throw new Error(`Task "${taskId}" not found or has no tower.`);
@@ -2631,6 +3266,7 @@ export async function approveStage({
         `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
       );
     }
+    assertCheckTicket(task, idx, targetProposalId, ticket);
     const propReviews = stage.reviews.filter(
       (r) => r.proposalId === targetProposalId,
     );
@@ -2643,6 +3279,8 @@ export async function approveStage({
 
     // Enforce waitForChildren gate on approval & potential completion
     assertWaitForChildrenGate(st, task, idx);
+    const block = additionBlock(absLedger, st, dispatchPreconditions, addition);
+    if (block) return block;
 
     const effectiveAck = resolveValidatedAckDirectiveSeq(
       st,
@@ -2663,6 +3301,12 @@ export async function approveStage({
             proposalId: targetProposalId,
             approver,
             comment,
+            ...(addition?.items?.length
+              ? { appendChecks: addition.items }
+              : {}),
+            ...(addition?.digest
+              ? { appendChecksDigest: addition.digest }
+              : {}),
             confirmation: approver === "user" ? String(confirmation) : null,
             dispatchId: dispatchPreconditions?.dispatchId || null,
             ackDirectiveSeq: effectiveAck,
@@ -2672,6 +3316,9 @@ export async function approveStage({
     };
   });
 
+  if (result) return result;
+  if (events[0].type === "stage.blocked")
+    throw checkError(events[0].payload.reason);
   const updated = state.tasks.get(String(taskId));
   const updatedStage = updated.tower.stages.find((s) => s.stageId === stageId);
   return {
@@ -2717,6 +3364,14 @@ export async function rejectStage({
     );
   }
 
+  const ticket = await prepareCheckReview(
+    absLedger,
+    taskId,
+    stageId,
+    proposalId,
+    approver,
+    dispatchPreconditions,
+  );
   const { events, state } = await transact(absLedger, (st) => {
     const task = st.tasks.get(String(taskId));
     if (!task || !task.tower) {
@@ -2772,6 +3427,7 @@ export async function rejectStage({
         `Proposal mismatch on stage "${stageId}": expected proposalId=${targetProposalId}, current=${stage.currentProposalId}.`,
       );
     }
+    assertCheckTicket(task, idx, targetProposalId, ticket);
 
     const effectiveAck = resolveValidatedAckDirectiveSeq(
       st,

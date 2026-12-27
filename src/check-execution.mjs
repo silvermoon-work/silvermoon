@@ -1,0 +1,167 @@
+import { MessageChannel, Worker } from "node:worker_threads";
+import {
+  canonicalJson,
+  checkError,
+  parseCheckJson,
+  shape,
+} from "./check-json.mjs";
+import { compileCheckPlan, validateCheckResult } from "./check-plan.mjs";
+import { recheckTrust } from "./check-trust.mjs";
+
+const WORKER = new URL("../lib/check-worker.mjs", import.meta.url);
+const RESPONSE_LIMIT = 256 * 1024;
+export const startCheckThread = (data, transferList) =>
+  new Worker(WORKER, {
+    workerData: data,
+    transferList,
+    env: {},
+    execArgv: [],
+    argv: [],
+    stdout: true,
+    stderr: true,
+    resourceLimits: {
+      maxOldGenerationSizeMb: 64,
+      maxYoungGenerationSizeMb: 16,
+      stackSizeMb: 4,
+    },
+  });
+
+function watchThread(worker, port, signal) {
+  let fail;
+  const failed = new Promise((_, reject) => {
+    fail = reject;
+  });
+  // Attach before any awaited authorization callback can reject.
+  void failed.catch(() => {});
+  const reject = (code) => fail(checkError(code));
+  let json;
+  let id;
+  let closed = false;
+  const exited = new Promise((resolve) => worker.once("exit", resolve));
+  const drains = [worker.stdout, worker.stderr].map(
+    (stream) =>
+      new Promise((resolve) => {
+        stream.once("data", () => reject("CHECK_THREAD_OUTPUT"));
+        stream.once("end", resolve);
+        stream.once("error", () => reject("CHECK_THREAD_OUTPUT"));
+        stream.resume();
+      }),
+  );
+  port.once("close", () => {
+    closed = true;
+  });
+  port.on("message", (message) => {
+    if (
+      json !== undefined ||
+      !shape(message, ["json", "pid", "threadId", "isolated"]) ||
+      message.isolated !== true ||
+      typeof message.json !== "string" ||
+      Buffer.byteLength(message.json) > RESPONSE_LIMIT ||
+      message.pid !== process.pid ||
+      message.threadId !== id ||
+      id <= 0
+    ) {
+      reject("CHECK_THREAD_FRAME");
+      return;
+    }
+    json = message.json;
+  });
+  port.once("messageerror", () => reject("CHECK_THREAD_FRAME"));
+  worker.once("online", () => {
+    id = worker.threadId;
+  });
+  worker.once("error", () => reject("CHECK_THREAD_CRASH"));
+  worker.once("message", () => reject("CHECK_THREAD_FRAME"));
+  const abort = () => fail(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  return {
+    async respond(send) {
+      await Promise.race([failed, send()]);
+      const code = await Promise.race([failed, exited]);
+      await Promise.race([failed, Promise.all(drains)]);
+      if (code !== 0 || json === undefined || !closed)
+        throw checkError("CHECK_THREAD_EXIT");
+      signal.throwIfAborted();
+      return json;
+    },
+    async cleanup() {
+      signal.removeEventListener("abort", abort);
+      port.close();
+      let timer;
+      try {
+        await Promise.race([
+          worker.terminate(),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(checkError("CHECK_THREAD_RECOVERY")),
+              5000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+export async function runCheckThread(
+  plan,
+  frame,
+  {
+    start = startCheckThread,
+    beforeSend = async () => {},
+    signal = AbortSignal.timeout(30_000),
+  } = {},
+) {
+  const check = compileCheckPlan(plan);
+  if (typeof frame !== "string" || Buffer.byteLength(frame) > 1088 * 1024)
+    throw checkError("CHECK_INPUT_INVALID");
+  signal.throwIfAborted();
+  const { port1, port2 } = new MessageChannel();
+  let handle;
+  try {
+    const worker = start({ plan: canonicalJson(plan), port: port2 }, [port2]);
+    handle = watchThread(worker, port1, signal);
+    const response = await handle.respond(async () => {
+      await beforeSend();
+      signal.throwIfAborted();
+      port1.postMessage(frame);
+    });
+    const result = parseCheckJson(response, RESPONSE_LIMIT);
+    validateCheckResult(check, result);
+    return canonicalJson(result);
+  } finally {
+    if (handle) await handle.cleanup();
+    else {
+      port1.close();
+      port2.close();
+    }
+  }
+}
+
+export async function executeAuthorizedCheck({
+  cid,
+  plan,
+  observe,
+  sample,
+  start,
+  signal: externalSignal,
+}) {
+  const deadline = AbortSignal.timeout(30_000);
+  const signal = externalSignal
+    ? AbortSignal.any([deadline, externalSignal])
+    : deadline;
+  const trust = await observe(cid, signal);
+  const recheck = () => recheckTrust(observe, trust, signal);
+  const frame = await sample({ signal, recheck });
+  await recheck();
+  const response = await runCheckThread(plan, frame, {
+    signal,
+    start,
+    beforeSend: recheck,
+  });
+  await recheck();
+  return { response, trust };
+}

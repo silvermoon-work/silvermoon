@@ -70,6 +70,10 @@ function eventTarget(raw, type, payload) {
     case "stage.proposed":
     case "stage.approved":
     case "stage.rejected":
+    case "check.started":
+    case "check.recorded":
+    case "check.finished":
+    case "check.authorizationLost":
       return [
         taskId(String(payload.taskId)),
         identifier(payload.stageId, STAGE_ID_RE),

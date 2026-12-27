@@ -97,7 +97,13 @@ export async function computeDirectoryCid(dirPath) {
       `Cannot compute UnixFS CID for empty directory: ${dirPath}`,
     );
   }
-  candidates.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return computeDirectoryEntriesCid(candidates);
+}
+
+export async function computeDirectoryEntriesCid(entries) {
+  const candidates = [...entries].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
   const blockstore = createMemoryBlockstore();
   let root;
   for await (const entry of importer(candidates, blockstore, {
@@ -107,7 +113,7 @@ export async function computeDirectoryCid(dirPath) {
     root = entry.cid;
   }
   if (!root) {
-    throw new Error(`Failed to compute UnixFS CID for directory: ${dirPath}`);
+    throw new Error("Failed to compute UnixFS CID for directory entries.");
   }
   return root.toV1().toString();
 }

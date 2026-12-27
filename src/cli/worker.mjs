@@ -19,6 +19,7 @@ import {
   planTextInputs,
   prepareDraftDir,
   prepareWikiDraft,
+  preflightStageChecks,
   printOutput,
   proposeStage,
   readContextNote,
@@ -30,6 +31,8 @@ import {
   setStageApprovers,
   updateWiki,
   validateRoleId,
+  effectiveChecks,
+  describeCheckAdditions,
 } from "../lib/core.mjs";
 import { getStageRecoveryOptions } from "./stage-recovery.mjs";
 
@@ -51,10 +54,12 @@ Commands:
     add-approver    --task <id> --stage <stage> --approver <role> [--approver <role>]...
 
   Consensus Transitions:
-    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--ack-directives <seq>] [--manual]
-    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--ack-directives <seq>] [--manual]
+    propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
+    approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
     block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+                    Use --check <key> to challenge an effective gate.
+    run-check       --task <id> --stage <stage> --from <draft deliverable> (preflight only)
     Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
     If supplied, --ack-directives must be a non-negative safe integer in decimal digits.
     Use the Runner's directive watermark. On STALE_DISPATCH, keep the draft and wait for redispatch.
@@ -206,8 +211,12 @@ function formatTask(task) {
     dependsOn: task.dependsOn,
     relatedTo: task.relatedTo,
     workspace: task.workspace,
+    ...(task.params !== undefined
+      ? { params: task.params, paramsDigest: task.paramsDigest }
+      : {}),
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
+    ...(task.stageBlock?.kind ? { stageBlock: task.stageBlock } : {}),
     ...(task.latestReopen && { latestReopen: task.latestReopen }),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
@@ -225,6 +234,14 @@ function formatTask(task) {
           currentConsensusId: s.currentConsensusId,
           proposals: s.proposals,
           reviews: s.reviews,
+          ...(s.checks ? { checks: s.checks } : {}),
+          ...(s.checkSlots ? { checkSlots: s.checkSlots } : {}),
+          ...(s.checks || s.checkSlots
+            ? {
+                effectiveChecks: effectiveChecks(task, idx),
+                checkAdditions: describeCheckAdditions(task, idx),
+              }
+            : {}),
         }))
       : [],
   };
@@ -238,6 +255,15 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
   }
 
   try {
+    if (
+      Object.hasOwn(flags, "append-checks") &&
+      !["propose-stage", "approve-stage"].includes(command)
+    )
+      throw new Error(
+        "--append-checks is only accepted by propose-stage or approve-stage.",
+      );
+    if (Object.hasOwn(flags, "params"))
+      throw new Error("Only the Master may bind task parameters.");
     const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
@@ -356,6 +382,7 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           summary: getFlagString(flags, "summary"),
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
           ackDirectiveSeq: readDirectiveAck(flags),
+          appendChecksFile: getStrictOptionalString(flags, "append-checks"),
         });
         printOutput(flags, { ok: true, ...res });
         break;
@@ -372,8 +399,27 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           comment: textInputs.comment ?? null,
           dispatchPreconditions: readDispatchPreconditionsStrict(flags),
           ackDirectiveSeq: readDirectiveAck(flags),
+          appendChecksFile: getStrictOptionalString(flags, "append-checks"),
         });
         printOutput(flags, { ok: true, ...res });
+        break;
+      }
+
+      case "run-check": {
+        const fromDir = getStrictOptionalString(flags, "from");
+        if (!fromDir)
+          throw new Error("run-check requires --from <draft deliverable>.");
+        const result = await preflightStageChecks({
+          ledgerDir,
+          role,
+          taskId: getFlagString(flags, "task"),
+          stageId: getFlagString(flags, "stage"),
+          fromDir,
+          dispatchPreconditions: readDispatchPreconditionsStrict(flags, {
+            requireManual: false,
+          }),
+        });
+        printOutput(flags, result);
         break;
       }
 

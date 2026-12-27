@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "parameter": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "facts": ["proposalFiles"],
+  "checkpoints": [
+    {
+      "id": "implementation-deliverable",
+      "rules": [
+        {
+          "code": "deliverable.index",
+          "predicate": "fileExists@1",
+          "args": {
+            "path": { "const": "index.md" },
+            "files": { "fact": "proposalFiles" }
+          },
+          "instructions": "Include index.md describing the reviewed change."
+        },
+        {
+          "code": "deliverable.evidence",
+          "predicate": "fileExists@1",
+          "args": {
+            "path": { "const": "evidence.md" },
+            "files": { "fact": "proposalFiles" }
+          },
+          "instructions": "Include evidence.md with the exact validation commands and their outcomes."
+        },
+        {
+          "code": "deliverable.candidate",
+          "predicate": "fileExists@1",
+          "args": {
+            "path": { "const": "candidate.json" },
+            "files": { "fact": "proposalFiles" }
+          },
+          "instructions": "Include candidate.json with the full candidate commit ID in its sha field."
+        }
+      ]
+    }
+  ]
+}

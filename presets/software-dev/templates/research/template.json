@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "research",
+  "title": "Software Research",
+  "parametersSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "stages": [
+    {
+      "id": "research",
+      "proposer": "arch",
+      "approvers": ["pm"],
+      "propose": {
+        "instructions": "Document findings, alternatives, reproducible evidence, and the limits of what was verified. No code or landing is required."
+      }
+    }
+  ]
+}

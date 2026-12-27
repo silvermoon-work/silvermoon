@@ -51,6 +51,8 @@ export {
   ROLE_SKILL_DIAGNOSTIC_PREFIX,
 } from "./role-skills.mjs";
 export * from "./operations.mjs";
+export { describeCheckAdditions, effectiveChecks } from "./check-contract.mjs";
+export { authorizeCheckRelease, runCheckJob } from "./check-lifecycle.mjs";
 export {
   registerActiveDispatch,
   clearActiveDispatch,

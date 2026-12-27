@@ -62,6 +62,11 @@ function eventReferences(event, refs) {
       for (const approver of stage.approvers ?? [])
         if (approver !== "user" && validateRoleId(approver) !== approver)
           throw new Error("Invalid approver in ledger history.");
+      for (const check of [
+        ...(stage.checks ?? []),
+        ...(stage.checkSlots ?? []),
+      ])
+        add(check.cid, { bundle: true });
     }
     for (const item of extractAssetReferences(spec))
       add(item.sourceCid, { path: item.path });
@@ -85,6 +90,12 @@ function eventReferences(event, refs) {
       break;
     case "stage.proposed":
       add(p.artifactCid, { bundle: true });
+      for (const check of p.gatePlan?.checks ?? [])
+        add(check.cid, { bundle: true });
+      break;
+    case "check.recorded":
+      add(p.resultCid, { bundle: true });
+      add(p.cid, { bundle: true });
       break;
     case "preset.imported":
       add(p.sourceCid);

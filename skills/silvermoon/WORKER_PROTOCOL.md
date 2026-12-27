@@ -59,6 +59,15 @@ When acting as an approver (`action = review`):
    tasks and cites their Task IDs in `approve-stage --comment <file|->`.
    Ordinary suggestions and nits are only labeled `non-blocker`.
 
+For a stage with programmatic Check gates, a dispatched proposer may run
+`worker run-check --task <id> --stage <stageId> --from <draftDir>/deliverable`.
+This advisory result does not qualify the proposal for review. The Runner
+records its own formal result: failed rules are returned to the proposer;
+execution errors block the stage. To challenge an invalid gate, use
+`worker block-stage --task <id> --stage <stageId> --check <key> --reason <file|->`.
+A live proposal or approval may carry `--append-checks <file>` for declared
+downstream slots; the additions do not take effect before source consensus.
+
 On rework, the proposer (in software development, `dev`) uses
 `worker show-task --task <id>` to read **all** `reviews` for the rejected
 `proposalId`, including intermediate approval comments. Fix every blocker inline

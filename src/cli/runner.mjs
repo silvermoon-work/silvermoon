@@ -7,6 +7,7 @@ import {
   BUILTIN_ADAPTER_NAMES,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
+  authorizeCheckRelease,
   guardProjectAccess,
   clearWorktreeInUse,
   computeNextAction,
@@ -33,6 +34,7 @@ import {
   resolveStorage,
   resolveWorkspaceRuntime,
   runDoctorWithIpab,
+  runCheckJob,
   startDispatch,
   waitForLedgerEvent,
   withExclusiveLock,
@@ -317,14 +319,28 @@ export async function runRunnerCli(
         let fatalError;
         let consumedSeq;
         let steps = 0;
+        let workerAttempts = 0;
         let stopReason;
         let drainingForPause = false;
 
         while (true) {
           for (const { dispatchId, runRes, error } of completed.splice(0)) {
-            const { pkt, preconditions, ordinal } = inFlight.get(dispatchId);
+            const { pkt, preconditions, ordinal, attemptIndex } =
+              inFlight.get(dispatchId);
             try {
               if (error) throw error;
+              if (pkt.action === "check") {
+                if (pkt.workspace.mode === "git-worktree")
+                  clearWorktreeInUse(ledgerDir, pkt);
+                dispatches[ordinal] = {
+                  taskId: pkt.taskId,
+                  stageId: pkt.stageId,
+                  dispatchId,
+                  action: "check",
+                  outcome: runRes.decision,
+                };
+                continue;
+              }
               const { diagnostic, ...usage } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
@@ -351,7 +367,7 @@ export async function runRunnerCli(
                   },
                 });
               } finally {
-                record = telemetry.record(ordinal, {
+                record = telemetry.record(attemptIndex, {
                   dispatchId,
                   taskId: pkt.taskId,
                   stageId: pkt.stageId,
@@ -450,6 +466,10 @@ export async function runRunnerCli(
 
             const batch = [];
             const occupied = [...inFlight.values()].map(({ pkt }) => pkt);
+            let checkJobs = occupied.filter(
+              ({ action }) => action === "check",
+            ).length;
+            let gatedReview = false;
             const usedTasks = new Set(occupied.map((pkt) => pkt.taskId));
             const usedResourceKeys = new Set(
               occupied
@@ -459,6 +479,8 @@ export async function runRunnerCli(
 
             for (const pkt of next.parallelizable || []) {
               if (batch.length >= free) break;
+              if (pkt.action === "check" && checkJobs >= 2) continue;
+              if (pkt.checkFinishedSeq !== undefined && gatedReview) continue;
               // Preserve the stall retry after the active work drains, without
               // consuming it just because a resize opened a slot mid-flight.
               if (inFlight.size && failures.has(failureKey(pkt))) continue;
@@ -468,6 +490,8 @@ export async function runRunnerCli(
 
               usedTasks.add(pkt.taskId);
               if (resKey) usedResourceKeys.add(resKey);
+              if (pkt.action === "check") checkJobs++;
+              if (pkt.checkFinishedSeq !== undefined) gatedReview = true;
               batch.push(pkt);
             }
 
@@ -487,17 +511,47 @@ export async function runRunnerCli(
               continue;
             }
 
-            await executeComparisons(ledgerDir, batch);
+            await executeComparisons(
+              ledgerDir,
+              batch.filter(({ action }) => action !== "check"),
+            );
             if (onBeforeBatchLock)
               await onBeforeBatchLock(next.latestSeq, batch);
+            if (getLatestSeq(ledgerDir) !== next.latestSeq) continue;
+
+            const checkReleases = new Map();
+            let recompute = false;
+            for (const pkt of batch) {
+              if (pkt.checkFinishedSeq === undefined) continue;
+              try {
+                const release = await authorizeCheckRelease(ledgerDir, pkt);
+                checkReleases.set(pkt.dispatchId, release);
+              } catch (error) {
+                if (
+                  !["CHECK_AUTHORIZATION_LOST", "CHECK_EVENT_FENCE"].includes(
+                    error.code,
+                  )
+                )
+                  throw error;
+                recompute = true;
+                break;
+              }
+            }
+            if (recompute) continue;
             // Serialize the freshness check and process start, not the workers' execution.
             const preconditions = batch.map((pkt) =>
-              dispatchPreconditions(pkt, next.latestSeq),
+              pkt.action === "check"
+                ? null
+                : dispatchPreconditions(pkt, next.latestSeq),
             );
             await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
               if (
                 getLatestSeq(ledgerDir) !== next.latestSeq ||
-                completed.length
+                completed.length ||
+                [...checkReleases.values()].some(
+                  (release) =>
+                    !release || release.deadline <= performance.now(),
+                )
               )
                 return;
               const latest = loadLedgerState(ledgerDir);
@@ -540,10 +594,11 @@ export async function runRunnerCli(
                   marked.push(pkt);
                 }
                 for (const pre of preconditions) {
+                  if (!pre) continue;
                   registerActiveDispatch(ledgerDir, pre, ownerToken);
                   registered.push(pre);
                 }
-                telemetry.reserve(batch.length);
+                telemetry.reserve(preconditions.filter(Boolean).length);
               } catch (err) {
                 for (const pre of registered) {
                   try {
@@ -576,8 +631,17 @@ export async function runRunnerCli(
                   pkt,
                   preconditions: preconditions[index],
                   ordinal: steps++,
+                  attemptIndex:
+                    pkt.action === "check" ? null : workerAttempts++,
                 });
                 launchedIds.add(dispatchId);
+                if (pkt.action === "check") {
+                  runCheckJob(ledgerDir, pkt, ownerToken).then(
+                    (runRes) => enqueue(dispatchId, { runRes }),
+                    (error) => enqueue(dispatchId, { error }),
+                  );
+                  continue;
+                }
                 startDispatch(adapterInfo, pkt, storage, preconditions[index], {
                   onStarted() {
                     const { taskId, stageId, role, action } = pkt;

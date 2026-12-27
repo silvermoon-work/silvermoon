@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { computeDirectoryCid } from "./cid.mjs";
+import { parseCheckJson } from "./check-json.mjs";
 import { makeError } from "./errors.mjs";
 
 const execute = promisify(execFile);
@@ -75,8 +76,18 @@ function decodeError(value) {
     : null;
 }
 
-async function runIpab(args, { cid, timeout = 120_000, help = false } = {}) {
-  const { command, prefix } = ipabInvocation();
+async function runIpab(
+  args,
+  {
+    cid,
+    timeout = 120_000,
+    help = false,
+    signal,
+    strict = false,
+    invocation = ipabInvocation(),
+  } = {},
+) {
+  const { command, prefix } = invocation;
   const operation = args.slice(0, 2).join(" ");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
@@ -97,18 +108,21 @@ async function runIpab(args, { cid, timeout = 120_000, help = false } = {}) {
         windowsHide: true,
         shell: false,
         timeout,
+        signal,
         maxBuffer: 4 * 1024 * 1024,
       },
     ));
   } catch (error) {
+    signal?.throwIfAborted();
     failed = error;
     stdout = error.stdout;
   }
+
   if (help && !failed) return stdout;
   let value;
   if (stdout) {
     try {
-      value = JSON.parse(stdout);
+      value = strict ? parseCheckJson(stdout, 1024 * 1024) : JSON.parse(stdout);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
@@ -139,6 +153,35 @@ async function runIpab(args, { cid, timeout = 120_000, help = false } = {}) {
     );
   }
   return value;
+}
+
+export function localIpabTrustReader(env = process.env) {
+  const invocation = ipabInvocation(env);
+  if (!env.IPAB_STATE_DIR)
+    throw makeError(
+      "CHECK_TRUST_CONFIG",
+      "Checks require an explicit local IPAB_STATE_DIR.",
+    );
+  const call = (args, signal) =>
+    runIpab(args, { signal, strict: true, invocation, timeout: 5000 });
+  return {
+    status: (signal) => call(["host", "status"], signal),
+    inspect: (signal) => call(["trust", "inspect"], signal),
+    evaluate: (cid, signal) =>
+      call(["trust", "evaluate", assertObjectCid(cid)], signal),
+    list: ({ cid, after, limit }, signal) =>
+      call(
+        [
+          "trust",
+          "list",
+          assertObjectCid(cid),
+          "--limit",
+          String(limit),
+          ...(after === null ? [] : ["--after", after]),
+        ],
+        signal,
+      ),
+  };
 }
 
 const forbiddenPath = /[\\:%*?"<>|#\x7f]/u;

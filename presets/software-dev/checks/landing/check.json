@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "parameter": {
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["remote", "branch"],
+      "properties": {
+        "remote": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "branch": { "type": "string", "minLength": 1, "maxLength": 240 }
+      }
+    }
+  },
+  "facts": ["targetHistory"],
+  "checkpoints": [
+    {
+      "id": "landing",
+      "rules": [
+        {
+          "code": "landing.notContained",
+          "predicate": "submittedToPrimary@1",
+          "args": { "history": { "fact": "targetHistory" } },
+          "instructions": "Verify the reviewed candidate was integrated into the configured target branch."
+        }
+      ]
+    }
+  ]
+}
