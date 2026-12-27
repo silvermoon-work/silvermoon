@@ -365,6 +365,10 @@ if (approval.status === null || (approval.status === 0) === revoke)
   Object.assign(env, {
     SILVERMOON_HOME: home,
     SILVERMOON_CHECK_TRUST_ROOT: publicRoot,
+    ...(integrationOnly && {
+      LOCALAPPDATA: join(root, "session-state"),
+      XDG_STATE_HOME: join(root, "session-state"),
+    }),
   });
   process.env.SILVERMOON_CHECK_TRUST_ROOT = publicRoot;
   await initProject({
@@ -415,6 +419,9 @@ if (approval.status === null || (approval.status === 0) === revoke)
           approvers: ["arch"],
           checks: [{ key: "deliverable", cid, bind: {} }],
         },
+        ...(integrationOnly
+          ? [{ id: "follow-up", proposer: "pm", approvers: [] }]
+          : []),
       ],
     },
   });
@@ -673,7 +680,7 @@ await runRunnerCli(process.argv.slice(2), {
     console.log(
       "Real Runner: advisory PASS did not replace a formal FAIL; formal PASS was retained; in-flight revoke blocked Worker approval; re-approve did not unblock; reopen retested and released a real Worker review.",
     );
-  else
+  else if (reviewOnly)
     console.log(
       "Reopened proposal with fresh Trust launched and approved normally.",
     );
@@ -713,7 +720,7 @@ await runRunnerCli(process.argv.slice(2), {
     await writeFile(retryMode, "allow");
     const [healthy] = (await takeOne()).dispatches;
     assert.equal(healthy.outcome, "completed");
-    assert.equal(healthy.resumeAttempted, true);
+    assert.equal(healthy.resumeAttempted, true, healthy.sessionResetReason);
     assert.deepEqual(
       healthy.attempts.map(({ outcome }) => outcome),
       ["session-error", "exited"],
@@ -724,7 +731,7 @@ await runRunnerCli(process.argv.slice(2), {
     await writeFile(retryMode, "revoke");
     const beforeRetry = readEventsAfter(ledgerDir, 0).at(-1).seq;
     const [denied] = (await takeOne()).dispatches;
-    assert.equal(denied.resumeAttempted, true);
+    assert.equal(denied.resumeAttempted, true, denied.sessionResetReason);
     assert.equal(denied.attempts.length, 1);
     expectStatus("blocked");
     assert.equal(existsSync(launchMarker), false);
