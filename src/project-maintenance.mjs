@@ -118,7 +118,14 @@ export async function withProjectMaintenance(ledgerDir, phase, fn) {
       readdirSync(physical).some((name) => name.startsWith(`${prefix}writer-`))
     )
       throw busy();
-    return await fn(ledger);
+    return await fn(ledger, async (write) => {
+      const lease = { identity: ledgerIdentity(ledger), open: true };
+      try {
+        return await writers.run(new Map([[ledger, lease]]), write);
+      } finally {
+        lease.open = false;
+      }
+    });
   } finally {
     if (recorded) unlinkSync(record);
     rmdirSync(gate);

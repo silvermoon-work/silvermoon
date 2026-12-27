@@ -7,6 +7,7 @@ import {
   validateCheckBinding,
 } from "./check-contract.mjs";
 import { loadCheckBundle } from "./check-bundle.mjs";
+import { makeError } from "./errors.mjs";
 
 export const ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -205,6 +206,7 @@ export function normalizeStageSpec(
   if (!rawStage || typeof rawStage !== "object") {
     throw new Error("Each stage in TowerSpec must be an object.");
   }
+  assertNoLegacyWaitFields(rawStage);
   const id = validateStageId(rawStage.id);
   const label = String(rawStage.label || id).trim();
   const deliverable = validateDeliverableName(rawStage.deliverable || id);
@@ -252,12 +254,6 @@ export function normalizeStageSpec(
       false,
     ),
     skipped: assertStrictBoolean(rawStage.skipped, "skipped", id, false),
-    waitForChildren: assertStrictBoolean(
-      rawStage.waitForChildren,
-      "waitForChildren",
-      id,
-      false,
-    ),
     propose: {
       inputs: Array.isArray(rawPropose.inputs)
         ? rawPropose.inputs.map((x) => String(x))
@@ -293,10 +289,25 @@ export function normalizeTowerSpec(
   if (!Array.isArray(rawSpec.stages)) {
     throw new Error("TowerSpec.stages must be an array.");
   }
+  assertNoLegacyWaitFields(rawSpec);
   const stages = rawSpec.stages.map((s) =>
     normalizeStageSpec(s, { templateCid, roleRenameMap }),
   );
   return { stages, ...normalizeCheckSchema(rawSpec.parametersSchema) };
+}
+
+export function assertNoLegacyWaitFields(spec) {
+  if (
+    spec &&
+    ["parentId", "blocksParent", "waitForChildren", "reopenParent"].some(
+      (key) => Object.hasOwn(spec, key),
+    )
+  ) {
+    throw makeError(
+      "LEGACY_WAIT_SYNTAX",
+      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or reopen-stage to redo a stage.",
+    );
+  }
 }
 
 export function extractAssetReferences(towerSpec) {
@@ -332,7 +343,6 @@ export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
   const plans = new Map();
   const deliverables = new Set();
   let activeCount = 0;
-  let waitForChildrenCount = 0;
 
   for (const stage of spec.stages) {
     validateStageId(stage.id);
@@ -363,19 +373,7 @@ export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
       activeCount += 1;
     }
 
-    if (stage.waitForChildren) {
-      if (stage.skipped) {
-        throw new Error(
-          `Stage "${stage.id}" cannot have waitForChildren=true while skipped=true.`,
-        );
-      }
-      waitForChildrenCount += 1;
-      if (waitForChildrenCount > 1) {
-        throw new Error(
-          `TowerSpec allows at most 1 active waitForChildren stage (second found: "${stage.id}").`,
-        );
-      }
-    }
+    assertNoLegacyWaitFields(stage);
 
     // Proposer validation
     if (!stage.proposer || RESERVED_ROLE_IDS.has(stage.proposer)) {

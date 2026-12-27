@@ -22,6 +22,7 @@ import {
   currentStageIndex,
   DISPATCH_FAILURE_THRESHOLD,
   deriveStageStatus,
+  evaluateDependencies,
   getBlockingChildren,
   getDirectiveDispatchState,
   getEffectiveWaitStageIndex,
@@ -85,6 +86,7 @@ function buildNeedUserDedupKey({
   proposalId,
   action,
   blockSeq,
+  target,
 }) {
   return [
     reason || "",
@@ -95,11 +97,13 @@ function buildNeedUserDedupKey({
     proposalId ?? "",
     action ?? "",
     blockSeq ?? "",
+    target?.taskId ?? "",
+    target?.stageId ?? "",
   ].join("|");
 }
 
-function* projectDispatchBlocks(raw, adapter) {
-  for (const task of raw.tasks.values()) {
+function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
+  for (const task of tasks) {
     const block = task.stageBlock;
     if (task.status !== "active" || !block) continue;
     const stage = task.tower.stages[currentStageIndex(task)];
@@ -161,9 +165,12 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       proposalId: stage.currentProposalId,
       ...fields,
     });
-    const incompleteBlocking = getBlockingChildren(raw, task.id).filter(
-      (child) => !isTerminalStatus(child.status),
-    );
+    const incompleteBlocking =
+      raw.waitModel === 2
+        ? []
+        : getBlockingChildren(raw, task.id).filter(
+            (child) => !isTerminalStatus(child.status),
+          );
     if (
       incompleteBlocking.length &&
       stageIdx === getEffectiveWaitStageIndex(task)
@@ -184,13 +191,18 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
 
     const stageStatus = deriveStageStatus(task, stageIdx);
     const rejectionCount =
-      stage.reviews.filter((review) => review.decision === "rejected").length +
-      stage.proposals.filter(({ check }) => check?.decision === "FAIL").length;
+      stage.reviews
+        .slice(stage.rejectionReviewOffset ?? 0)
+        .filter((review) => review.decision === "rejected").length +
+      stage.proposals
+        .slice(stage.rejectionProposalOffset ?? 0)
+        .filter(({ check }) => check?.decision === "FAIL").length;
     if (stageStatus === "rejected" && rejectionCount >= maxRejections) {
       yield {
         gate: gate("max-rejections", stage.proposer, {
           rejectionCount,
           message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionCount} rejections; human intervention required.`,
+          nextStep: `Use reopen-stage --task ${task.id} --stage ${stage.stageId} --reason <file|->.`,
         }),
       };
       continue;
@@ -207,7 +219,9 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       if (bound && !bound.bound) {
         entries.push({
           gate: gate("missing-role-model", role, {
+            action,
             message: `No model bound in project ledger for harness="${adapter}", role="${role}". Run set-role-model or sync-role-models.`,
+            nextStep: `Bind a model for ${role} on ${adapter} with set-role-model.`,
           }),
         });
       } else {
@@ -230,7 +244,10 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
         if (approver === "user") {
           entries.push({
             gate: gate("user-approval", "user", {
+              action: "review",
               message: `Task ${task.id} stage "${stage.stageId}" (proposalId=${stage.currentProposalId}) awaits user approval.`,
+              nextStep:
+                "Review the current proposal and record the user's decision.",
             }),
           });
         } else {
@@ -243,6 +260,7 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
 }
 
 function orderedReadyTasks(raw, readyTasks) {
+  if (raw.waitModel === 2) return readyTasks;
   const leaves = [];
   const parents = [];
   for (const task of readyTasks) {
@@ -254,7 +272,106 @@ function orderedReadyTasks(raw, readyTasks) {
   return [...leaves, ...parents];
 }
 
-export function* projectTaskGates(raw, adapter) {
+export function evaluateTask(
+  raw,
+  task,
+  { adapter = null, maxRejections = 3 } = {},
+) {
+  const dependencies = evaluateDependencies(raw, task);
+  const gates = [];
+  const blockers = [];
+  let actions = [];
+  const hard = [];
+  const describe = (gate, resolution = "action") => ({
+    kind: gate.reason,
+    taskId: task.id,
+    at: gate.stageId ?? null,
+    target: gate.targetStageId
+      ? { taskId: task.id, stageId: gate.targetStageId }
+      : null,
+    resolution,
+    reasonCode: gate.reason,
+    role: gate.role ?? null,
+    proposalId: gate.proposalId ?? null,
+    blockSeq: gate.blockSeq ?? null,
+    action: gate.action ?? null,
+    nextStep: gate.nextStep ?? null,
+  });
+  const needUserItems = [];
+  let plan;
+  if (!isTerminalStatus(task.status)) {
+    for (const edge of dependencies) {
+      if (edge.satisfied || edge.scope !== "current") continue;
+      const target = { taskId: edge.taskId, stageId: edge.stageId };
+      const unavailable = [
+        "closed-without-consensus",
+        "missing-target",
+      ].includes(edge.reasonCode);
+      const label = edge.stageId
+        ? `${edge.taskId}:${edge.stageId}`
+        : edge.taskId;
+      const resolution = unavailable ? "action" : "auto";
+      const nextStep = unavailable
+        ? `Remove or retarget the dependency on ${label} with set-task-deps.`
+        : edge.targetStatus === "backlog"
+          ? `Activate prerequisite task ${edge.taskId} when ready.`
+          : edge.stageId
+            ? `Wait for valid consensus at ${label}.`
+            : `Wait for task ${label} to complete or close.`;
+      const gate = { reason: "dependency", stageId: edge.at, nextStep };
+      hard.push({
+        ...describe(gate, resolution),
+        target,
+        reasonCode: edge.reasonCode,
+      });
+      if (unavailable)
+        needUserItems.push({
+          ...gate,
+          taskId: task.id,
+          target,
+          reasonCode: edge.reasonCode,
+          message: nextStep,
+        });
+    }
+  }
+  if (task.status === "active") {
+    for (const block of projectDispatchBlocks(raw, adapter, [task])) {
+      hard.push(describe(block));
+      needUserItems.push(block);
+    }
+    plan = planTaskActions(raw, [task], adapter, maxRejections).next().value;
+    if (plan?.gate) {
+      hard.push(describe(plan.gate));
+      needUserItems.push(plan.gate);
+    } else if (plan) {
+      actions = plan.entries.filter((entry) => !entry.gate);
+      for (const { gate } of plan.entries.filter((entry) => entry.gate)) {
+        gates.push(describe(gate));
+        needUserItems.push({ ...gate, actionable: hard.length === 0 });
+      }
+    }
+  }
+  blockers.push(...hard);
+  if (!actions.length || hard.length) blockers.push(...gates);
+  return {
+    status: task.status,
+    blocked: blockers.length > 0,
+    blockers,
+    gates: [...hard, ...gates],
+    dependencies,
+    actions: hard.length ? [] : actions,
+    needUserItems,
+    plan,
+  };
+}
+
+export function* projectTaskGates(raw, adapter, maxRejections = 3) {
+  if (raw.waitModel === 2) {
+    for (const task of raw.tasks.values()) {
+      yield* evaluateTask(raw, task, { adapter, maxRejections }).needUserItems;
+    }
+    return;
+  }
   yield* projectDispatchBlocks(raw, adapter);
   if (raw.runner.paused) return;
   const active = [...raw.tasks.values()].filter(
@@ -265,7 +382,7 @@ export function* projectTaskGates(raw, adapter) {
     raw,
     orderedReadyTasks(raw, active),
     adapter,
-    3,
+    maxRejections,
   )) {
     if (plan.gate) yield plan.gate;
     else
@@ -401,7 +518,52 @@ export async function computeNextAction(
   const needUserItems = [...dispatchBlocks];
   const dependencyBlocks = [];
   const readyTasks = [];
+  const explicitPlans = [];
   for (const task of activeIncomplete) {
+    if (state.waitModel === 2) {
+      const projected = evaluateTask(state._raw, task, {
+        adapter,
+        maxRejections,
+      });
+      const dependencies = projected.dependencies.filter(
+        ({ scope, satisfied }) => scope === "current" && !satisfied,
+      );
+      if (dependencies.length)
+        dependencyBlocks.push({
+          taskId: task.id,
+          incompleteDeps: dependencies
+            .filter(({ at }) => at === null)
+            .map(({ taskId }) => taskId),
+          dependencies,
+        });
+      if (projected.plan?.stage) {
+        explicitPlans.push({
+          ...projected.plan,
+          checkBlocked: projected.blocked,
+          entries: [
+            ...projected.actions,
+            ...projected.needUserItems.map((gate) => ({ gate })),
+          ],
+        });
+      } else {
+        needUserItems.push(
+          ...projected.needUserItems
+            .filter(
+              (gate) =>
+                !dispatchBlocks.some(
+                  (block) =>
+                    buildNeedUserDedupKey(block) ===
+                    buildNeedUserDedupKey(gate),
+                ),
+            )
+            .map((gate) => ({
+              ...gate,
+              dedupKey: buildNeedUserDedupKey(gate),
+            })),
+        );
+      }
+      continue;
+    }
     const incompleteDeps = getIncompleteDependencies(state, task);
     if (incompleteDeps.length) {
       dependencyBlocks.push({ taskId: task.id, incompleteDeps });
@@ -409,7 +571,7 @@ export async function computeNextAction(
       readyTasks.push(task);
     }
   }
-  const seenNeedUserKeys = new Set(dispatchBlocks.map((item) => item.dedupKey));
+  const seenNeedUserKeys = new Set(needUserItems.map((item) => item.dedupKey));
 
   const pushNeedUser = (item) => {
     const key = buildNeedUserDedupKey(item);
@@ -419,18 +581,20 @@ export async function computeNextAction(
     }
   };
 
-  for (const plan of planTaskActions(
-    state._raw,
-    orderedReadyTasks(state._raw, readyTasks),
-    adapter,
-    maxRejections,
-  )) {
+  for (const plan of state.waitModel === 2
+    ? explicitPlans
+    : planTaskActions(
+        state._raw,
+        orderedReadyTasks(state._raw, readyTasks),
+        adapter,
+        maxRejections,
+      )) {
     if (plan.gate) {
       pushNeedUser(plan.gate);
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
-    if (stageStatus === "checking" && !task.stageBlock) {
+    if (stageStatus === "checking" && !task.stageBlock && !plan.checkBlocked) {
       parallelizable.push({
         action: "check",
         taskId: task.id,
@@ -448,6 +612,14 @@ export async function computeNextAction(
           projectSlug: state.project.slug,
         }),
       });
+      continue;
+    }
+    if (
+      !entries.some(
+        (entry) => !entry.gate || entry.gate.reason === "user-approval",
+      )
+    ) {
+      for (const { gate } of entries) pushNeedUser(gate);
       continue;
     }
 
@@ -523,16 +695,34 @@ export async function computeNextAction(
       const currentDeliverablePath = currentProp
         ? await resolveObject(ledgerDir, currentProp.artifactCid)
         : null;
-      const latestRejection =
+      const latestReopen =
+        task.latestReopen?.stageId === stage.stageId ? task.latestReopen : null;
+      const rejectedProposalId =
         stageStatus === "rejected"
-          ? currentProp?.check?.decision === "FAIL"
-            ? JSON.stringify(
-                await checkFailureDetails(ledgerDir, task, stage, currentProp),
-              )
-            : [...stage.reviews]
-                .reverse()
-                .find((r) => r.decision === "rejected")?.reason || null
-          : null;
+          ? stage.currentProposalId
+          : stage.currentProposalId === null
+            ? latestReopen?.previousProposalId
+            : null;
+      const rejectedProposal = stage.proposals.find(
+        (proposal) => proposal.proposalId === rejectedProposalId,
+      );
+      const latestRejection =
+        rejectedProposal?.check?.decision === "FAIL"
+          ? JSON.stringify(
+              await checkFailureDetails(
+                ledgerDir,
+                task,
+                stage,
+                rejectedProposal,
+              ),
+            )
+          : rejectedProposalId
+            ? (stage.reviews.findLast(
+                (r) =>
+                  r.proposalId === rejectedProposalId &&
+                  r.decision === "rejected",
+              )?.reason ?? null)
+            : null;
 
       return resolveDispatchBindings(
         {
@@ -593,9 +783,7 @@ export async function computeNextAction(
                 checkFinishedSeq: currentProp.check.finishedSeq,
               }
             : {}),
-          ...(task.latestReopen?.stageId === stage.stageId && {
-            latestReopen: task.latestReopen,
-          }),
+          ...(latestReopen && { latestReopen }),
         },
         state,
       );

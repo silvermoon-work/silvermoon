@@ -375,11 +375,11 @@ test("custom usage accepts only dispatch-scoped terminal values, detects conflic
     `SILVERMOON_USAGE ${frame.replace('"input_tokens":7', '"input_tokens":8')}`,
   );
   assert.equal(conflicting.usage.input_tokens, null);
+  assert.equal(conflicting.modelUsageReported, true);
   assert.equal(conflicting.usage.billing_units, 0);
-  assert.equal(
-    collect("local", frame.replace('"dispatch"', '"wrong"')).usage.input_tokens,
-    null,
-  );
+  const mismatched = collect("local", frame.replace('"dispatch"', '"wrong"'));
+  assert.equal(mismatched.usage.input_tokens, null);
+  assert.equal(mismatched.modelUsageReported, false);
   const large = `SILVERMOON_USAGE {"usage":{"input_tokens":9},"noise":"${"x".repeat(1024 * 1024)}"}`;
   assert.equal(collect("local", large).source, "frame-limit");
 });

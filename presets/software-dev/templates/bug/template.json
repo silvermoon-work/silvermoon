@@ -15,7 +15,6 @@
       "approvers": [],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["task description", "wiki/"],
         "instructions": "Document reproduction steps, expected vs. actual behavior, impact, and regression acceptance criteria.",
@@ -35,7 +34,6 @@
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": true,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/"],
         "instructions": "Optional root-cause design for complex bugs when re-enabled.",
@@ -55,7 +53,6 @@
       "approvers": ["pm"],
       "allowSelfReview": false,
       "skipped": true,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/"],
         "instructions": "When enabled, check real environment reachability first. Map each acceptance criterion (AC) to prerequisites, steps, observable pass/fail outcomes, and key negative and regression cases. Separate blocking gates from supplemental checks; name the execution stage and release criteria. Apply proportionality: choose standard lightweight methods that can still detect the relevant failure. Do not invent OS-level tracers or debuggers heavier than the product to prove a narrow property. Preserve evidence capable of deciding explicitly promised platform behavior. Plan the evidence; do not build fixtures or deliver formal results at this stage.",
@@ -78,7 +75,6 @@
       "approvers": ["arch"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["01-requirements/"],
         "instructions": "Fix the defect and add a regression test in the dedicated task worktree/branch. Record root cause, diff summary, full candidate SHA, and exact build, lint, and test output. Do not update the local or remote target branch during implementation or its review.",
@@ -101,7 +97,6 @@
       "approvers": [],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": [
           "04-implementation/",
@@ -125,7 +120,6 @@
       "approvers": ["qa"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": false,
       "propose": {
         "inputs": ["04-implementation/", "05-landing/"],
         "instructions": "Prepare the QA build from the actual landed SHA or its verified artifact. Record the landing consensus, landed SHA, deployed version, and verification instructions.",
@@ -148,7 +142,6 @@
       "approvers": ["user"],
       "allowSelfReview": false,
       "skipped": false,
-      "waitForChildren": true,
       "propose": {
         "inputs": [
           "01-requirements/",

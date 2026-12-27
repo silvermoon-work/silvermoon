@@ -134,7 +134,6 @@ async function main() {
               approvers: ["user"],
               allowSelfReview: false,
               skipped: false,
-              waitForChildren: false,
               propose: {
                 inputs: ["/work/repo/brief-source.md"],
                 instructions: "撰写发布简报初稿。",
@@ -151,7 +150,6 @@ async function main() {
               approvers: ["user"],
               allowSelfReview: false,
               skipped: false,
-              waitForChildren: false,
               propose: {
                 inputs: ["01-draft/"],
                 instructions: "审校初稿并响应所有 Directive。",
@@ -357,7 +355,6 @@ async function main() {
         approvers: ["user"],
         allowSelfReview: false,
         skipped: false,
-        waitForChildren: false,
         propose: {
           inputs: ["02-review/"],
           instructions: "确认所有要点后出具签发稿。",

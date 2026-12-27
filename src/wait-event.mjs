@@ -4,6 +4,7 @@ import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
 import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
 import { matchesTaskFocus } from "./task-focus.mjs";
+import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
   applyEventToRawState,
   compareTaskIds,
@@ -19,7 +20,7 @@ export const WAIT_REASONS = [
   "runner-stopped",
 ];
 
-function project(raw, { focus, taskId, adapter }, selected) {
+function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
   const tasks = new Map();
   const terminal = new Set();
   for (const task of raw.tasks.values()) {
@@ -54,11 +55,15 @@ function project(raw, { focus, taskId, adapter }, selected) {
       progress: selected.has("task-change")
         ? JSON.stringify([stages, task.latestReopen?.seq])
         : null,
+      waits:
+        selected.has("task-change") && raw.waitModel === 2
+          ? JSON.stringify(taskWaitView(raw, task, { adapter, maxRejections }))
+          : null,
     });
   }
   const gates = new Map();
   if (selected.has("need-user") && tasks.size) {
-    for (const gate of projectTaskGates(raw, adapter)) {
+    for (const gate of projectTaskGates(raw, adapter, maxRejections)) {
       const {
         taskId,
         reason,
@@ -79,6 +84,8 @@ function project(raw, { focus, taskId, adapter }, selected) {
         attempts,
         threshold,
         lastOutcome,
+        target,
+        actionable,
       } = gate;
       if (!tasks.has(taskId)) continue;
       const key = JSON.stringify([
@@ -92,6 +99,7 @@ function project(raw, { focus, taskId, adapter }, selected) {
         rejectionCount,
         action,
         blockSeq,
+        target,
       ]);
       gates.set(key, {
         taskId,
@@ -113,6 +121,8 @@ function project(raw, { focus, taskId, adapter }, selected) {
           nextStep,
         }),
         ...(attempts !== undefined && { attempts, threshold, lastOutcome }),
+        ...(target && { target, nextStep }),
+        ...(actionable === false && { actionable }),
       });
     }
   }
@@ -131,6 +141,8 @@ function updateTaskMatches(previous, next, selected, matches, seq) {
       else {
         if (before.status !== after.status) changes.push("status");
         if (before.progress !== after.progress) changes.push("stage");
+        if (changes.length === 0 && before.waits !== after.waits)
+          changes.push("wait");
       }
     }
     const terminal =
@@ -157,7 +169,7 @@ function getTaskMatch(matches, id) {
 function compareGates(a, b) {
   return (
     compareTaskIds(a.taskId, b.taskId) ||
-    a.stageId.localeCompare(b.stageId) ||
+    (a.stageId ?? "").localeCompare(b.stageId ?? "") ||
     a.reason.localeCompare(b.reason) ||
     (a.role ?? "").localeCompare(b.role ?? "")
   );
@@ -178,6 +190,7 @@ export async function waitForSelection(
   );
   let raw;
   let previous;
+  let priorScope;
   let armed = false;
   let wakeup;
   let wake;
@@ -189,46 +202,71 @@ export async function waitForSelection(
     const latestSeq = events.at(-1)?.seq ?? 0;
     const matches = new Map();
     const pendingGates = new Set();
-    if (!raw) {
+    const initial = !raw;
+    if (initial) {
       const from = options.afterSeq ?? latestSeq;
       if (from > latestSeq) {
         throw Object.assign(
           new Error("--after-seq exceeds the current ledger head."),
-          {
-            code: "INVALID_ARGUMENT",
-          },
+          { code: "INVALID_ARGUMENT" },
         );
       }
       raw = reduceEvents(events.slice(0, from))._raw;
-      if (observesTasks) previous = project(raw, options, selected);
-      if (options.afterSeq === undefined) {
-        for (const key of previous?.gates.keys() ?? []) pendingGates.add(key);
-      }
     } else if (latestSeq < raw.latestSeq) {
       throw Object.assign(
         new Error("Ledger head moved backwards while waiting."),
-        {
-          code: "EVENT_SEQUENCE_ERROR",
-        },
+        { code: "EVENT_SEQUENCE_ERROR" },
       );
     }
+    const previousRunner = raw.runner;
+    const observation = sampleRunner(ledgerDir, previousRunner);
+    const gateScope = resolveGateScope(
+      options.adapter,
+      options.maxRejections,
+      observation,
+    );
+    const projection = { ...options, ...gateScope };
+    const scope = JSON.stringify(gateScope);
+    const updateProjection = (seq) => {
+      const next = project(raw, projection, selected);
+      updateTaskMatches(previous, next, selected, matches, seq);
+      for (const key of previous.gates.keys()) {
+        if (!next.gates.has(key)) pendingGates.delete(key);
+      }
+      for (const [key, after] of next.gates) {
+        const before = previous.gates.get(key);
+        if (
+          !before ||
+          (before.actionable === false && after.actionable !== false)
+        )
+          pendingGates.add(key);
+        else if (before.actionable !== false && after.actionable === false)
+          pendingGates.delete(key);
+      }
+      previous = next;
+    };
+    if (initial) {
+      if (observesTasks) previous = project(raw, projection, selected);
+      if (options.afterSeq === undefined) {
+        for (const key of previous?.gates.keys() ?? []) pendingGates.add(key);
+      }
+    }
+    if (observesTasks && priorScope !== undefined && priorScope !== scope) {
+      updateProjection(raw.latestSeq);
+    }
+    priorScope = scope;
 
     for (let i = raw.latestSeq; i < events.length; i++) {
       const event = events[i];
       applyEventToRawState(raw, event);
       if (!observesTasks) continue;
-      const next = project(raw, options, selected);
-      updateTaskMatches(previous, next, selected, matches, event.seq);
-      for (const key of previous.gates.keys()) {
-        if (!next.gates.has(key)) pendingGates.delete(key);
-      }
-      for (const key of next.gates.keys()) {
-        if (!previous.gates.has(key)) pendingGates.add(key);
-      }
-      previous = next;
+      updateProjection(event.seq);
     }
 
-    const runner = sampleRunner(ledgerDir, raw.runner);
+    const runner =
+      raw.runner === previousRunner
+        ? observation
+        : sampleRunner(ledgerDir, raw.runner);
     check();
     const stopped =
       selected.has("runner-stopped") &&

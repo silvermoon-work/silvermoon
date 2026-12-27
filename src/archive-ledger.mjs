@@ -212,6 +212,13 @@ export async function verifyLedger(
           : []),
         ...(payload.parentId == null ? [] : [payload.parentId]),
         ...(payload.dependsOn ?? []),
+        ...(payload.dependencies ?? []).map(({ taskId }) => taskId),
+        ...(event.type === "project.waits.migrated"
+          ? payload.mappings.flatMap(({ taskId, dependencies }) => [
+              taskId,
+              ...dependencies.map((edge) => edge.taskId),
+            ])
+          : []),
         ...(payload.relatedTo ?? []),
       ]) {
         if (!isCanonicalTaskId(id))

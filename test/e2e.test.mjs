@@ -1368,7 +1368,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
         "05-landing/",
         "06-deployment/ (if enabled)",
       ]);
-      assert.equal(acceptance.waitForChildren, true);
+      assert.equal(Object.hasOwn(acceptance, "waitForChildren"), false);
       for (const obligation of [
         /baseRef/,
         /origin\/main/,

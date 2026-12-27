@@ -22,6 +22,7 @@ import { resolveObject, storeObject } from "./objects.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
 import {
   currentStageIndex,
+  evaluateDependencies,
   getBlockingChildren,
   getEffectiveWaitStageIndex,
   getIncompleteDependencies,
@@ -154,11 +155,15 @@ function current(state, packet) {
     task.dispatchEpoch !== packet.dispatchEpoch ||
     task.towerRevision !== packet.towerRevision ||
     task.workspaceRevision !== packet.workspaceRevision ||
-    getIncompleteDependencies(state, task).length ||
-    (getEffectiveWaitStageIndex(task) === idx &&
-      getBlockingChildren(state._raw, task.id).some(
-        ({ status }) => !isTerminalStatus(status),
-      ))
+    (state.waitModel === 2
+      ? evaluateDependencies(state._raw, task).some(
+          ({ scope, satisfied }) => scope === "current" && !satisfied,
+        )
+      : getIncompleteDependencies(state, task).length ||
+        (getEffectiveWaitStageIndex(task) === idx &&
+          getBlockingChildren(state._raw, task.id).some(
+            ({ status }) => !isTerminalStatus(status),
+          )))
   )
     throw checkError("CHECK_EVENT_FENCE");
   return { task, stage, proposal, idx };

@@ -381,8 +381,8 @@ describe("close-task CLI", () => {
         ledgerDir,
         title: resolution,
         kind: "bug",
-        parentId: backlog.id,
-        blocksParent: false,
+        relatedTo: [backlog.id],
+        tags: ["closure"],
       });
       const spec =
         targetTaskId === null ? resolution : `${resolution}:${targetTaskId}`;
@@ -416,14 +416,9 @@ describe("close-task CLI", () => {
     for (const cli of [[], worker]) {
       const list = (flags) => read([...cli, "list-tasks", ...flags]).tasks;
       assert.deepEqual(
-        list([
-          "--status",
-          "closed",
-          "--kind",
-          "bug",
-          "--parent",
-          backlog.id,
-        ]).map((t) => t.id),
+        list(["--status", "closed", "--kind", "bug", "--tag", "closure"]).map(
+          (t) => t.id,
+        ),
         closedIds,
       );
       assert.deepEqual(
@@ -441,7 +436,7 @@ describe("close-task CLI", () => {
         list(["--incomplete", "--kind", "bug", "--status", "active"]),
         [],
       );
-      assert.deepEqual(list(["--incomplete", "--parent", backlog.id]), []);
+      assert.deepEqual(list(["--incomplete", "--tag", "closure"]), []);
       assert.deepEqual(list(["--incomplete", "--status", "closed"]), []);
       assert.equal(
         read([...cli, "show-task", "--task", completed.id]).task.closure,

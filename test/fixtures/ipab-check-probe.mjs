@@ -41,6 +41,7 @@ import {
   proposeStage,
   reopenStage,
   setRoleModel,
+  setTaskDeps,
   setWorkspace,
 } from "../../src/operations.mjs";
 import {
@@ -65,6 +66,7 @@ const supplementalOnly =
   landingResultOnly ||
   process.argv.includes("--supplemental-only");
 const reviewOnly = process.argv.includes("--review-only");
+const integrationOnly = process.argv.includes("--integration-only");
 const root = await mkdtemp(join(tmpdir(), "silvermoon-isolated-check-"));
 let state = join(root, "state");
 process.env.IPAB_STATE_DIR = state;
@@ -246,6 +248,7 @@ async function runRealTower(cid) {
   const draft = join(root, "proposal");
   const launchMarker = join(root, "review-launched");
   const revokeMarker = join(root, "revoke-in-review");
+  const retryMode = join(root, "review-retry-mode");
   const preflightMarker = join(root, "preflight-passed");
   const reviewEvidence = join(root, "review-evidence.json");
   await mkdir(home);
@@ -282,7 +285,8 @@ async function runRealTower(cid) {
     `
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const { SILVERMOON_ACTION, SILVERMOON_ROLE, SILVERMOON_TASK_ID, SILVERMOON_STAGE_ID } = process.env;
 const worker = (command, ...args) => [
@@ -306,6 +310,23 @@ if (SILVERMOON_ACTION === "propose" && SILVERMOON_ROLE === "dev") {
 }
 if (SILVERMOON_ACTION !== "review" || SILVERMOON_ROLE !== "arch")
   throw new Error("Unexpected dispatch");
+if (${integrationOnly}) {
+  const { dispatchId, session } = JSON.parse(readFileSync(0, "utf8"));
+  const emit = (fields) => writeFileSync(4, JSON.stringify({ v: 1, dispatchId, ...fields }) + "\\n");
+  if (session.mode === "resume" && existsSync(${JSON.stringify(retryMode)})) {
+    if (readFileSync(${JSON.stringify(retryMode)}, "utf8") === "revoke")
+      execFileSync(process.execPath, [
+        process.env.IPAB_CLI_ENTRY, "trust", "revoke", ${JSON.stringify(cid)}, "--json",
+      ]);
+    emit({ kind: "error", code: "overflow", beforeWork: true });
+    process.exit(1);
+  }
+  emit({
+    kind: "session",
+    state: session.mode === "resume" ? "resumed" : "created",
+    sessionId: session.sessionId ?? randomUUID(),
+  });
+}
 const task = call("show-task").task;
 const stage = task.stages.find(({ stageId }) => stageId === SILVERMOON_STAGE_ID);
 const reviewed = stage.proposals.find(({ proposalId }) => proposalId === stage.currentProposalId);
@@ -327,7 +348,13 @@ if (approval.status === null || (approval.status === 0) === revoke)
   await writeFile(
     join(home, "config.json"),
     JSON.stringify({
-      adapters: { fixture: { executable: process.execPath, args: [adapter] } },
+      adapters: {
+        fixture: {
+          executable: process.execPath,
+          args: [adapter],
+          ...(integrationOnly && { sessionProtocol: 1 }),
+        },
+      },
     }),
   );
   const env = Object.fromEntries(
@@ -449,7 +476,7 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(finished.payload.gateDigest, result.identity.gateDigest);
     return result;
   };
-  if (!reviewOnly) {
+  if (!reviewOnly && !integrationOnly) {
     await takeOne();
     assert.equal(status(), "checking");
     const first = { proposalId: stage().currentProposalId };
@@ -587,14 +614,62 @@ await runRunnerCli(process.argv.slice(2), {
       "Delayed locked workspace: fresh Trust denied release; zero old-ticket starts or reservations.",
     );
   }
+  let milestone;
+  if (integrationOnly) {
+    const { id } = await createTask({
+      ledgerDir,
+      title: "Review prerequisite",
+      activate: true,
+      towerJson: {
+        stages: [
+          { id: "release", proposer: "pm", approvers: [] },
+          { id: "accept", proposer: "pm", approvers: [] },
+        ],
+      },
+    });
+    milestone = {
+      ledgerDir,
+      taskId: id,
+      stageId: "release",
+      role: "pm",
+      fromDir: draft,
+    };
+  }
   const third = await proposal();
+  if (milestone) {
+    await setTaskDeps({
+      ledgerDir,
+      taskId,
+      at: stageId,
+      add: [`${milestone.taskId}:${milestone.stageId}`],
+    });
+    const beforeWait = readEventsAfter(ledgerDir, 0).at(-1).seq;
+    assert.deepEqual((await takeOne()).dispatches, []);
+    expectStatus("checking");
+    assert.deepEqual(readEventsAfter(ledgerDir, beforeWait), []);
+    await proposeStage(milestone);
+  }
   await takeOne();
   expectStatus("proposed");
   assert.equal(existsSync(launchMarker), false);
+  if (milestone) {
+    await reopenStage({ ...milestone, reason: "Reopen fixture prerequisite." });
+    assert.deepEqual((await takeOne()).dispatches, []);
+    assert.equal(existsSync(launchMarker), false);
+    assertWorktreeIdle(ledgerDir, taskId);
+    await proposeStage(milestone);
+    assert.equal(
+      loadLedgerState(ledgerDir).tasks.get(milestone.taskId).status,
+      "active",
+    );
+    console.log(
+      "Stage dependency held formal Check and reviewer release independently; valid milestone consensus released each while the prerequisite task remained active.",
+    );
+  }
   await takeOne();
   assert.equal(await readFile(launchMarker, "utf8"), stageId);
   assert.equal(status(), "approved");
-  if (!reviewOnly)
+  if (!reviewOnly && !integrationOnly)
     console.log(
       "Real Runner: advisory PASS did not replace a formal FAIL; formal PASS was retained; in-flight revoke blocked Worker approval; re-approve did not unblock; reopen retested and released a real Worker review.",
     );
@@ -602,7 +677,6 @@ await runRunnerCli(process.argv.slice(2), {
     console.log(
       "Reopened proposal with fresh Trust launched and approved normally.",
     );
-  const before = loadLedgerState(ledgerDir).tasks.get(taskId);
   const resultCid = stage().proposals.find(
     ({ proposalId }) => proposalId === third.proposalId,
   ).check.results[0].resultCid;
@@ -621,7 +695,54 @@ await runRunnerCli(process.argv.slice(2), {
     checkDigest(resultBefore.trust),
   );
   await rm(launchMarker);
-  if (!reviewOnly) {
+  if (integrationOnly) {
+    const redo = async () => {
+      await reopenStage({
+        ledgerDir,
+        taskId,
+        stageId,
+        reason: "Exercise gated review retry.",
+      });
+      await proposal();
+      const [check] = (await takeOne()).dispatches;
+      assert.equal(check.outcome, "PASS");
+      assert.equal(Object.hasOwn(check, "attempts"), false);
+      expectStatus("proposed");
+    };
+    await redo();
+    await writeFile(retryMode, "allow");
+    const [healthy] = (await takeOne()).dispatches;
+    assert.equal(healthy.outcome, "completed");
+    assert.equal(healthy.resumeAttempted, true);
+    assert.deepEqual(
+      healthy.attempts.map(({ outcome }) => outcome),
+      ["session-error", "exited"],
+    );
+    expectStatus("approved");
+    await rm(launchMarker);
+    await redo();
+    await writeFile(retryMode, "revoke");
+    const beforeRetry = readEventsAfter(ledgerDir, 0).at(-1).seq;
+    const [denied] = (await takeOne()).dispatches;
+    assert.equal(denied.resumeAttempted, true);
+    assert.equal(denied.attempts.length, 1);
+    expectStatus("blocked");
+    assert.equal(existsSync(launchMarker), false);
+    assertWorktreeIdle(ledgerDir, taskId);
+    assert.deepEqual(
+      readEventsAfter(ledgerDir, beforeRetry).map(({ type }) => type),
+      ["check.authorizationLost"],
+    );
+    console.log(
+      "Gated session retry: healthy pre-work overflow retried once; revocation blocked the replacement with zero approval or worktree reservation.",
+    );
+    await cli("trust", "approve", cid);
+    await rm(retryMode);
+    await redo();
+    await takeOne();
+    expectStatus("approved");
+  }
+  if (!reviewOnly && !integrationOnly) {
     await proveFormalTrustRaces({
       adapter: "fixture",
       cid,
@@ -635,6 +756,7 @@ await runRunnerCli(process.argv.slice(2), {
     });
     await proveFormalInputErrors({ cid, env, home, repo, root });
   }
+  const before = loadLedgerState(ledgerDir).tasks.get(taskId);
   const archive = join(root, "check-fixture.tar.gz");
   await silvermoon(
     "archive-project",
@@ -1640,6 +1762,7 @@ try {
   const roots = {};
   for (const name of supplementalOnly ||
   reviewOnly ||
+  integrationOnly ||
   process.argv.includes("--tower-only")
     ? ["C"]
     : ["A", "B", "C", "X"]) {
@@ -1666,7 +1789,11 @@ try {
     };
     await cli("trust", "approve", roots.C);
     await proveFormalInputErrors({ cid: roots.C, env, home, repo, root });
-  } else if (reviewOnly || process.argv.includes("--tower-only")) {
+  } else if (
+    reviewOnly ||
+    integrationOnly ||
+    process.argv.includes("--tower-only")
+  ) {
     await cli("trust", "approve", roots.C);
     await runRealTower(roots.C);
   } else {

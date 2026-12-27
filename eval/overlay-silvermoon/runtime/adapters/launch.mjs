@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { statSync, writeSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
 function advertisedFlags(result, structured) {
   if (result.status !== 0 || !structured.length) return [];
@@ -33,7 +34,17 @@ function advertisedFlags(result, structured) {
 
 export function launchHarness(
   name,
-  { cwd, model, args, stdinArgs, prompt, structured = [], helpArgs = [] },
+  {
+    cwd,
+    model,
+    args,
+    stdinArgs,
+    prompt,
+    structured = [],
+    helpArgs = [],
+    executable,
+    onOutputLine,
+  },
 ) {
   const modelArgs = model ? ["--model", model] : [];
   const acknowledge = process.env.SILVERMOON_LAUNCH_RECEIPT === "1";
@@ -42,9 +53,28 @@ export function launchHarness(
     new Promise((done) => {
       const child = spawn(executable, argv, {
         cwd,
-        stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
+        stdio: [
+          input === undefined ? "inherit" : "pipe",
+          onOutputLine ? "pipe" : "inherit",
+          "inherit",
+        ],
         windowsVerbatimArguments,
       });
+      if (onOutputLine) {
+        child.stdout.pipe(process.stdout, { end: false });
+        const lines = createInterface({
+          input: child.stdout,
+          crlfDelay: Infinity,
+        });
+        lines.on("line", (line) => {
+          try {
+            onOutputLine(line);
+          } catch (err) {
+            error ??= err;
+            child.kill();
+          }
+        });
+      }
       let error;
       child.once("error", (err) => {
         error = err;
@@ -64,6 +94,10 @@ export function launchHarness(
       child.once("close", (status, signal) => done({ status, signal, error }));
     });
   const probeOptions = { cwd, encoding: "utf8", input: "", timeout: 5000 };
+  if (executable)
+    return run(executable, [...stdinArgs, ...structured, ...modelArgs], {
+      input: prompt,
+    });
   const help = spawnSync(name, [...helpArgs, "--help"], probeOptions);
   const nativeFlags = advertisedFlags(help, structured);
   if (process.platform !== "win32" || help.error?.code !== "ENOENT") {

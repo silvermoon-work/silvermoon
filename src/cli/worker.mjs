@@ -14,6 +14,7 @@ import {
   getFlagString,
   getStrictOptionalString,
   handleCliError,
+  inspectRunner,
   loadLedgerState,
   parseArgs,
   planTextInputs,
@@ -29,12 +30,15 @@ import {
   resolveLedgerDir,
   selectListedTasks,
   setStageApprovers,
+  taskWaitView,
   updateWiki,
   validateRoleId,
   effectiveChecks,
   describeCheckAdditions,
+  validateWaitFlags,
 } from "../lib/core.mjs";
 import { getStageRecoveryOptions } from "./stage-recovery.mjs";
+import { cliGateScope, formatWaitTask } from "./status-view.mjs";
 
 function printHelp() {
   console.log(`Silvermoon Worker CLI (Perspective-Isolated Role Entrypoint)
@@ -46,7 +50,7 @@ Usage:
 
 Commands:
   Task Creation (backlog only):
-    create-task     --title <text> [--kind <k>] [--description <file|->] [--parent <id>] [--no-blocks-parent]
+    create-task     --title <text> [--kind <k>] [--description <file|->]
                     [--depends-on <id>]... [--related <id>]... [--tags <tag>]...
 
   Monotonic Tower Tightening:
@@ -76,7 +80,7 @@ Commands:
     prepare-wiki-draft [--draft-dir <dir>]
                        Edit only affected pages in the isolated draft, not shared Wiki.
     update-wiki        --from <draftDir> --expected-cid <cid> [--summary <text>]
-    list-tasks         [--kind <k>] [--parent <id>] [--status backlog|active|completed|closed] [--incomplete]
+    list-tasks         [--kind <k>] [--status backlog|active|completed|closed] [--blocked] [--incomplete]
                        [--priority <level>]
                        [--workspace <path>] [--tag <tag>] [--json]
     show-task          --task <id>
@@ -196,7 +200,7 @@ function readDispatchPreconditionsStrict(flags, { requireManual = true } = {}) {
   return null;
 }
 
-function formatTask(task) {
+function formatTask(task, state, gateScope) {
   return {
     id: task.id,
     title: task.title,
@@ -204,11 +208,9 @@ function formatTask(task) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    status: task.status,
+    ...taskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
-    parentId: task.parentId,
     blocksParent: task.blocksParent,
-    dependsOn: task.dependsOn,
     relatedTo: task.relatedTo,
     workspace: task.workspace,
     ...(task.params !== undefined
@@ -264,6 +266,7 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
       );
     if (Object.hasOwn(flags, "params"))
       throw new Error("Only the Master may bind task parameters.");
+    validateWaitFlags(flags);
     const lists = readRepeatableOptions("worker", command, flags, args);
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
@@ -317,8 +320,6 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
           kind: getFlagString(flags, "kind", "bug"),
           tags: lists.tags,
           description: textInputs.description ?? "",
-          parentId: getFlagString(flags, "parent"),
-          blocksParent: !flags["no-blocks-parent"],
           dependsOn: lists["depends-on"],
           relatedTo: lists.related,
           activate: false,
@@ -525,10 +526,19 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
 
       case "list-tasks": {
         const state = loadLedgerState(ledgerDir);
-        const tasks = selectListedTasks(state.tasks.values(), flags).map(
-          formatTask,
+        const gateScope = cliGateScope(
+          flags,
+          inspectRunner(ledgerDir, state.runner),
         );
-        printOutput(flags, { ok: true, tasks });
+        const tasks = selectListedTasks(state.tasks.values(), flags)
+          .map((task) => formatTask(task, state, gateScope))
+          .filter((task) => !flags.blocked || task.blocked);
+        printOutput(
+          flags,
+          { ok: true, tasks },
+          ({ tasks }) =>
+            tasks.map(formatWaitTask).join("\n") || "No matching tasks.",
+        );
         break;
       }
 
@@ -538,7 +548,14 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
         const state = loadLedgerState(ledgerDir);
         const task = state.tasks.get(String(taskId));
         if (!task) throw new Error(`Unknown task "${taskId}".`);
-        printOutput(flags, { ok: true, task: formatTask(task) });
+        const gateScope = cliGateScope(
+          flags,
+          inspectRunner(ledgerDir, state.runner),
+        );
+        printOutput(flags, {
+          ok: true,
+          task: formatTask(task, state, gateScope),
+        });
         break;
       }
 

@@ -309,5 +309,11 @@ export function collectUsage(
     (adapter === "codex" || (adapter === "copilot" && !terminalReply))
   )
     diagnose(lastAgentMessage);
-  return { ...part, diagnostic: { stale, blocked } };
+  return {
+    ...part,
+    // Keep evidence of a report even when conflicting values normalize to unknown.
+    modelUsageReported:
+      finals.length > 0 || updates.length > 0 || turns.size > 0,
+    diagnostic: { stale, blocked },
+  };
 }

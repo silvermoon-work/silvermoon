@@ -43,6 +43,11 @@ import {
   writeBundleManifest,
 } from "./bundle.mjs";
 import { recommendModel, readUserConfig } from "./config.mjs";
+import {
+  edgeKey,
+  sortDependencies,
+  wholeTaskDependencies,
+} from "./dependency-graph.mjs";
 import { assertDispatchSource } from "./dispatch-source.mjs";
 import {
   assertActiveDispatch,
@@ -73,13 +78,11 @@ import {
   validateTaskPriority,
 } from "./task-priority.mjs";
 import {
-  assertDependencyTargets,
+  assertStageDependencies,
   assertTaskNotClosed,
   currentStageIndex,
   currentWorkerAction,
-  getBlockingChildren,
-  getEffectiveWaitStageIndex,
-  getIncompleteDependencies,
+  evaluateDependencies,
   getMaxRelevantDirectiveSeq,
   getNearestActiveUpstreamConsensusId,
   getRetirableDirective,
@@ -94,40 +97,16 @@ import {
   validateTaskPriorityChange,
 } from "./tower.mjs";
 import {
-  detectJointDependencyCycle,
+  assertNoLegacyWaitFields,
   extractAssetReferences,
   normalizeStageSpec,
   normalizeTaskTags,
   normalizeTowerSpec,
   normalizeWorkspaceSpec,
   validateRoleId,
+  validateStageId,
   validateTowerSpec,
 } from "./validate.mjs";
-
-function assertWaitForChildrenGate(state, task, stageIdx) {
-  const blockingChildren = getBlockingChildren(state._raw, task.id);
-  if (blockingChildren.length === 0) return;
-  const gateIdx = getEffectiveWaitStageIndex(task);
-  if (stageIdx !== gateIdx) return;
-
-  const incomplete = blockingChildren.filter(
-    (c) => !isTerminalStatus(c.status),
-  );
-  if (incomplete.length > 0) {
-    throw makeError(
-      "CHILDREN_INCOMPLETE",
-      `Stage "${task.tower.stages[stageIdx].stageId}" on task ${task.id} is gated by waitForChildren; incomplete blocking children: ${incomplete.map((c) => `${c.id}(${c.status})`).join(", ")}.`,
-      {
-        taskId: task.id,
-        stageId: task.tower.stages[stageIdx].stageId,
-        incompleteChildren: incomplete.map((c) => ({
-          id: c.id,
-          status: c.status,
-        })),
-      },
-    );
-  }
-}
 
 function resolveValidatedAckDirectiveSeq(
   state,
@@ -194,19 +173,6 @@ function resolveValidatedAckDirectiveSeq(
     );
   }
   return num;
-}
-
-function assertDependenciesSettled(state, task, isDispatch = false) {
-  const incomplete = getIncompleteDependencies(state, task).map(
-    (id) => `${id}(${state.tasks.get(id)?.status ?? "missing"})`,
-  );
-  if (incomplete.length > 0) {
-    throw makeError(
-      isDispatch ? "STALE_DISPATCH" : "DEPENDENCIES_INCOMPLETE",
-      `Task ${task.id} cannot submit stage transitions while dependsOn tasks are incomplete: ${incomplete.join(", ")}.`,
-      { taskId: task.id, incompleteDeps: incomplete },
-    );
-  }
 }
 
 const REQUIRED_DISPATCH_KEYS = [
@@ -548,7 +514,7 @@ async function initializeProject({ ledgerDir, slug, goal }) {
       {
         type: "project.initialized",
         actor: "silvermoon",
-        payload: { slug, goal, wikiCid: wikiObj.cid },
+        payload: { slug, goal, wikiCid: wikiObj.cid, waitModel: 2 },
       },
     ],
   }));
@@ -1207,8 +1173,6 @@ async function createTaskImpl({
   description = "",
   tags = [],
   priority,
-  parentId = null,
-  blocksParent = true,
   dependsOn = [],
   relatedTo = [],
   templateId = null,
@@ -1216,9 +1180,10 @@ async function createTaskImpl({
   params,
   workspace = null,
   activate = false,
-  reopenParent = false,
   dispatchPreconditions = null,
+  ...options
 }) {
+  assertNoLegacyWaitFields(options);
   const absLedger = resolve(ledgerDir);
   if (!title || !String(title).trim()) {
     throw new Error("create-task requires --title.");
@@ -1236,31 +1201,6 @@ async function createTaskImpl({
   const { events, result } = await transact(absLedger, async (state) => {
     assertDispatchSource(state, dispatchPreconditions);
     const id = String(state.nextTaskSeq);
-
-    if (parentId !== null) {
-      const parent = state.tasks.get(String(parentId));
-      if (!parent) {
-        throw new Error(`Unknown parent task "${parentId}".`);
-      }
-      if (blocksParent !== false) {
-        assertTaskNotClosed(parent);
-        const gateIdx = getEffectiveWaitStageIndex(parent);
-        const gateHasConsensus =
-          gateIdx >= 0 &&
-          parent.tower &&
-          parent.tower.stages[gateIdx].currentConsensusId !== null;
-        if (
-          (parent.status === "completed" || gateHasConsensus) &&
-          !reopenParent
-        ) {
-          throw makeError(
-            "REOPEN_PARENT_REQUIRED",
-            `Parent task ${parent.id} is already completed or its waitForChildren gate has consensus. Pass --reopen-parent to add a blocking child.`,
-            { parentId: parent.id },
-          );
-        }
-      }
-    }
 
     for (const dep of dependsOn) {
       if (!state.tasks.has(String(dep))) {
@@ -1292,24 +1232,6 @@ async function createTaskImpl({
       assertWorkspaceReadyForActivation(resolvedWs);
     }
 
-    const candidateTask = {
-      id,
-      parentId: parentId ? String(parentId) : null,
-      blocksParent: parentId ? blocksParent !== false : false,
-      dependsOn: dependsOn.map(String),
-    };
-    const cycleCheck = detectJointDependencyCycle([
-      ...state.tasks.values(),
-      candidateTask,
-    ]);
-    if (cycleCheck.hasCycle) {
-      throw makeError(
-        "DEPENDENCY_CYCLE",
-        `Joint dependency cycle detected (dependsOn + blocksParent): ${cycleCheck.cycle.join(" -> ")}`,
-        { cycle: cycleCheck.cycle },
-      );
-    }
-
     return {
       events: [
         {
@@ -1322,9 +1244,9 @@ async function createTaskImpl({
             description,
             tags: initialTags,
             ...(priority === undefined ? {} : { priority }),
-            parentId: candidateTask.parentId,
-            blocksParent: candidateTask.blocksParent,
-            dependsOn: candidateTask.dependsOn,
+            dependencies: wholeTaskDependencies([
+              ...new Set(dependsOn.map(String)),
+            ]),
             relatedTo: relatedTo.map(String),
             status: effectiveActivate ? "active" : "backlog",
             workspace: resolvedWs,
@@ -1350,7 +1272,6 @@ async function createTaskImpl({
     id: result.id,
     title: result.title,
     kind,
-    parentId,
     description,
   });
 
@@ -1433,20 +1354,33 @@ export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
 export async function setTaskDeps({
   ledgerDir,
   taskId,
+  at = null,
   add = [],
   remove = [],
   clear = false,
 }) {
-  for (const [option, ids] of [
-    ["--add", add],
-    ["--remove", remove],
-  ]) {
-    if (!Array.isArray(ids) || ![...ids].every(isCanonicalTaskId)) {
-      throw new Error(
-        `${option} requires one positive decimal task ID per occurrence.`,
-      );
-    }
-  }
+  if (at !== null) validateStageId(at);
+  const parse = (values, option) =>
+    new Map(
+      values.map((value) => {
+        const [target, stageId = null, ...extra] =
+          typeof value === "string" ? value.split(":") : [];
+        if (
+          !isCanonicalTaskId(target) ||
+          extra.length ||
+          (at === null && stageId !== null)
+        )
+          throw makeError(
+            "INVALID_ARGUMENT",
+            `${option} expects one task ID per occurrence, or task:stage with --at.`,
+          );
+        if (stageId !== null) validateStageId(stageId);
+        const edge = { at, taskId: target, stageId };
+        return [edgeKey(edge), edge];
+      }),
+    );
+  const additions = parse(add, "--add");
+  const removals = parse(remove, "--remove");
   if (typeof clear !== "boolean") throw new Error("--clear must be a boolean.");
   if (clear && (add.length || remove.length)) {
     throw new Error("--clear cannot be combined with --add or --remove.");
@@ -1454,35 +1388,65 @@ export async function setTaskDeps({
   if (!clear && !add.length && !remove.length) {
     throw new Error("set-task-deps requires --add, --remove, or --clear.");
   }
-  const removals = new Set(remove);
-  const conflict = add.find((id) => removals.has(id));
+  const conflict = [...additions.keys()].find((key) => removals.has(key));
   if (conflict)
     throw new Error(`Cannot add and remove dependency "${conflict}".`);
 
   const { events, state } = await transact(ledgerDir, (current) => {
     const task = requireEditableDependencyTask(current, taskId);
-    assertDependencyTargets(current, taskId, new Set([...add, ...remove]));
-    const existing = new Set(task.dependsOn);
-    const dependsOn = clear
-      ? []
-      : [
-          ...new Set([
-            ...task.dependsOn.filter((id) => !removals.has(id)),
-            ...add,
-          ]),
-        ];
     if (
-      existing.size === dependsOn.length &&
-      dependsOn.every((id) => existing.has(id))
+      at !== null &&
+      !task.tower?.stages.some(
+        (stage) => stage.stageId === at && !stage.skipped,
+      )
+    ) {
+      throw makeError(
+        "INVALID_DEPENDENCY",
+        `Unknown dependency gate ${taskId}:${at}.`,
+      );
+    }
+    for (const { taskId: targetId, stageId } of [
+      ...additions.values(),
+      ...removals.values(),
+    ]) {
+      const target = current.tasks.get(targetId);
+      if (!target)
+        throw makeError(
+          "INVALID_DEPENDENCY",
+          `Unknown dependency task "${targetId}".`,
+        );
+      if (
+        stageId !== null &&
+        !target.tower?.stages.some(
+          (stage) => stage.stageId === stageId && !stage.skipped,
+        )
+      )
+        throw makeError(
+          "INVALID_DEPENDENCY",
+          `Unknown dependency target ${targetId}:${stageId}.`,
+        );
+    }
+    const existing = new Set(task.dependencies.map(edgeKey));
+    const next = new Map(
+      task.dependencies
+        .filter((edge) =>
+          clear ? edge.at !== at : !removals.has(edgeKey(edge)),
+        )
+        .map((edge) => [edgeKey(edge), edge]),
+    );
+    for (const [key, edge] of additions) next.set(key, edge);
+    if (
+      existing.size === next.size &&
+      [...next.keys()].every((key) => existing.has(key))
     ) {
       return { events: [] };
     }
     return {
       events: [
         {
-          type: "task.dependencies.updated",
+          type: "task.waits.updated",
           actor: "silvermoon",
-          payload: { taskId, dependsOn },
+          payload: { taskId, dependencies: sortDependencies(next.values()) },
         },
       ],
     };
@@ -1491,6 +1455,8 @@ export async function setTaskDeps({
     ok: true,
     taskId,
     dependsOn: state.tasks.get(taskId).dependsOn,
+    dependencies: state.tasks.get(taskId).dependencies,
+    dispatchEpoch: state.tasks.get(taskId).dispatchEpoch,
     changed: events.length > 0,
     seq: events[0]?.seq ?? null,
   };
@@ -1704,7 +1670,6 @@ export async function activateTask({
             approvers: s.approvers,
             allowSelfReview: s.allowSelfReview,
             skipped: s.skipped,
-            waitForChildren: s.waitForChildren,
             propose: s.propose,
             review: s.review,
             checks: s.checks,
@@ -1728,15 +1693,6 @@ export async function activateTask({
         actor: "silvermoon",
         payload: { taskId: task.id, workspace: effectiveWs },
       });
-    }
-
-    const cycleCheck = detectJointDependencyCycle(st.tasks.values());
-    if (cycleCheck.hasCycle) {
-      throw makeError(
-        "DEPENDENCY_CYCLE",
-        `Joint dependency cycle detected: ${cycleCheck.cycle.join(" -> ")}`,
-        { cycle: cycleCheck.cycle },
-      );
     }
 
     batch.push({
@@ -1802,12 +1758,26 @@ export async function closeTask({ ledgerDir, taskId, resolution, reason }) {
     ],
   }));
   const task = state.tasks.get(id);
+  const affectedDependencies = [];
+  for (const [taskId, edges] of state._raw.waiters.get(id) ?? []) {
+    const waiter = state.tasks.get(taskId);
+    if (isTerminalStatus(waiter.status)) continue;
+    const unreachable = evaluateDependencies(state._raw, waiter).filter(
+      (edge) =>
+        edge.taskId === id &&
+        edge.reasonCode === "closed-without-consensus" &&
+        edge.scope !== "passed",
+    );
+    if (edges.length && unreachable.length)
+      affectedDependencies.push({ taskId, dependencies: unreachable });
+  }
   return {
     taskId: id,
     status: task.status,
     dispatchEpoch: task.dispatchEpoch,
     seq: events[0].seq,
     closure: task.closure,
+    affectedDependencies,
   };
 }
 
@@ -1935,7 +1905,6 @@ function taskStagesToSpec(task) {
     approvers: [...s.approvers],
     allowSelfReview: s.allowSelfReview,
     skipped: s.skipped,
-    waitForChildren: s.waitForChildren,
     propose: s.propose,
     review: s.review,
   }));
@@ -2074,7 +2043,7 @@ export async function setStageApprovers({
       throw error;
     }
 
-    // If reducing approvers would auto-reach consensus on a waitForChildren stage, enforce gate!
+    // An approval policy change may create consensus without another review.
     if (stage.currentProposalId !== null) {
       const propReviews = stage.reviews.filter(
         (r) => r.proposalId === stage.currentProposalId,
@@ -2088,7 +2057,7 @@ export async function setStageApprovers({
           ),
         );
       if (wouldAutoConsensus) {
-        assertWaitForChildrenGate(st, task, idx);
+        assertStageDependencies(st._raw, task, stage.stageId);
       }
     }
 
@@ -2366,7 +2335,13 @@ export async function updateStage({
 // 6. SubmitProposal
 // ============================================================================
 
-function assertStageDispatchAvailable(ledgerDir, task, pre) {
+function assertStageDispatchAvailable(ledgerDir, state, task, stageId, pre) {
+  if (state.waitModel === 2 && task.stageBlock?.stageId === stageId) {
+    throw makeError(
+      pre ? "STALE_DISPATCH" : "STAGE_BLOCKED",
+      `Task ${task.id} stage "${stageId}" is blocked. Use reopen-stage before submitting.`,
+    );
+  }
   if (!pre) return;
   if (
     task.stageBlock?.dispatchId === pre.dispatchId ||
@@ -2410,9 +2385,23 @@ function assertCurrentWorkerDispatch(state, pre) {
     pre.role,
     pre,
   );
-  assertDependenciesSettled(state, task, true);
-  assertWaitForChildrenGate(state, task, idx);
+  assertStageDependencies(state._raw, task, stage.stageId, true);
   return { task, idx, stage };
+}
+
+// Caller holds the ledger lock through starting the replacement process.
+export function canRetryWorkerDispatch(ledgerDir, state, pre) {
+  if (state.runner.paused || state.latestSeq !== pre.dispatchStartSeq)
+    return false;
+  try {
+    assertActiveDispatch(ledgerDir, state, pre.taskId, pre);
+    assertCurrentWorkerDispatch(state, pre);
+    return true;
+  } catch (error) {
+    if (["STALE_DISPATCH", "CHILDREN_INCOMPLETE"].includes(error.code))
+      return false;
+    throw error;
+  }
 }
 
 const STAGE_RESULTS = ["stage.proposed", "stage.approved", "stage.rejected"];
@@ -2574,7 +2563,11 @@ export async function reopenStage({ ledgerDir, taskId, stageId, reason }) {
     throw makeError("INVALID_ARGUMENT", "Invalid task ID.");
   const { events, state, result } = await transact(ledgerDir, (st) => {
     const task = st.tasks.get(taskId);
-    const { index, ...references } = stageReopenInfo(task, stageId);
+    const { index, ...references } = stageReopenInfo(
+      task,
+      stageId,
+      st.waitModel,
+    );
     return {
       events: [
         {
@@ -3034,10 +3027,19 @@ async function proposeStageImpl({
         role,
         dispatchPreconditions,
       );
-      assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
-
-      // Re-check all dependsOn tasks are completed inside the transaction
-      assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+      assertStageDispatchAvailable(
+        absLedger,
+        st,
+        task,
+        stageId,
+        dispatchPreconditions,
+      );
+      assertStageDependencies(
+        st._raw,
+        task,
+        stageId,
+        Boolean(dispatchPreconditions),
+      );
 
       // Check upstream consensus
       for (let i = idx - 1; i >= 0; i -= 1) {
@@ -3052,8 +3054,6 @@ async function proposeStageImpl({
         }
       }
 
-      // Check waitForChildren gate (covers both propose and zero-approver auto-consensus)
-      assertWaitForChildrenGate(st, task, idx);
       const block = additionBlock(
         absLedger,
         st,
@@ -3241,9 +3241,20 @@ export async function approveStage({
       approver,
       dispatchPreconditions,
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions,
+    );
 
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+    assertStageDependencies(
+      st._raw,
+      task,
+      stageId,
+      Boolean(dispatchPreconditions),
+    );
 
     if (stage.currentProposalId === null) {
       throw makeError(
@@ -3274,11 +3285,8 @@ export async function approveStage({
       );
     }
 
-    // Enforce waitForChildren gate on approval & potential completion
-    assertWaitForChildrenGate(st, task, idx);
     const block = additionBlock(absLedger, st, dispatchPreconditions, addition);
     if (block) return block;
-
     const effectiveAck = resolveValidatedAckDirectiveSeq(
       st,
       task.id,
@@ -3404,9 +3412,20 @@ export async function rejectStage({
       approver,
       dispatchPreconditions,
     );
-    assertStageDispatchAvailable(absLedger, task, dispatchPreconditions);
+    assertStageDispatchAvailable(
+      absLedger,
+      st,
+      task,
+      stageId,
+      dispatchPreconditions,
+    );
 
-    assertDependenciesSettled(st, task, Boolean(dispatchPreconditions));
+    assertStageDependencies(
+      st._raw,
+      task,
+      stageId,
+      Boolean(dispatchPreconditions),
+    );
 
     if (stage.currentProposalId === null) {
       throw makeError(

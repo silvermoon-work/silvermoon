@@ -22,6 +22,7 @@ import {
   addDirective,
   createTask,
   closeTask,
+  getCurrentSegmentPath,
   importPreset,
   initProject,
   isLedgerInitialized,
@@ -133,6 +134,114 @@ test("archive --keep-source and restore preserve dependency update events and th
   assert.deepEqual(
     loadLedgerState(restored.ledgerDir).tasks.get(source.id).dependsOn,
     [dependency.id],
+  );
+});
+
+test("legacy waits and accepted objects survive a restore, explicit cutover and second restore", async (t) => {
+  const f = await fixture(t);
+  await importPreset({
+    ledgerDir: f.ledger,
+    presetRef: fileURLToPath(
+      new URL("../presets/software-dev", import.meta.url),
+    ),
+  });
+  const stage = (id) => ({ id, proposer: "pm", approvers: [] });
+  const parent = await createTask({
+    ledgerDir: f.ledger,
+    title: "Legacy acceptance",
+    activate: true,
+    towerJson: { stages: [stage("work"), stage("accept")] },
+  });
+  const child = await createTask({
+    ledgerDir: f.ledger,
+    title: "Blocking prerequisite",
+  });
+  const related = await createTask({
+    ledgerDir: f.ledger,
+    title: "Display-only relationship",
+  });
+  const fromDir = join(f.root, "evidence");
+  mkdirSync(fromDir);
+  writeFileSync(join(fromDir, "index.md"), "# Accepted evidence\n");
+  const proposal = await proposeStage({
+    ledgerDir: f.ledger,
+    taskId: parent.id,
+    stageId: "work",
+    role: "pm",
+    fromDir,
+  });
+  const prefix = readEvents(f.ledger);
+  delete prefix[0].payload.waitModel;
+  for (const { type, payload } of prefix) {
+    if (type !== "task.created") continue;
+    payload.dependsOn = [];
+    delete payload.dependencies;
+    if (payload.id === parent.id)
+      payload.towerSpec.stages[1].waitForChildren = true;
+    else {
+      payload.parentId = parent.id;
+      payload.blocksParent = payload.id === child.id;
+    }
+  }
+  const bytes = prefix.map((event) => `${JSON.stringify(event)}\n`).join("");
+  writeFileSync(getCurrentSegmentPath(f.ledger), bytes);
+  const archived = f.archive(["--keep-source"]);
+  assert.equal(archived.exit, 0, JSON.stringify(archived));
+  const replica = f.restore(archived.archivePath, ["--slug", "cutover-copy"]);
+  assert.equal(replica.exit, 0, JSON.stringify(replica));
+  assert.equal(
+    readFileSync(getCurrentSegmentPath(replica.ledgerDir), "utf8"),
+    bytes,
+  );
+  assert.equal(loadLedgerState(replica.ledgerDir).waitModel, 1);
+
+  const migrate = (...args) =>
+    json(f.call, [
+      "migrate-dependencies",
+      "--project",
+      "cutover-copy",
+      ...args,
+    ]);
+  const dry = migrate("--dry-run");
+  assert.equal(dry.exit, 0, JSON.stringify(dry));
+  assert.equal(dry.latestSeq, prefix.length);
+  const switched = migrate("--expected-seq", String(dry.latestSeq));
+  assert.equal(switched.exit, 0, JSON.stringify(switched));
+  assert.equal(switched.waitModel, 2);
+  assert.equal(switched.latestSeq, prefix.length + 1);
+  assert.equal(readFileSync(getCurrentSegmentPath(f.ledger), "utf8"), bytes);
+  const migratedArchive = json(f.call, [
+    "archive-project",
+    "--project",
+    "cutover-copy",
+    "--keep-source",
+  ]);
+  assert.equal(migratedArchive.exit, 0, JSON.stringify(migratedArchive));
+  const restored = f.restore(migratedArchive.archivePath, [
+    "--slug",
+    "cutover-verified",
+  ]);
+  assert.equal(restored.exit, 0, JSON.stringify(restored));
+  const events = readEvents(restored.ledgerDir);
+  assert.deepEqual(events.slice(0, -1), prefix);
+  assert.equal(events.at(-1).type, "project.waits.migrated");
+  const state = loadLedgerState(restored.ledgerDir);
+  const task = state.tasks.get(parent.id);
+  assert.equal(state.waitModel, 2);
+  assert.deepEqual(task.dependencies, [
+    { at: "accept", taskId: child.id, stageId: null },
+  ]);
+  assert.equal(task.tower.stages[0].currentConsensusId, proposal.proposalId);
+  assert.ok(!state.tasks.get(related.id).parentId);
+  assert.equal(
+    readFileSync(
+      join(
+        await resolveObject(restored.ledgerDir, proposal.artifactCid),
+        "index.md",
+      ),
+      "utf8",
+    ),
+    "# Accepted evidence\n",
   );
 });
 

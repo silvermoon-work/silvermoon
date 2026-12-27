@@ -337,7 +337,6 @@ describe("Task priority event sourcing and planning", () => {
       deliverable: "later",
       proposer: "pm",
       approvers: ["qa", "arch"],
-      waitForChildren: true,
     };
     const earlier = await add("Normal");
     const two = await add("High two", "high");
@@ -345,7 +344,13 @@ describe("Task priority event sourcing and planning", () => {
     const parent = await add("Urgent parent", "urgent", {
       towerJson: tower([], [later]),
     });
-    const child = await f.add("Blocking child", { parentId: parent.id });
+    const child = await f.add("Acceptance prerequisite");
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "later",
+      add: [child.id],
+    });
     const gate = await add("Urgent human gate", "urgent", {
       towerJson: tower(["user"]),
     });
@@ -481,8 +486,8 @@ describe("Task priority event sourcing and planning", () => {
   });
 });
 
-describe("task.dependencies.updated persistence and replay", () => {
-  it("appends only changed after-images and preserves legacy replay and snapshot equivalence", async () => {
+describe("task.waits.updated persistence and replay", () => {
+  it("appends only changed after-images and preserves snapshot equivalence", async () => {
     const ledgerDir = join(tmpRoot, "dependency-replay");
     await initProject({ ledgerDir, slug: "dependency-replay", goal: "test" });
     await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot });
@@ -500,20 +505,24 @@ describe("task.dependencies.updated persistence and replay", () => {
       },
     });
     const prefix = readEvents(ledgerDir);
-    const legacy = reduceEvents(prefix);
-    assert.deepEqual(legacy.tasks.get(task.id).dependsOn, [old.id, old.id]);
+    const initial = reduceEvents(prefix);
+    const edges = (...ids) =>
+      ids.map((taskId) => ({ at: null, taskId, stageId: null }));
+    assert.deepEqual(initial.tasks.get(task.id).dependsOn, [old.id]);
     const edit = (options) =>
       setTaskDeps({ ledgerDir, taskId: task.id, ...options });
     assert.deepEqual(await edit({ add: [old.id] }), {
       ok: true,
       taskId: task.id,
-      dependsOn: [old.id, old.id],
+      dependsOn: [old.id],
+      dependencies: edges(old.id),
+      dispatchEpoch: initial.tasks.get(task.id).dispatchEpoch,
       changed: false,
       seq: null,
     });
     assert.deepEqual(
       loadLedgerState(ledgerDir).tasks.get(task.id),
-      legacy.tasks.get(task.id),
+      initial.tasks.get(task.id),
     );
     assert.deepEqual(readEvents(ledgerDir), prefix);
     const change = await edit({ add: [added.id] });
@@ -526,29 +535,33 @@ describe("task.dependencies.updated persistence and replay", () => {
         .map(({ type, actor, payload, seq }) => [type, actor, payload, seq]),
       [
         [
-          "task.dependencies.updated",
+          "task.waits.updated",
           "silvermoon",
-          { taskId: task.id, dependsOn: [old.id, added.id] },
+          { taskId: task.id, dependencies: edges(old.id, added.id) },
           change.seq,
         ],
         [
-          "task.dependencies.updated",
+          "task.waits.updated",
           "silvermoon",
-          { taskId: task.id, dependsOn: [] },
+          { taskId: task.id, dependencies: [] },
           clear.seq,
         ],
       ],
     );
     const full = reduceEvents(events);
     assert.deepEqual(full.tasks.get(task.id), {
-      ...legacy.tasks.get(task.id),
+      ...initial.tasks.get(task.id),
       dependsOn: [],
+      dependencies: [],
+      dispatchEpoch: initial.tasks.get(task.id).dispatchEpoch + 1,
       updatedAt: events.at(-1).ts,
     });
     const plan = (state) => computeNextAction(state, { ledgerDir });
-    assert.deepEqual((await plan(legacy)).parallelizable, []);
+    assert.deepEqual((await plan(initial)).parallelizable, []);
     assert.deepEqual(
-      (await plan(reduceEvents(events.slice(0, -1)))).dependencyBlocks,
+      (await plan(reduceEvents(events.slice(0, -1)))).dependencyBlocks.map(
+        ({ taskId, incompleteDeps }) => ({ taskId, incompleteDeps }),
+      ),
       [{ taskId: task.id, incompleteDeps: [old.id, added.id] }],
     );
     assert.deepEqual(
@@ -589,22 +602,27 @@ describe("task.dependencies.updated persistence and replay", () => {
     });
     const events = readEvents(ledgerDir);
     for (const [actor, taskId, dependsOn, error] of [
-      ["dev", a.id, [], /silvermoon actor/],
+      ["dev", a.id, [], { code: "FORBIDDEN" }],
       ["silvermoon", 1, [], /positive decimal/],
       ["silvermoon", "999", [], /Unknown task/],
-      ["silvermoon", closed.id, [], /terminal/],
-      ["silvermoon", a.id, null, /unique canonical/],
-      ["silvermoon", a.id, [b.id, b.id], /unique canonical/],
-      ["silvermoon", a.id, [1], /unique canonical/],
-      ["silvermoon", a.id, ["01"], /unique canonical/],
-      ["silvermoon", a.id, ["999"], /Unknown dependency/],
+      ["silvermoon", closed.id, [], { code: "INVALID_STATE" }],
+      ["silvermoon", a.id, null, { code: "INVALID_DEPENDENCY" }],
+      ["silvermoon", a.id, [b.id, b.id], { code: "INVALID_DEPENDENCY" }],
+      ["silvermoon", a.id, [1], { code: "INVALID_DEPENDENCY" }],
+      ["silvermoon", a.id, ["01"], { code: "INVALID_DEPENDENCY" }],
+      ["silvermoon", a.id, ["999"], { code: "INVALID_DEPENDENCY" }],
       ["silvermoon", a.id, [a.id], { code: "DEPENDENCY_CYCLE" }],
       ["silvermoon", a.id, [b.id], { code: "DEPENDENCY_CYCLE" }],
     ]) {
       const update = {
-        type: "task.dependencies.updated",
+        type: "task.waits.updated",
         actor,
-        payload: { taskId, dependsOn },
+        payload: {
+          taskId,
+          dependencies:
+            dependsOn?.map((id) => ({ at: null, taskId: id, stageId: null })) ??
+            null,
+        },
       };
       await assert.rejects(
         transact(ledgerDir, () => ({ events: [update] })),
@@ -661,7 +679,13 @@ describe("task.closed persistence and replay", () => {
       activate: true,
       dependsOn: [active.id],
     });
-    const child = await create("Blocking child", { parentId: parent.id });
+    const child = await create("Stage prerequisite");
+    await setTaskDeps({
+      ledgerDir,
+      taskId: parent.id,
+      at: "work",
+      add: [child.id],
+    });
     const fromDir = makeDraft(
       join(tmpRoot, "close-replay-draft"),
       "Keep this proposal",
@@ -725,6 +749,7 @@ describe("task.closed persistence and replay", () => {
         dispatchEpoch,
         seq: ev.seq,
         closure,
+        affectedDependencies: [],
       });
       assert.deepEqual(loadLedgerState(ledgerDir).tasks.get(id), {
         ...priorTask,
@@ -750,7 +775,7 @@ describe("task.closed persistence and replay", () => {
 
     const events = readEvents(ledgerDir);
     const full = reduceEvents(events);
-    const tailed = reduceEvents(events.slice(snapshot.latestSeq), snapshot);
+    const tailed = reduceEvents(events.slice(snapshot.seq), snapshot);
     const reloaded = reduceEvents([], serializeRawState(full._raw));
     const plan = async (state) => {
       const next = await computeNextAction(state, {
@@ -770,7 +795,7 @@ describe("task.closed persistence and replay", () => {
     const next = await plan(full);
     assert.ok(
       next.some((p) => p.taskId === parent.id),
-      "closed dependency and blocking child release parent",
+      "closed prerequisites release the waiting task",
     );
     for (const replay of [full, tailed, reloaded]) {
       assert.deepEqual(replay.tasks, full.tasks);
@@ -804,12 +829,11 @@ describe("task.closed persistence and replay", () => {
       assert.deepEqual(serializeRawState(raw), snapshot);
     }
     const raw = deserializeRawState(snapshot);
-    raw.tasks.get(parent.id).dispatchEpoch = Number.MAX_SAFE_INTEGER;
+    raw.tasks.get(active.id).dispatchEpoch = Number.MAX_SAFE_INTEGER;
     const unsafe = serializeRawState(raw);
-    assert.throws(
-      () => applyEventToRawState(raw, invalid({ taskId: child.id })),
-      { code: "INVALID_STATE" },
-    );
+    assert.throws(() => applyEventToRawState(raw, invalid({})), {
+      code: "INVALID_STATE",
+    });
     assert.deepEqual(serializeRawState(raw), unsafe);
     const closedSnapshot = serializeRawState(full._raw);
     for (const type of [
@@ -1177,53 +1201,39 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
       /self-review/,
     );
 
-    // Multiple waitForChildren forbidden
-    await assert.rejects(
+    // Explicit legacy flags are forbidden even when false.
+    assert.throws(
       () =>
-        validateTowerSpec(
-          normalizeTowerSpec({
-            stages: [
-              {
-                id: "s1",
-                deliverable: "01-s1",
-                proposer: "pm",
-                approvers: [],
-                waitForChildren: true,
-              },
-              {
-                id: "s2",
-                deliverable: "02-s2",
-                proposer: "arch",
-                approvers: [],
-                waitForChildren: true,
-              },
-            ],
-          }),
-          { roles: state.roles, ledgerDir },
-        ),
-      /at most 1/,
+        normalizeTowerSpec({
+          stages: [
+            {
+              id: "s1",
+              deliverable: "01-s1",
+              proposer: "pm",
+              approvers: [],
+              waitForChildren: false,
+            },
+          ],
+        }),
+      { code: "LEGACY_WAIT_SYNTAX" },
     );
 
-    // Skipped waitForChildren forbidden
-    await assert.rejects(
+    assert.throws(
       () =>
-        validateTowerSpec(
-          normalizeTowerSpec({
-            stages: [
-              { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
-              {
-                id: "s2",
-                deliverable: "02-s2",
-                proposer: "arch",
-                approvers: [],
-                skipped: true,
-                waitForChildren: true,
-              },
-            ],
-          }),
-          { roles: state.roles, ledgerDir },
-        ),
-      /waitForChildren=true while skipped=true/,
+        normalizeTowerSpec({
+          stages: [
+            { id: "s1", deliverable: "01-s1", proposer: "pm", approvers: [] },
+            {
+              id: "s2",
+              deliverable: "02-s2",
+              proposer: "arch",
+              approvers: [],
+              skipped: true,
+              waitForChildren: true,
+            },
+          ],
+        }),
+      { code: "LEGACY_WAIT_SYNTAX" },
     );
 
     // All stages skipped forbidden

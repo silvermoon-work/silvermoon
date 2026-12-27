@@ -192,6 +192,28 @@ baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 For persistent dispatch stalls and explicit recovery, see
 [阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
 
+### Runner role sessions
+
+`run --session-mode auto` (default) can resume a verified local harness session
+for the same project, task, role, model, role definition and workspace. A review
+rejection, stage change or ordinary `reopen-stage` does not itself reset the
+session. The current dispatch always replaces old authorization. On a cold
+dispatch the Worker uses the current ledger and its structured role note.
+
+The verified native Copilot CLI version is 1.0.129; other built-in harnesses,
+unverified versions/shims, and custom adapters without `sessionProtocol: 1`
+remain stateless. Session handles live in local user state, not in the ledger or
+archive. Use `--session-mode off` for a cold baseline; it invalidates any local
+slot it touches. Use `--reset-session 53:dev` when starting a new Runner to
+reset only that task and role. `--dry-run` does not change local state.
+
+By default a verified context window reaching `--session-context-ratio 0.60`
+triggers a rebuild on the next dispatch. Compaction or overflow invalidates the
+session independently. Without exact window data, the default is
+`--session-max-dispatches 12`. Runner JSON and usage records report reuse, reset
+reason, attempt coverage and attributable cache and first-output data; missing
+supplier data remains unknown.
+
 ### 运行中调整 Runner 并发
 
 ```sh
@@ -220,10 +242,13 @@ silvermoon runner-status --project demo --json
 ### Update task dependencies
 
 The Master can add, remove, or clear an existing non-terminal task's explicit
-dependencies with `silvermoon set-task-deps`. Repeat `--add` or `--remove` for
-each task ID. See
+dependencies with `silvermoon set-task-deps`. Without `--at`, a task waits for
+the prerequisite to complete or close. Use `--at acceptance --add 12:deploy` to
+wait for the named stage's valid consensus only at acceptance. Repeat `--add` or
+`--remove` per prerequisite. Use tags for grouping and `--blocked` to filter
+waiting tasks without changing their lifecycle. See
 [创建后调整显式依赖](docs/silvermoon-skill-design.md#创建后调整显式依赖) for
-examples, cycle errors, and ledger upgrade guidance.
+examples, cycle errors, and the offline legacy cutover.
 
 ## 任务优先级
 
@@ -245,7 +270,7 @@ silvermoon show-status --project demo --adapter copilot --priority urgent
 的文本与 JSON 均显示有效优先级。列表和状态的 `--priority`
 精确匹配一个级别，可与其它范围条件取交集；任务列表仍按 ID 排序，筛选不影响调度。
 
-Runner 只在符合原有依赖、子任务与工作区锁条件的候选中按优先级派发；同级按数字 ID 升序（`2`
+Runner 只在符合显式依赖与工作区锁条件的候选中按优先级派发；同级按数字 ID 升序（`2`
 先于
 `10`），不抢占在途工作、不预留槽位。持续有更高优先级任务可派发时，低优任务可能继续等待。
 

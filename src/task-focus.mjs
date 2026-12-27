@@ -1,4 +1,5 @@
 import { getFlagString, getStrictOptionalString } from "./cli-shared.mjs";
+import { makeError } from "./errors.mjs";
 import { validateTaskPriority } from "./task-priority.mjs";
 import { compareTaskIds, isTerminalStatus } from "./tower.mjs";
 import { normalizeTaskTag } from "./task-tags.mjs";
@@ -41,16 +42,38 @@ export function matchesTaskFocus(task, focus) {
 export function selectListedTasks(tasks, flags) {
   const focus = parsePriorityTaskFocus(flags);
   const kind = getFlagString(flags, "kind");
-  const parent = getFlagString(flags, "parent");
   const status = getFlagString(flags, "status");
   return [...tasks]
     .filter(
       (task) =>
         (!kind || task.kind === kind) &&
-        (!parent || task.parentId === parent) &&
         (!status || task.status === status) &&
         (!flags.incomplete || !isTerminalStatus(task.status)) &&
         matchesTaskFocus(task, focus),
     )
     .sort((a, b) => compareTaskIds(a.id, b.id));
+}
+
+export function validateWaitFlags(flags) {
+  const obsolete = [
+    "parent",
+    "blocks-parent",
+    "no-blocks-parent",
+    "reopen-parent",
+  ].find((key) => Object.hasOwn(flags, key));
+  if (obsolete) {
+    throw makeError(
+      "LEGACY_WAIT_SYNTAX",
+      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or reopen-stage to redo a stage.`,
+    );
+  }
+  if (flags.status === "blocked") {
+    throw makeError(
+      "INVALID_ARGUMENT",
+      "Blocked is not a lifecycle status. Use --blocked, optionally with --status active or backlog.",
+    );
+  }
+  if (flags.blocked !== undefined && flags.blocked !== true) {
+    throw makeError("INVALID_ARGUMENT", "Use --blocked without a value.");
+  }
 }
