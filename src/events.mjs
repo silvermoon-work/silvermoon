@@ -678,6 +678,14 @@ export async function withExclusiveLock(
   const writeMeta = (renewedAt, omitMetrics) =>
     atomicWriteSync(lockPath, encodeMeta(renewedAt, omitMetrics));
 
+  let previousLock;
+  if (runnerInfo && !onContention) {
+    try {
+      previousLock = readRunnerLockBytes(lockPath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") warnRunnerLock("initial read", error);
+    }
+  }
   let metadataPublished = false;
   try {
     writeMeta(createdAt);
@@ -690,16 +698,30 @@ export async function withExclusiveLock(
     warnRunnerLock("initial write", error);
     if (runnerInfo) {
       // A lease without a reference means unknown, not a stopped Runner.
-      // Reserve that state before dispatch, without replacing another owner.
+      // Establish it before dispatch, even when a crashed Runner left a lock.
       try {
         osLock.check?.();
-        writeFileSync(lockPath, encodeMeta(createdAt), { flag: "wx" });
-      } catch (reservationError) {
-        if (reservationError?.code !== "EEXIST") {
-          warnRunnerLock("initial reservation", reservationError);
-          await osLock.release();
-          throw reservationError;
+        if (previousLock) {
+          if (
+            previousLock.length > RUNNER_LOCK_MAX_BYTES ||
+            !previousLock.equals(readRunnerLockBytes(lockPath))
+          ) {
+            throw Object.assign(
+              new Error("Runner lock changed during takeover."),
+              {
+                code: "LOCK_CHANGED",
+              },
+            );
+          }
+          osLock.check?.();
+          writeMeta(createdAt);
+        } else {
+          writeFileSync(lockPath, encodeMeta(createdAt), { flag: "wx" });
         }
+      } catch (reservationError) {
+        warnRunnerLock("initial reservation", reservationError);
+        await osLock.release();
+        throw reservationError;
       }
     }
   }

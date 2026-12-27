@@ -532,6 +532,42 @@ test("Initial execution recovery and cleanup do not replace another owner", asyn
   }
 });
 
+for (const replaced of [true, false]) {
+  test(`Runner does not dispatch when the initial lock takeover ${replaced ? "loses ownership" : "cannot be written"}`, async (t) => {
+    const f = fixture(t);
+    const before = makeBytes(record);
+    const foreign = makeBytes({ ...record, ownerToken: "foreign-owner" });
+    writeFileSync(f.lock, before);
+    const rename = fs.renameSync;
+    let attempts = 0;
+    const fault = t.mock.method(fs, "renameSync", (source, target) => {
+      if (target !== f.lock) return rename(source, target);
+      if (++attempts === 1 && replaced) writeFileSync(f.lock, foreign);
+      throw failure("EIO");
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        withExclusiveLock(
+          f.lock,
+          () => assert.fail("dispatched without a lease"),
+          {
+            runnerInfo: { adapter: "mock", concurrency: 1, activeWorkers: 0 },
+          },
+        ),
+        { code: replaced ? "LOCK_CHANGED" : "EIO" },
+      );
+      assert.equal(attempts, replaced ? 1 : 2);
+      assert.deepEqual(readFileSync(f.lock), replaced ? foreign : before);
+      assert.equal(existsSync(sidecar(f)), false);
+      await withOsMutex(f.lock, () => {});
+    } finally {
+      fault.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
 test("Execution publications withdraw failed references, recover the latest set and preserve lock limits", async (t) => {
   const f = fixture(t);
   const file = sidecar(f);

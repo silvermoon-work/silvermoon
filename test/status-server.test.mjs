@@ -1500,7 +1500,7 @@ test("invalid calendar records fail HTTP and SSE closed without advancing the re
   assert.equal(replay.body.nextAfterSeq, 2);
 });
 
-test("Initial Runner lock write failure stays unknown until renewal restores executions at a fixed cursor", async (t) => {
+async function checkInitialExecutionRecovery(t, crashed) {
   const f = fixture(t);
   const p = await f.project("live");
   for (const [index, taskId] of ["7", "52"].entries())
@@ -1508,11 +1508,36 @@ test("Initial Runner lock write failure stays unknown until renewal restores exe
       p.current,
       eventRow(index + 2, "task.created", boardTask(taskId)),
     );
+  const sidecar = join(p.ledgerDir, ".runner-executions.json");
+  if (crashed) {
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+          import { withExclusiveLock } from ${JSON.stringify(new URL("../src/events.mjs", import.meta.url).href)};
+          await withExclusiveLock(process.argv[1], ({ publishExecutions }) => {
+            publishExecutions([${JSON.stringify(execution("7"))}]);
+            process.exit(27);
+          }, { runnerInfo: { adapter: "copilot", concurrency: 2, activeWorkers: 1 } });
+        `,
+        p.lock,
+      ],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    assert.ifError(child.error);
+    assert.equal(child.status, 27, child.stderr);
+    const oldLock = JSON.parse(readFileSync(p.lock, "utf8"));
+    const oldSidecar = JSON.parse(readFileSync(sidecar, "utf8"));
+    assert.equal(oldLock.executionRef, oldSidecar.ref);
+    assert.deepEqual(oldSidecar.items, [execution("7")]);
+  }
   const { address } = await localServer(t, f);
   const status = async () => (await query(address, statusPath("live"))).body;
   const baseline = await status();
-  assert.equal(baseline.runner.status, "stopped");
-  assert.deepEqual(baseline.executions, []);
+  assert.equal(baseline.runner.status, crashed ? "stale" : "stopped");
+  assert.deepEqual(baseline.executions, crashed ? null : []);
   const bytes = readFileSync(p.current);
   const client = await stream(t, address);
   const notifications = () => payloads(client, "execution");
@@ -1541,16 +1566,19 @@ test("Initial Runner lock write failure stays unknown until renewal restores exe
         publishRunnerMetrics({ concurrency: 2, activeWorkers: 1 });
         publishExecutions([execution("7")]);
         publishExecutions([execution("52")]);
-        assert.equal(lockWrites, 1);
-        assert.equal((await status()).executions, null);
+        assert.equal(lockWrites, crashed ? 2 : 1);
+        const unknown = await status();
+        assert.equal(unknown.runner.status, "running");
+        assert.equal(unknown.executions, null);
+        const expected = [
+          ...(crashed ? [] : [expectNotice(false, [])]),
+          expectNotice(true, ["52"]),
+        ];
         await until(
-          () => notifications().length >= 2,
+          () => notifications().length >= expected.length,
           "renewal SSE without HTTP or a ledger change",
         );
-        assert.deepEqual(notifications(), [
-          expectNotice(false, []),
-          expectNotice(true, ["52"]),
-        ]);
+        assert.deepEqual(notifications(), expected);
         assert.deepEqual((await status()).executions, [execution("52")]);
       },
       {
@@ -1563,7 +1591,7 @@ test("Initial Runner lock write failure stays unknown until renewal restores exe
     syncBuiltinESMExports();
   }
   await until(
-    () => notifications().length === 3,
+    () => notifications().length === (crashed ? 2 : 3),
     "Runner exit SSE without HTTP",
   );
   assert.deepEqual(notifications().at(-1), expectNotice(true, ["52"]));
@@ -1571,9 +1599,20 @@ test("Initial Runner lock write failure stays unknown until renewal restores exe
   assert.equal(stopped.runner.status, "stopped");
   assert.deepEqual(stopped.executions, []);
   assert.equal(stopped.latestSeq, baseline.latestSeq);
+  assert.equal(readdirSync(p.ledgerDir).includes(".runner.lock"), false);
+  assert.equal(
+    readdirSync(p.ledgerDir).includes(".runner-executions.json"),
+    false,
+  );
   assert.deepEqual(readFileSync(p.current), bytes);
   assert.deepEqual(payloads(client, "ledger"), []);
-});
+}
+
+test("Initial Runner lock write failure stays unknown until renewal restores executions at a fixed cursor", (t) =>
+  checkInitialExecutionRecovery(t, false));
+
+test("Runner recovers a crashed predecessor's lock after one initial write failure at a fixed cursor", (t) =>
+  checkInitialExecutionRecovery(t, true));
 
 test("Execution SSE invalidates a complete multiset at a fixed ledger cursor, including HTTP-observed short states", async (t) => {
   const f = fixture(t);
