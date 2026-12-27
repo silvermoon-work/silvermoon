@@ -8,12 +8,22 @@ import {
   readFileSync,
   realpathSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { atomicWriteSync, renameWithRetrySync } from "./atomic-write.mjs";
 import { RESTORE_MARKER, withProjectWriter } from "./project-maintenance.mjs";
-import { parseRunnerLockBytes, readRunnerLockBytes } from "./runner-status.mjs";
+import {
+  encodeExecutions,
+  RUNNER_EXECUTIONS_FILENAME,
+  RUNNER_LEASE_MS,
+} from "./runner-executions.mjs";
+import {
+  parseRunnerLockBytes,
+  readRunnerLockBytes,
+  RUNNER_LOCK_MAX_BYTES,
+} from "./runner-status.mjs";
 import {
   applyEventsToRawState,
   createEmptyRawState,
@@ -425,6 +435,10 @@ function tryListenNetLock(listenOptions, confirmAccessDenied) {
     const onListening = () => {
       server.removeListener("error", onError);
       resolveAttempt({
+        check() {
+          if (!server.listening)
+            throw new Error("OS lock is no longer listening.");
+        },
         async release() {
           await new Promise((done) => {
             try {
@@ -583,7 +597,7 @@ export async function withExclusiveLock(
   fn,
   {
     timeoutMs = 15_000,
-    leaseMs = 60_000,
+    leaseMs = RUNNER_LEASE_MS,
     renewIntervalMs = 0,
     runnerInfo,
     validate,
@@ -628,8 +642,16 @@ export async function withExclusiveLock(
       `[RUNNER_LOCK_DIAGNOSTIC] ${phase} failed (${error?.code ?? "ERROR"}); OS mutex still held.`,
     );
   };
-  const writeMeta = (renewedAt, omitMetrics = false) => {
-    const payload = JSON.stringify({
+  const executionsPath = join(dirname(lockPath), RUNNER_EXECUTIONS_FILENAME);
+  let executionRef;
+  let desiredExecutions = [];
+  const checkOwner = () => {
+    osLock.check?.();
+    if (readOwner() !== ownerToken)
+      throw new Error("Runner lock owner changed.");
+  };
+  const encodeMeta = (renewedAt, omitMetrics = false) => {
+    const meta = {
       ownerToken,
       pid: process.pid,
       createdAt,
@@ -637,10 +659,33 @@ export async function withExclusiveLock(
       leaseMs,
       ...runnerFields,
       ...(omitMetrics && { concurrency: undefined, activeWorkers: undefined }),
-    });
-    atomicWriteSync(lockPath, `${payload}\n`);
+    };
+    let payload = `${JSON.stringify({
+      ...meta,
+      executionRef: omitMetrics ? undefined : executionRef,
+    })}\n`;
+    if (
+      executionRef &&
+      !omitMetrics &&
+      Buffer.byteLength(payload) > RUNNER_LOCK_MAX_BYTES
+    ) {
+      executionRef = undefined;
+      warnRunnerLock("execution reference size", { code: "LOCK_TOO_LARGE" });
+      payload = `${JSON.stringify(meta)}\n`;
+    }
+    return payload;
   };
+  const writeMeta = (renewedAt, omitMetrics) =>
+    atomicWriteSync(lockPath, encodeMeta(renewedAt, omitMetrics));
 
+  let previousLock;
+  if (runnerInfo && !onContention) {
+    try {
+      previousLock = readRunnerLockBytes(lockPath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") warnRunnerLock("initial read", error);
+    }
+  }
   let metadataPublished = false;
   try {
     writeMeta(createdAt);
@@ -651,11 +696,78 @@ export async function withExclusiveLock(
       throw error;
     }
     warnRunnerLock("initial write", error);
+    if (runnerInfo) {
+      // A lease without a reference means unknown, not a stopped Runner.
+      // Establish it before dispatch, even when a crashed Runner left a lock.
+      try {
+        osLock.check?.();
+        if (previousLock) {
+          if (
+            previousLock.length > RUNNER_LOCK_MAX_BYTES ||
+            !previousLock.equals(readRunnerLockBytes(lockPath))
+          ) {
+            throw Object.assign(
+              new Error("Runner lock changed during takeover."),
+              {
+                code: "LOCK_CHANGED",
+              },
+            );
+          }
+          osLock.check?.();
+          writeMeta(createdAt);
+        } else {
+          writeFileSync(lockPath, encodeMeta(createdAt), { flag: "wx" });
+        }
+      } catch (reservationError) {
+        warnRunnerLock("initial reservation", reservationError);
+        await osLock.release();
+        throw reservationError;
+      }
+    }
   }
+
+  let held = true;
+  const commitExecutions = (phase) => {
+    executionRef = undefined;
+    let withdrawing = false;
+    try {
+      checkOwner();
+      try {
+        const ref = randomUUID();
+        atomicWriteSync(
+          executionsPath,
+          encodeExecutions(ref, desiredExecutions),
+          { mode: 0o600 },
+        );
+        executionRef = ref;
+      } catch (error) {
+        warnRunnerLock(phase, error);
+      }
+      withdrawing = !executionRef;
+      checkOwner();
+      writeMeta(new Date().toISOString());
+      metadataPublished = true;
+    } catch (error) {
+      // A replaced sidecar already invalidates the old reference. Do not retry
+      // the same failed lock write synchronously; the next renewal can recover.
+      warnRunnerLock(withdrawing ? "execution withdrawal" : phase, error);
+      executionRef = undefined;
+    }
+  };
+  const publishExecutions = (items) => {
+    if (!runnerInfo || !held) return;
+    desiredExecutions = items;
+    if (metadataPublished) commitExecutions("execution write");
+  };
+  if (runnerInfo) publishExecutions([]);
 
   let renewTimer = null;
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
+      if (runnerInfo && !executionRef) {
+        commitExecutions("renewal");
+        return;
+      }
       try {
         osLock.check?.();
         if (readOwner() === ownerToken) writeMeta(new Date().toISOString());
@@ -668,7 +780,6 @@ export async function withExclusiveLock(
     }
   }
 
-  let held = true;
   const publishRunnerMetrics = ({ concurrency, activeWorkers }) => {
     if (!runnerInfo || !held) throw new Error("Runner lease is not held.");
     if (
@@ -703,14 +814,31 @@ export async function withExclusiveLock(
     return await fn({
       ownerToken,
       check: () => osLock.check?.(),
-      ...(runnerInfo && { publishRunnerMetrics }),
+      ...(runnerInfo && { publishRunnerMetrics, publishExecutions }),
     });
   } finally {
     held = false;
     if (renewTimer) {
       clearInterval(renewTimer);
     }
+    if (runnerInfo) {
+      try {
+        checkOwner();
+        try {
+          if (metadataPublished) {
+            executionRef = undefined;
+            writeMeta(new Date().toISOString());
+          }
+        } finally {
+          unlinkSync(executionsPath);
+        }
+      } catch (error) {
+        if (error?.code !== "ENOENT")
+          warnRunnerLock("execution cleanup", error);
+      }
+    }
     try {
+      if (runnerInfo) osLock.check?.();
       if (readOwner() === ownerToken) {
         unlinkSync(lockPath);
       }

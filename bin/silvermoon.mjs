@@ -796,7 +796,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
     let seenSettingSeq;
     const summary = await withExclusiveLock(
       runnerLockPath,
-      async ({ ownerToken, publishRunnerMetrics }) => {
+      async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
         const telemetry = startRunnerUsage(
           ledgerDir,
           adapterInfo.id,
@@ -808,6 +808,11 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
         const failures = /* @__PURE__ */ new Map();
         const launchedIds = /* @__PURE__ */ new Set();
         const inFlight = /* @__PURE__ */ new Map();
+        const executions = /* @__PURE__ */ new Map();
+        const endExecution = (dispatchId) => {
+          if (executions.delete(dispatchId))
+            publishExecutions([...executions.values()]);
+        };
         const completed = [];
         const failureKey = (pkt) => `${pkt.taskId}:${pkt.stageId}:${pkt.action}:${pkt.role}`;
         const publish = () => publishRunnerMetrics({
@@ -896,6 +901,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
             } catch (error2) {
               fatalError ??= error2;
             } finally {
+              endExecution(dispatchId);
               inFlight.delete(dispatchId);
               publish();
             }
@@ -1059,12 +1065,19 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
                   ordinal: steps++
                 });
                 launchedIds.add(dispatchId);
-                startDispatch(
-                  adapterInfo,
-                  pkt,
-                  storage,
-                  preconditions[index]
-                ).then(
+                startDispatch(adapterInfo, pkt, storage, preconditions[index], {
+                  onStarted() {
+                    const { taskId, stageId, role, action } = pkt;
+                    executions.set(dispatchId, {
+                      taskId: String(taskId),
+                      stageId,
+                      role,
+                      action
+                    });
+                    publishExecutions([...executions.values()]);
+                  },
+                  onEnded: () => endExecution(dispatchId)
+                }).then(
                   (runRes) => enqueue(dispatchId, { runRes }),
                   (error) => enqueue(dispatchId, { error })
                 );
@@ -1100,7 +1113,6 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock } 
           }
         } : check,
         onContention: once ? () => observeContendedRunner(observe) : void 0,
-        leaseMs: 6e4,
         renewIntervalMs: 5e3,
         runnerInfo: () => {
           const setting = loadLedgerState(ledgerDir).runner.concurrencySetting;

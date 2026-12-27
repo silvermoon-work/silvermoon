@@ -268,7 +268,7 @@ export async function startStatusServer({
           return fail(response, 503, "PROJECT_UNAVAILABLE");
         }
         if (!status) return fail(response, 404, "NOT_FOUND");
-        const { entry, runner } = status;
+        const { entry, runner, executions } = status;
         if (target.name === "history") {
           const result = pageStatusEvents(entry, target.query);
           return result.page
@@ -284,12 +284,14 @@ export async function startStatusServer({
           needUserItems,
           history,
         } = entry;
+        hub.observeStatus(slug, status);
         return json(response, 200, {
           ok: true,
           slug,
           historyId,
           latestSeq,
           runner,
+          executions,
           gateScope,
           tasks,
           tags,

@@ -1,5 +1,15 @@
 import { createEventWakeup } from "./event-wakeup.mjs";
 
+function byTask(executions) {
+  const groups = new Map();
+  for (const item of executions ?? []) {
+    const group = groups.get(item.taskId);
+    if (group) group.push(item);
+    else groups.set(item.taskId, [item]);
+  }
+  return groups;
+}
+
 export function createStatusHub(
   projectsSource,
   { watchEvents, discoveryMs = 2000, heartbeatMs = 15000 } = {},
@@ -15,6 +25,29 @@ export function createStatusHub(
   }
   function emit(type, payload) {
     broadcast(`event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`);
+  }
+  function observeExecutions(observer, sample, notify) {
+    const { executionKey, executions, entry } = sample;
+    const previous = observer.execution;
+    observer.execution = { executionKey, executions };
+    if (!notify || !previous || previous.executionKey === executionKey) return;
+    const before = byTask(previous.executions);
+    const after = byTask(executions);
+    const ids = [...new Set([...before.keys(), ...after.keys()])].sort();
+    const changed = ids.filter(
+      (id) => JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)),
+    );
+    const { historyId, latestSeq } = entry;
+    const payload = {
+      slug: observer.project.slug,
+      historyId,
+      latestSeq,
+      taskIds: changed.length ? changed : ids,
+      known: executions !== null,
+    };
+    const frame = `event: execution\ndata: ${JSON.stringify(payload)}\n\n`;
+    if (Buffer.byteLength(frame) <= 8192) broadcast(frame);
+    else emit("execution", { ...payload, taskIds: null });
   }
   function projectEvent(slug, state) {
     emit("project", { slug, state });
@@ -66,6 +99,12 @@ export function createStatusHub(
       const { entry, delta, runnerKey, runner } = next;
       const { historyId, latestSeq, gateKey } = entry;
       observer.previous = { historyId, latestSeq, runnerKey, gateKey };
+      const sameHistory = previous?.historyId === historyId;
+      observeExecutions(
+        observer,
+        next,
+        available && sameHistory && !observer.unavailable,
+      );
       if (previous && previous.historyId !== historyId) {
         observer.unavailable = false;
         projectEvent(slug, "removed");
@@ -146,6 +185,18 @@ export function createStatusHub(
   return {
     get size() {
       return subscribers.size;
+    },
+    observeStatus(slug, sample) {
+      const observer = observers.get(slug);
+      if (
+        available &&
+        observer &&
+        !observer.unavailable &&
+        !observer.discoveryFailed &&
+        observer.project.identity === sample.entry.identity &&
+        observer.previous?.historyId === sample.entry.historyId
+      )
+        observeExecutions(observer, sample, true);
     },
     subscribe(subscriber) {
       subscribers.add(subscriber);
