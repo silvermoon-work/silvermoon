@@ -1761,13 +1761,12 @@ worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", 
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const rename = fs.renameSync;
-let writes = 0;
+let failures = 0;
 fs.renameSync = (src, dest) => {
-  if (dest === ${JSON.stringify(f.lock)}) {
-    fs.writeFileSync(${JSON.stringify(attempts)}, String(++writes));
-    if (${mode === "initial"} || writes > 1) {
-      throw Object.assign(new Error("Fixture write failure"), { code: "EACCES" });
-    }
+  if (dest === ${JSON.stringify(f.lock)} &&
+      (${mode === "initial"} || fs.existsSync(${JSON.stringify(ready)}))) {
+    fs.writeFileSync(${JSON.stringify(attempts)}, String(++failures));
+    throw Object.assign(new Error("Fixture write failure"), { code: "EACCES" });
   }
   return rename(src, dest);
 };
@@ -1926,7 +1925,9 @@ for (const mode of ["initial", "renewal"]) {
       assert.equal(inspectRunnerExecutions(f.ledger, running).executions, null);
     if (mode === "renewal") {
       await until(
-        () => Number(readFileSync(r.attempts, "utf8")) >= 4,
+        () =>
+          existsSync(r.attempts) &&
+          Number(readFileSync(r.attempts, "utf8")) >= 4,
         "multiple renewal failures",
       );
     }
