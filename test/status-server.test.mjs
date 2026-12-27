@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import {
+import fs, {
   appendFileSync,
   chmodSync,
   lstatSync,
@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { request, ServerResponse } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +31,7 @@ import {
   pauseRunner,
 } from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
+import { withExclusiveLock } from "../src/events.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
 import { createStatusProjects } from "../src/status-projects.mjs";
@@ -1496,6 +1498,81 @@ test("invalid calendar records fail HTTP and SSE closed without advancing the re
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.body.events, [summary]);
   assert.equal(replay.body.nextAfterSeq, 2);
+});
+
+test("Initial Runner lock write failure stays unknown until renewal restores executions at a fixed cursor", async (t) => {
+  const f = fixture(t);
+  const p = await f.project("live");
+  for (const [index, taskId] of ["7", "52"].entries())
+    appendFileSync(
+      p.current,
+      eventRow(index + 2, "task.created", boardTask(taskId)),
+    );
+  const { address } = await localServer(t, f);
+  const status = async () => (await query(address, statusPath("live"))).body;
+  const baseline = await status();
+  assert.equal(baseline.runner.status, "stopped");
+  assert.deepEqual(baseline.executions, []);
+  const bytes = readFileSync(p.current);
+  const client = await stream(t, address);
+  const notifications = () => payloads(client, "execution");
+  const expectNotice = (known, taskIds) => ({
+    slug: "live",
+    historyId: baseline.historyId,
+    latestSeq: baseline.latestSeq,
+    taskIds,
+    known,
+  });
+
+  const rename = fs.renameSync;
+  let lockWrites = 0;
+  const fault = t.mock.method(fs, "renameSync", (source, target) => {
+    if (target === p.lock && ++lockWrites === 1)
+      throw Object.assign(new Error("Initial replacement failed"), {
+        code: "EIO",
+      });
+    return rename(source, target);
+  });
+  syncBuiltinESMExports();
+  try {
+    await withExclusiveLock(
+      p.lock,
+      async ({ publishRunnerMetrics, publishExecutions }) => {
+        publishRunnerMetrics({ concurrency: 2, activeWorkers: 1 });
+        publishExecutions([execution("7")]);
+        publishExecutions([execution("52")]);
+        assert.equal(lockWrites, 1);
+        assert.equal((await status()).executions, null);
+        await until(
+          () => notifications().length >= 2,
+          "renewal SSE without HTTP or a ledger change",
+        );
+        assert.deepEqual(notifications(), [
+          expectNotice(false, []),
+          expectNotice(true, ["52"]),
+        ]);
+        assert.deepEqual((await status()).executions, [execution("52")]);
+      },
+      {
+        renewIntervalMs: 1000,
+        runnerInfo: { adapter: "copilot", concurrency: 2, activeWorkers: 0 },
+      },
+    );
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await until(
+    () => notifications().length === 3,
+    "Runner exit SSE without HTTP",
+  );
+  assert.deepEqual(notifications().at(-1), expectNotice(true, ["52"]));
+  const stopped = await status();
+  assert.equal(stopped.runner.status, "stopped");
+  assert.deepEqual(stopped.executions, []);
+  assert.equal(stopped.latestSeq, baseline.latestSeq);
+  assert.deepEqual(readFileSync(p.current), bytes);
+  assert.deepEqual(payloads(client, "ledger"), []);
 });
 
 test("Execution SSE invalidates a complete multiset at a fixed ledger cursor, including HTTP-observed short states", async (t) => {

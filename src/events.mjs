@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
@@ -649,7 +650,7 @@ export async function withExclusiveLock(
     if (readOwner() !== ownerToken)
       throw new Error("Runner lock owner changed.");
   };
-  const writeMeta = (renewedAt, omitMetrics = false) => {
+  const encodeMeta = (renewedAt, omitMetrics = false) => {
     const meta = {
       ownerToken,
       pid: process.pid,
@@ -672,8 +673,10 @@ export async function withExclusiveLock(
       warnRunnerLock("execution reference size", { code: "LOCK_TOO_LARGE" });
       payload = `${JSON.stringify(meta)}\n`;
     }
-    atomicWriteSync(lockPath, payload);
+    return payload;
   };
+  const writeMeta = (renewedAt, omitMetrics) =>
+    atomicWriteSync(lockPath, encodeMeta(renewedAt, omitMetrics));
 
   let metadataPublished = false;
   try {
@@ -685,41 +688,62 @@ export async function withExclusiveLock(
       throw error;
     }
     warnRunnerLock("initial write", error);
+    if (runnerInfo) {
+      // A lease without a reference means unknown, not a stopped Runner.
+      // Reserve that state before dispatch, without replacing another owner.
+      try {
+        osLock.check?.();
+        writeFileSync(lockPath, encodeMeta(createdAt), { flag: "wx" });
+      } catch (reservationError) {
+        if (reservationError?.code !== "EEXIST") {
+          warnRunnerLock("initial reservation", reservationError);
+          await osLock.release();
+          throw reservationError;
+        }
+      }
+    }
   }
 
   let held = true;
-  const publishExecutions = (items, phase = "execution write") => {
-    if (!runnerInfo || !held) return;
-    desiredExecutions = items;
+  const commitExecutions = (phase) => {
     executionRef = undefined;
-    if (!metadataPublished) return;
+    let withdrawing = false;
     try {
       checkOwner();
       try {
         const ref = randomUUID();
-        atomicWriteSync(executionsPath, encodeExecutions(ref, items), {
-          mode: 0o600,
-        });
+        atomicWriteSync(
+          executionsPath,
+          encodeExecutions(ref, desiredExecutions),
+          { mode: 0o600 },
+        );
         executionRef = ref;
       } catch (error) {
         warnRunnerLock(phase, error);
       }
+      withdrawing = !executionRef;
       checkOwner();
       writeMeta(new Date().toISOString());
+      metadataPublished = true;
     } catch (error) {
       // A replaced sidecar already invalidates the old reference. Do not retry
       // the same failed lock write synchronously; the next renewal can recover.
-      warnRunnerLock(executionRef ? phase : "execution withdrawal", error);
+      warnRunnerLock(withdrawing ? "execution withdrawal" : phase, error);
       executionRef = undefined;
     }
+  };
+  const publishExecutions = (items) => {
+    if (!runnerInfo || !held) return;
+    desiredExecutions = items;
+    if (metadataPublished) commitExecutions("execution write");
   };
   if (runnerInfo) publishExecutions([]);
 
   let renewTimer = null;
   if (renewIntervalMs > 0) {
     renewTimer = setInterval(() => {
-      if (runnerInfo && metadataPublished && !executionRef) {
-        publishExecutions(desiredExecutions, "renewal");
+      if (runnerInfo && !executionRef) {
+        commitExecutions("renewal");
         return;
       }
       try {
@@ -775,12 +799,14 @@ export async function withExclusiveLock(
     if (renewTimer) {
       clearInterval(renewTimer);
     }
-    if (runnerInfo && metadataPublished) {
+    if (runnerInfo) {
       try {
         checkOwner();
-        executionRef = undefined;
         try {
-          writeMeta(new Date().toISOString());
+          if (metadataPublished) {
+            executionRef = undefined;
+            writeMeta(new Date().toISOString());
+          }
         } finally {
           unlinkSync(executionsPath);
         }

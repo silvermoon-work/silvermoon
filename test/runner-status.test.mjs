@@ -485,6 +485,53 @@ test("Execution observation rejects unsafe or inconsistent sidecar samples witho
   }
 });
 
+test("Initial execution recovery and cleanup do not replace another owner", async (t) => {
+  const f = fixture(t);
+  const rename = fs.renameSync;
+  let attempts = 0;
+  const fault = t.mock.method(fs, "renameSync", (source, target) => {
+    if (target === f.lock && ++attempts === 1) throw failure("EIO");
+    return rename(source, target);
+  });
+  const warn = t.mock.method(console, "error", () => {});
+  syncBuiltinESMExports();
+  let foreign;
+  try {
+    await withExclusiveLock(
+      f.lock,
+      async ({ publishExecutions }) => {
+        assert.equal(
+          inspectRunnerExecutions(f.ledger, running).executions,
+          null,
+        );
+        publishExecutions([execution("52")]);
+        foreign = {
+          ...JSON.parse(readFileSync(f.lock)),
+          ownerToken: "foreign-owner",
+        };
+        writeFileSync(f.lock, JSON.stringify(foreign));
+        await until(
+          () =>
+            warn.mock.calls.some(({ arguments: [line] }) =>
+              line.includes("renewal"),
+            ),
+          "renewal checks ownership",
+        );
+        assert.equal(attempts, 1);
+        assert.equal(existsSync(sidecar(f)), false);
+      },
+      {
+        renewIntervalMs: 20,
+        runnerInfo: { adapter: "mock", concurrency: 1, activeWorkers: 1 },
+      },
+    );
+    assert.deepEqual(JSON.parse(readFileSync(f.lock)), foreign);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("Execution publications withdraw failed references, recover the latest set and preserve lock limits", async (t) => {
   const f = fixture(t);
   const file = sidecar(f);
@@ -1822,6 +1869,8 @@ for (const mode of ["initial", "renewal"]) {
   test(`Runner ${mode} write failure keeps mutex and warnings out of JSON (A15)`, async (t) => {
     const f = fixture(t);
     const r = await startRunner(f, mode);
+    if (mode === "initial")
+      assert.equal(inspectRunnerExecutions(f.ledger, running).executions, null);
     if (mode === "renewal") {
       await until(
         () => Number(readFileSync(r.attempts, "utf8")) >= 4,
@@ -1844,6 +1893,7 @@ for (const mode of ["initial", "renewal"]) {
         ? readFileSync(r.workerError, "utf8")
         : result.stderr,
     );
+    assert.deepEqual(inspectRunnerExecutions(f.ledger, running).executions, []);
     const warnings = result.stderr
       .split("\n")
       .filter((line) => line.includes("RUNNER_LOCK_DIAGNOSTIC"));
