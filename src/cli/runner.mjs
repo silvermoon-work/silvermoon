@@ -328,6 +328,14 @@ export async function runRunnerCli(
             const { pkt, preconditions, ordinal, attemptIndex } =
               inFlight.get(dispatchId);
             try {
+              if (error?.code === "CHECK_THREAD_RECOVERY") {
+                console.error(
+                  "[CHECK_THREAD_RECOVERY] Check thread exit unconfirmed. Dispatch suspended; stop this Runner before retrying.",
+                );
+                await error.whenThreadExits;
+                if (pkt.workspace.mode === "git-worktree")
+                  clearWorktreeInUse(ledgerDir, pkt);
+              }
               if (error) throw error;
               if (pkt.action === "check") {
                 if (pkt.workspace.mode === "git-worktree")

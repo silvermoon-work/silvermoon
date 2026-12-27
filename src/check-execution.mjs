@@ -91,7 +91,7 @@ function watchThread(worker, port, signal) {
       let timer;
       try {
         await Promise.race([
-          worker.terminate(),
+          Promise.all([worker.terminate(), exited]),
           new Promise((_, reject) => {
             timer = setTimeout(
               () => reject(checkError("CHECK_THREAD_RECOVERY")),
@@ -99,6 +99,10 @@ function watchThread(worker, port, signal) {
             );
           }),
         ]);
+      } catch {
+        throw Object.assign(checkError("CHECK_THREAD_RECOVERY"), {
+          whenThreadExits: exited,
+        });
       } finally {
         clearTimeout(timer);
       }

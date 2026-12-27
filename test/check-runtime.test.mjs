@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { PassThrough } from "node:stream";
 import { Worker } from "node:worker_threads";
 import { test } from "node:test";
 import { canonicalJson, parseCheckJson } from "../src/check-json.mjs";
@@ -197,6 +198,42 @@ test("an isolated worker exceeding its heap budget yields no verdict", async () 
     { code: "CHECK_THREAD_CRASH" },
   );
   assert.equal(worker.threadId, -1);
+});
+
+test("a termination acknowledgment without thread exit cannot release the Check reservation", async () => {
+  const abort = new AbortController();
+  const worker = new EventEmitter();
+  worker.stdout = new PassThrough();
+  worker.stderr = new PassThrough();
+  worker.terminate = async () => 1;
+  let observedExit = false;
+  let confirmedExit;
+  try {
+    await assert.rejects(
+      runCheckThread(plan, input([]), {
+        start: ({ port }) => {
+          port.close();
+          abort.abort(new Error("fixture cancellation"));
+          return worker;
+        },
+        signal: abort.signal,
+      }),
+      (error) => {
+        assert.equal(error.code, "CHECK_THREAD_RECOVERY");
+        confirmedExit = error.whenThreadExits.then(() => {
+          observedExit = true;
+        });
+        return true;
+      },
+    );
+    assert.equal(observedExit, false);
+  } finally {
+    worker.stdout.end();
+    worker.stderr.end();
+    worker.emit("exit", 1);
+  }
+  await confirmedExit;
+  assert.equal(observedExit, true);
 });
 
 test("page boundary keeps exact request subject and rejects revision/epoch drift after continuation", async () => {
