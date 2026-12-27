@@ -374,6 +374,20 @@ async function until(predicate, description, ms = 10_000) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
+function observeExecutions(f, runner, expected, pauseState = running) {
+  return until(
+    () => {
+      assert.equal(runner.isClosed(), false, runner.stderr());
+      const observed = inspectRunnerExecutions(f.ledger, pauseState);
+      return (
+        observed.runner.pid === runner.child.pid &&
+        isDeepStrictEqual(observed.executions, expected)
+      );
+    },
+    `Runner to publish executions ${JSON.stringify(expected)}`,
+  );
+}
+
 test("Execution observation rejects unsafe or inconsistent sidecar samples without changing Runner diagnostics", (t) => {
   const f = fixture(t);
   mkdirSync(f.ledger);
@@ -957,18 +971,6 @@ writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
         meta.concurrency === concurrency && meta.activeWorkers === activeWorkers
       );
     }, `target ${concurrency}, active ${activeWorkers}`);
-  const observeExecutions = (runner, expected, pauseState = running) =>
-    until(
-      () => {
-        assert.equal(runner.isClosed(), false, runner.stderr());
-        const observed = inspectRunnerExecutions(f.ledger, pauseState);
-        return (
-          observed.runner.pid === runner.child.pid &&
-          isDeepStrictEqual(observed.executions, expected)
-        );
-      },
-      `Runner to publish executions ${JSON.stringify(expected)}`,
-    );
   const seen = (id, stagePhase = "work-started") =>
     existsSync(file(id, stagePhase));
   const started = async (id) => {
@@ -990,7 +992,6 @@ writeFileSync(file(pkt.stageId + "-exited"), "natural exit");
     start,
     metrics,
     observe,
-    observeExecutions,
     seen,
     started,
     summary,
@@ -1430,7 +1431,7 @@ test("Non-watch pause drains existing workers without admitting new work", async
   await pauseRunner({ ledgerDir: s.f.ledger, reason: "pause admission" });
   setConcurrency(s.f, 2);
   await s.observe(runner, 2, 1);
-  await s.observeExecutions(runner, [execution(a)], pause);
+  await observeExecutions(s.f, runner, [execution(a)], pause);
   s.finish(a);
   const result = await s.summary(runner);
   assert.equal(result.stopReason, "paused");
@@ -1448,7 +1449,7 @@ test("Built Runner crash revokes execution; a new Runner starts empty", async (t
   const runner = s.start(["--concurrency", "1"]);
   const { pid } = await s.started(a);
   // The adapter can write its marker before the Runner confirms and publishes launch.
-  await s.observeExecutions(runner, [execution(a)]);
+  await observeExecutions(s.f, runner, [execution(a)]);
   const abort = new AbortController();
   const server = await startStatusServer({
     port: 0,
@@ -1558,11 +1559,11 @@ test("Built Runner crash revokes execution; a new Runner starts empty", async (t
     await close(a);
     const gate = await s.gate();
     const successor = s.start(["--watch", "--concurrency", "1"]);
-    await s.observeExecutions(successor, []);
+    await observeExecutions(s.f, successor, []);
     assert.deepEqual((await status()).executions, []);
     const b = await s.task();
     await s.started(b);
-    await s.observeExecutions(successor, [execution(b)]);
+    await observeExecutions(s.f, successor, [execution(b)]);
     assert.deepEqual((await status()).executions, [execution(b)]);
     s.finish(b);
     await close(gate);
@@ -1744,7 +1745,7 @@ worker("propose-stage", "--task", pkt.taskId, "--stage", pkt.stageId, "--from", 
       model: "test-model",
     });
   }
-  await createTask({
+  const { id: taskId } = await createTask({
     ledgerDir: f.ledger,
     title: "Work",
     templateId: "bug",
@@ -1789,6 +1790,7 @@ globalThis.setInterval = (fn, ms, ...args) => interval(fn, ms === 5000 ? 50 : ms
   ];
   return {
     args,
+    taskId,
     ready,
     release,
     attempts,
@@ -1869,6 +1871,7 @@ async function startRunner(f, mode) {
   }, "adapter readiness");
   return {
     ...runner,
+    taskId: setup.taskId,
     attempts: setup.attempts,
     workerError: setup.workerError,
   };
@@ -1877,6 +1880,9 @@ async function startRunner(f, mode) {
 test("Built CLI enforces one Runner then releases on a normal --max-steps 1 exit (A04/D03)", async (t) => {
   const f = fixture(t);
   const r = await startRunner(f);
+  await observeExecutions(f, r, [
+    { ...execution(r.taskId), stageId: "requirements" },
+  ]);
   const before = JSON.parse(readFileSync(f.lock));
   const seq = loadLedgerState(f.ledger).latestSeq;
   const other = cli(f, ...r.args);
