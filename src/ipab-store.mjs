@@ -259,7 +259,11 @@ export async function verifyObjectTree(dir, cid) {
     );
 }
 
-export async function checkoutIpabObject(cid, destination, { signal } = {}) {
+export async function checkoutIpabObject(
+  cid,
+  destination,
+  { signal, verify = verifyObjectTree } = {},
+) {
   assertObjectCid(cid);
   if (lstatSync(destination, { throwIfNoEntry: false }))
     throw makeError(
@@ -290,8 +294,9 @@ export async function checkoutIpabObject(cid, destination, { signal } = {}) {
       "IPAB_READBACK_INVALID",
       `IPAB returned an unexpected object for ${cid}.`,
     );
-  await verifyObjectTree(destination, cid);
+  const checked = await verify(destination, cid);
   signal?.throwIfAborted();
+  return checked;
 }
 
 export async function inspectIpabRetention(cid, { signal } = {}) {

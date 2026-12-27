@@ -208,6 +208,39 @@ if (operation === ${JSON.stringify(operation)}) {
   }
 });
 
+test("materialized Check Bundles reject oversized files before generic CID hashing", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "sm-check-bundle-limit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
+  const cli = join(root, "fixture.mjs");
+  await writeFile(
+    cli,
+    `
+import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(process.argv.indexOf("fs", 2));
+const cid = ${JSON.stringify(cid)};
+if (args[1] === "stat") console.log(JSON.stringify({ path: args[2], cid }));
+else {
+  const directory = args[args.indexOf("-o") + 1];
+  mkdirSync(directory);
+  for (const file of [".bundle-type.yaml", ".bundle.yaml", "check.json"])
+    writeFileSync(join(directory, file), "");
+  truncateSync(join(directory, "check.json"), 1024 * 1024 + 1);
+  console.log(JSON.stringify({ cid, kind: "bundle" }));
+}
+`,
+  );
+  const original = process.env.IPAB_CLI_ENTRY;
+  process.env.IPAB_CLI_ENTRY = cli;
+  try {
+    await assert.rejects(loadCheckBundle(cid), /File is too large/u);
+  } finally {
+    if (original === undefined) delete process.env.IPAB_CLI_ENTRY;
+    else process.env.IPAB_CLI_ENTRY = original;
+  }
+});
+
 test("cancellation waits for termination instead of accepting late PASS", async () => {
   const abort = new AbortController();
   let worker;

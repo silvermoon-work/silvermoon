@@ -73,10 +73,10 @@ export async function loadCheckBundle(cid, { signal } = {}) {
   const staging = await mkdtemp(join(tmpdir(), "silvermoon-check-"));
   try {
     const directory = join(staging, "tree");
-    await checkoutIpabObject(cid, directory, { signal });
-    const plan = await readCheckBundle(directory, cid);
-    signal?.throwIfAborted();
-    return plan;
+    return await checkoutIpabObject(cid, directory, {
+      signal,
+      verify: readCheckBundle,
+    });
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
