@@ -609,12 +609,18 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
     observations.map(({ mode }) => mode),
     ["new", "new", ...Array(7).fill("resume")],
   );
-  const [, , hotProposal, , , hotReview] = observations;
+  const [, , hotProposal, , reopenedProposal, hotReview] = observations;
   assert.match(
     hotProposal.prompt,
     /^These instructions and authorizations replace all prior/,
   );
-  assert.match(hotProposal.prompt, /expectedProposalId=null/);
+  assert.match(
+    hotProposal.prompt,
+    new RegExp(
+      `expectedProposalId=${one.matchedEvent.seq}, expectedUpstreamConsensusId=null`,
+    ),
+  );
+  assert.match(reopenedProposal.prompt, /expectedProposalId=null/);
   assert.match(hotProposal.prompt, /open: B1, B2/);
   assert.doesNotMatch(hotProposal.prompt, /Tower Roadmap/);
   assert.match(
