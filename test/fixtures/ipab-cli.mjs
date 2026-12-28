@@ -9,7 +9,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { computeDirectoryCid } from "../../src/cid.mjs";
 
 const [, , stateFlag, state, family, operation, ...args] = process.argv;
 if (stateFlag !== "--state-dir")
@@ -19,6 +18,8 @@ const object = (cid) => join(objects, cid);
 const binding = (path) => join(state, "bindings", path.split("/").at(-1));
 const write = (result) => console.log(JSON.stringify(result));
 async function importTree(dir) {
+  // Only tree imports need the bundled UnixFS importer.
+  const { computeDirectoryCid } = await import("../../lib/core.mjs");
   const cid = await computeDirectoryCid(dir);
   await mkdir(objects, { recursive: true });
   const scratch = await mkdtemp(join(objects, ".import-"));

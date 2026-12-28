@@ -66,7 +66,7 @@ function fixture(t) {
         env: { ...env, ...options.env },
         cwd: options.cwd ?? dir,
         encoding: "utf8",
-        timeout: 12000,
+        timeout: options.timeout ?? 12_000,
       },
     );
     assert.ifError(res.error);
@@ -543,6 +543,9 @@ test("TC-B4-01 / TC-B5-01: formal activation is independent; explicit preset cha
   }
   const at = (ledgerDir, command, flags, options) =>
     json([command, "--ledger", ledgerDir, ...flags], undefined, options);
+  const importFixturePreset = (ledgerDir, preset) =>
+    // Each role and template requires several sequential IPAB subprocesses.
+    at(ledgerDir, "import-preset", ["--preset", preset], { timeout: 45_000 });
   const rolesPreset = join(dir, "fixture-roles");
   mkdirSync(rolesPreset);
   writeFileSync(
@@ -559,7 +562,7 @@ test("TC-B4-01 / TC-B5-01: formal activation is independent; explicit preset cha
     join(rolesPreset, "roles"),
     { recursive: true },
   );
-  at(ledger, "import-preset", ["--preset", rolesPreset]);
+  importFixturePreset(ledger, rolesPreset);
   const fixtureTemplate = JSON.parse(
     readFileSync(
       join(
@@ -686,7 +689,7 @@ test("TC-B4-01 / TC-B5-01: formal activation is independent; explicit preset cha
   });
   const bundle = join(dir, "exported");
   at(ledger, "export-preset", ["--out", bundle, "--id", "formal"]);
-  at(target, "import-preset", ["--preset", bundle]);
+  importFixturePreset(target, bundle);
   for (const template of ["formal-gates", "formal-skip"]) {
     const id = launch(target, ["--template", template, "--activate"]);
     const expected = formal(initialTask);
