@@ -1172,6 +1172,7 @@ export function applyEventToRawState(rawState, ev) {
   if (
     ["stage.proposed", "stage.approved", "stage.rejected"].includes(ev.type)
   ) {
+    assertTaskNotClosed(changedBefore);
     const index = currentStageIndex(changedBefore);
     if (
       index < 0 ||

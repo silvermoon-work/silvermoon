@@ -441,13 +441,13 @@ describe("Task priority event sourcing and planning", () => {
       reason: "Unblock parent",
     });
     assert.equal((await plan()).parallelizable[0].taskId, parent.id);
-    const proposal = await submit(parent.id, "later");
     await addDirective({
       ledgerDir,
       scope: "task",
       taskId: parent.id,
       text: "Keep stage state",
     });
+    const proposal = await submit(parent.id, "later");
     const beforeChange = f.state();
     for (const priority of ["low", "high", "urgent"]) {
       const result = await f.change(parent.id, priority);
@@ -617,6 +617,7 @@ describe("task.waits.updated persistence and replay", () => {
       const update = {
         type: "task.waits.updated",
         actor,
+        eventSchemaVersion: events[0].eventSchemaVersion,
         payload: {
           taskId,
           dependencies:
@@ -810,6 +811,7 @@ describe("task.closed persistence and replay", () => {
       seq: before.latestSeq + 1,
       ts: events.at(-1).ts,
       type: "task.closed",
+      eventSchemaVersion: events[0].eventSchemaVersion,
       actor,
       payload: {
         taskId: active.id,

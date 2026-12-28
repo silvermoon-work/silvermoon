@@ -51,6 +51,7 @@ import {
   withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -177,6 +178,7 @@ it("all Worker submissions keep an addition stale even if it is retired before s
       if (action !== "propose") proposal = await newProposal();
       const old = await dispatch();
       await retireDirective({ ledgerDir, id: existing.id });
+      if (action !== "propose") proposal = await newProposal();
       await addDirective({
         ledgerDir,
         scope: "project",
@@ -387,7 +389,7 @@ describe("Runner dependency updates", () => {
       );
       assert.ok(fresh);
       await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
-      await submit(fresh);
+      await withRegisteredDispatch(ledgerDir, fresh, submit);
     }
   });
 

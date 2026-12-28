@@ -12,7 +12,9 @@ import {
 } from "../src/runner-session-usage.mjs";
 import { parseSessionPolicy, planSession } from "../src/runner-sessions.mjs";
 import { sessionControl } from "../src/session-control.mjs";
+import { stageBasis } from "../src/stage-basis.mjs";
 import { measureStageConvergence } from "../src/stage-convergence.mjs";
+import { EVENT_SCHEMA_VERSION, reduceEvents } from "../src/tower.mjs";
 import { sessionMetrics } from "../eval/usage-report.mjs";
 import { normalizeUsage } from "../src/usage.mjs";
 
@@ -450,6 +452,7 @@ test("Task #51 reference counts three distinct returns and three actual rework p
     type,
     ts: "2026-12-27T00:00:00.000Z",
     actor,
+    eventSchemaVersion: EVENT_SCHEMA_VERSION,
     payload,
   });
   const events = [
@@ -470,13 +473,15 @@ test("Task #51 reference counts three distinct returns and three actual rework p
       },
     }),
   ];
+  const { _raw, tasks } = reduceEvents(events);
+  const basisCid = stageBasis(_raw, tasks.get(taskId), 0);
   const proposals = [968, 970, 973, 976];
   for (const [index, seq] of proposals.entries()) {
     events.push(
       event(
         seq,
         "stage.proposed",
-        { taskId, stageId, artifactCid: "fixture", proposer: "qa" },
+        { taskId, stageId, basisCid, artifactCid: "fixture", proposer: "qa" },
         "qa",
       ),
     );
@@ -488,6 +493,7 @@ test("Task #51 reference counts three distinct returns and three actual rework p
         {
           taskId,
           stageId,
+          basisCid,
           proposalId: seq,
           approver: "pm",
         },

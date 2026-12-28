@@ -37,6 +37,7 @@ import {
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
+  stageBasis,
   transact,
 } from "../src/core.mjs";
 import { recordDispatchLaunch } from "../src/dispatch-comparisons.mjs";
@@ -755,7 +756,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   const publish = async (packet, owner) => {
     const {
       events: [matchedEvent],
-    } = await transact(ledgerDir, () => ({
+    } = await transact(ledgerDir, (state) => ({
       events: [
         {
           type: "stage.proposed",
@@ -763,6 +764,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
           payload: {
             taskId: packet.taskId,
             stageId: packet.stageId,
+            basisCid: stageBasis(state._raw, state.tasks.get(packet.taskId), 0),
             dispatchId: packet.dispatchId,
             artifactCid: "index-fixture",
             proposer: packet.role,
