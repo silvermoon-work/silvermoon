@@ -350,6 +350,7 @@ test("offline cutover refuses a live legacy wait with no gate and leaves history
       ts: events[0].ts,
       type: "task.created",
       actor: "silvermoon",
+      eventSchemaVersion: events[0].eventSchemaVersion,
       payload,
     });
   const prefix = events.map((event) => `${JSON.stringify(event)}\n`).join("");
