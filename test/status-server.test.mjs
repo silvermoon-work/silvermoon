@@ -1232,6 +1232,143 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.equal(third.hasMore, false);
 });
 
+test("AC-10: built serve v2 exposes attribute snapshots and correlates SSE with history", async (t) => {
+  const f = fixture(t);
+  const slug = "tag-qa";
+  await f.project(slug);
+  const invoke = async (...args) =>
+    JSON.parse(
+      (
+        await run(
+          process.execPath,
+          [cli, ...args, "--project", slug, "--json"],
+          { env: f.env, timeout: 5000 },
+        )
+      ).stdout,
+    );
+  const a = await invoke(
+    "create-task",
+    "--title",
+    "A",
+    "--tags",
+    "domain",
+    "--tags",
+    "domain:ipab",
+  );
+  const b = await invoke(
+    "create-task",
+    "--title",
+    "B",
+    "--tags",
+    "domain:ipab",
+  );
+  await invoke("create-task", "--title", "C", "--tags", "domain:silvermoon");
+  const held = await reservePort();
+  const { port } = held.address();
+  const reserved = once(held, "close");
+  held.close();
+  await reserved;
+  const child = spawn(
+    process.execPath,
+    [
+      cli,
+      "serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--token",
+      "-",
+    ],
+    { env: f.env },
+  );
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stdin.end(`${token}\n`);
+  await until(() => output.includes("listening"), "attribute server readiness");
+  const address = { address: "127.0.0.1", port };
+  const get = (path) => query(address, path, { headers: auth });
+  assert.equal((await query(address, statusPath(slug))).status, 401);
+  const health = (await get("/api/health")).body;
+  assert.equal(health.service, "silvermoon");
+  assert.equal(health.protocolVersion, 2);
+  const snapshot = async () => (await get(statusPath(slug))).body;
+  const baseline = await snapshot();
+  assert.deepEqual(baseline.tags, [
+    "domain",
+    "domain:ipab",
+    "domain:silvermoon",
+  ]);
+  const { historyId } = baseline;
+  const client = await stream(t, address, auth);
+  const summarize = async (after, seq, taskId) => {
+    const page = (
+      await get(`${historyPath(slug)}?afterSeq=${after}&historyId=${historyId}`)
+    ).body;
+    assert.equal(page.historyId, historyId);
+    assert.equal(page.nextAfterSeq, seq);
+    assert.equal(page.hasMore, false);
+    assert.equal(page.events.length, 1);
+    const [item] = page.events;
+    assert.deepEqual(
+      [item.type, item.taskId, item.seq, item.stageId],
+      ["task.tags.updated", taskId, seq, null],
+    );
+    for (const field of ["payload", "add", "remove"])
+      assert.equal(Object.hasOwn(item, field), false);
+    return item;
+  };
+  let cursor = baseline.latestSeq;
+  for (const [option, tag, tags] of [
+    ["--add", "domain:silvermoon", ["domain", "domain:silvermoon"]],
+    ["--remove", "domain:", ["domain"]],
+  ]) {
+    const { seq } = await invoke("tag-task", "--task", a.id, option, tag);
+    await until(
+      () => payloads(client, "ledger").some((item) => item.seq === seq),
+      `SSE tag delta ${seq}`,
+    );
+    const item = await summarize(cursor, seq, a.id);
+    assert.deepEqual(
+      payloads(client, "ledger").find((notice) => notice.seq === seq),
+      { slug, historyId, seq, event: item },
+    );
+    const view = await snapshot();
+    assert.equal(view.latestSeq, seq);
+    assert.deepEqual(view.tasks.find(({ id }) => id === a.id).tags, tags);
+    assert.deepEqual(view.tags, baseline.tags);
+    cursor = seq;
+  }
+  client.close();
+  const { seq } = await invoke(
+    "tag-task",
+    "--task",
+    b.id,
+    "--remove",
+    "domain:ipab",
+  );
+  const reconnect = await stream(t, address, {
+    ...auth,
+    "Last-Event-ID": String(cursor),
+  });
+  await summarize(cursor, seq, b.id);
+  const after = await snapshot();
+  assert.equal(after.latestSeq, seq);
+  assert.deepEqual(after.tags, ["domain", "domain:silvermoon"]);
+  assert.deepEqual(after.tasks.find(({ id }) => id === b.id).tags, []);
+  assert.deepEqual(payloads(reconnect, "ledger"), []);
+  reconnect.close();
+});
+
 test("v2 windows, validated cursors and same-directory reset", async (t) => {
   const f = fixture(t);
   const p = await f.project("demo");

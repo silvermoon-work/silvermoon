@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { normalizeTaskTag } from "./task-tags.mjs";
+import { normalizeTaskTag, normalizeTaskTagEdit } from "./task-tags.mjs";
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -390,7 +390,6 @@ function setFlag(flags, key, val) {
 }
 
 const CREATE_TASK_LISTS = ["tags", "depends-on", "related"];
-const TAG_OPTIONS = new Set(["tags", "add", "remove"]);
 const REPEATABLE_OPTIONS = {
   master: new Map([
     ["wait-event", ["on"]],
@@ -440,9 +439,11 @@ export function readRepeatableOptions(cli, command, flags, args) {
               `--${key} does not accept commas. Repeat --${key} with one value per occurrence.`,
             );
           }
-          if (TAG_OPTIONS.has(key)) {
+          if (key === "tags" || command === "tag-task") {
             try {
-              return normalizeTaskTag(value);
+              return command === "tag-task"
+                ? normalizeTaskTagEdit(value)
+                : normalizeTaskTag(value);
             } catch (error) {
               throw invalidArgument(`--${key}: ${error.message}`);
             }

@@ -2478,8 +2478,10 @@ export function reduceEvents(events, baseSnapshot = null) {
     (baseSnapshot ? deserializeRawState(baseSnapshot) : null) ||
     createEmptyRawState();
   applyEventsToRawState(raw, events);
+  return projectLedgerState(raw);
+}
 
-  // Return a deterministic derived state view
+export function projectLedgerState(raw) {
   return {
     project: raw.project,
     waitModel: raw.waitModel,
