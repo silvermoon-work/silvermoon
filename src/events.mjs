@@ -308,6 +308,7 @@ export function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
       if (
         parsed &&
         parsed.snapshotSchemaVersion === SNAPSHOT_SCHEMA_VERSION &&
+        Array.isArray(parsed.consumedDispatchIds) &&
         parsed.seq === cand.seq
       ) {
         return parsed;

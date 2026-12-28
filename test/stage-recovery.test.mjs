@@ -204,13 +204,146 @@ test("Worker task views keep Andon metadata but not local stop evidence across t
   }
 });
 
+async function assertResultRejected(ledger, result, code) {
+  const current = getCurrentSegmentPath(ledger);
+  const before = readFileSync(current);
+  const prefix = readEvents(ledger);
+  const snapshot = serializeRawState(reduceEvents(prefix)._raw);
+  const raw = deserializeRawState(snapshot);
+  const event = {
+    ...result,
+    eventSchemaVersion: 2,
+    seq: snapshot.seq + 1,
+    ts: prefix.at(-1).ts,
+  };
+  assert.throws(() => applyEventToRawState(raw, event), { code });
+  assert.deepEqual(serializeRawState(raw), snapshot);
+  assert.throws(() => reduceEvents([...prefix, event]), { code });
+  assert.throws(() => reduceEvents([event], snapshot), { code });
+  await assert.rejects(
+    transact(ledger, () => ({ events: [result] })),
+    {
+      code,
+    },
+  );
+  assert.deepEqual(readFileSync(current), before);
+  assert.deepEqual(serializeRawState(loadLedgerState(ledger)._raw), snapshot);
+}
+
+test("Andon dispatch is consumed after A-B-A in trial, full replay and snapshot replay", async (t) => {
+  const ledger = mkdtempSync(join(tmpdir(), "sm-andon-aba-"));
+  t.after(() => rmSync(ledger, { force: true, recursive: true }));
+  await initProject({ ledgerDir: ledger, slug: "demo", goal: "Andon ABA" });
+  const scope = { taskId: "1", stageId: "work" };
+  const append = (...events) =>
+    transact(ledger, () => ({ events }), { segmentSize: 999 });
+  const { state: initial } = await append(
+    {
+      type: "role.defined",
+      actor: "silvermoon",
+      payload: { id: "dev", cid: "dev-cid" },
+    },
+    {
+      type: "task.created",
+      actor: "silvermoon",
+      payload: {
+        id: "1",
+        title: "Work",
+        status: "active",
+        dependencies: [],
+        towerSpec: { stages: [stage("work")] },
+      },
+    },
+  );
+  const basis = (state) => stageBasis(state._raw, state.tasks.get("1"), 0);
+  const basisCid = basis(initial);
+  const dispatch = { ...scope, basisCid, dispatchId: "old-dispatch" };
+  const { state: stopped } = await append({
+    type: "stage.andon",
+    actor: "dev",
+    payload: {
+      ...dispatch,
+      role: "dev",
+      action: "propose",
+      dispatchEpoch: 1,
+      proposalId: null,
+      kind: "reported",
+      reason,
+    },
+  });
+  assert.equal(stopped.tasks.get("1").andon.seq, 4);
+  const { state: changed } = await append({
+    type: "directive.added",
+    actor: "silvermoon",
+    payload: { scope: "task", taskId: "1", text: "Correction" },
+  });
+  assert.notEqual(basis(changed), basisCid);
+  const { state: restored } = await append({
+    type: "directive.retired",
+    actor: "silvermoon",
+    payload: { id: "dir-5", addedSeq: 5 },
+  });
+  assert.equal(restored.latestSeq, 6);
+  assert.equal(basis(restored), basisCid);
+  assert.equal(restored.tasks.get("1").dispatchEpoch, 3);
+  assert.equal(restored.tasks.get("1").andon, undefined);
+  const snapshot = serializeRawState(restored._raw);
+  const snapshotPath = writeSnapshot(ledger, restored._raw);
+  const snapshotBytes = readFileSync(snapshotPath);
+  const old = {
+    type: "stage.proposed",
+    actor: "dev",
+    payload: {
+      ...dispatch,
+      proposer: "dev",
+      artifactCid: "fixture",
+      contractRevision: 1,
+      upstreamConsensusId: null,
+    },
+  };
+  const fence = {
+    roleCid: "dev-cid",
+    dispatchEpoch: 3,
+    towerRevision: 1,
+    workspaceRevision: 1,
+    contractRevision: 1,
+    approvalPolicyRevision: 1,
+    expectedProposalId: null,
+  };
+  const proposal = (dispatchId, patch = {}) => ({
+    ...old,
+    payload: {
+      ...old.payload,
+      dispatchId,
+      dispatchFence: { ...fence, ...patch },
+    },
+  });
+  for (const result of [
+    old,
+    proposal("old-dispatch", { dispatchEpoch: 1 }),
+    proposal("old-dispatch"),
+    proposal("unconsumed", { dispatchEpoch: 1 }),
+    proposal("unconsumed", { roleCid: "stale-role" }),
+    proposal("unconsumed", { expectedProposalId: 99 }),
+  ]) {
+    await assertResultRejected(ledger, result, "STALE_DISPATCH");
+  }
+  assert.deepEqual(readFileSync(snapshotPath), snapshotBytes);
+  const { events, state } = await append(proposal("fresh-dispatch"));
+  assert.equal(state.tasks.get("1").status, "completed");
+  assert.equal(state.tasks.get("1").tower.stages[0].currentConsensusId, 7);
+  assert.deepEqual(
+    serializeRawState(reduceEvents(events, snapshot)._raw),
+    serializeRawState(reduceEvents(readEvents(ledger))._raw),
+  );
+});
+
 test("stage result trial, full replay and snapshot deltas reject invalid actors, work and reviews without side effects", async (t) => {
   const f = await fixture(
     t,
     [stage("design", "dev", ["arch", "user"])],
     `process.exitCode = 7;`,
   );
-  const current = getCurrentSegmentPath(f.ledger);
   const proposal = (task, extra = {}) => ({
     type: "stage.proposed",
     actor: "dev",
@@ -225,27 +358,7 @@ test("stage result trial, full replay and snapshot deltas reject invalid actors,
       ...extra,
     },
   });
-  const verify = async (result, code) => {
-    const before = readFileSync(current);
-    const prefix = f.events();
-    const snapshot = serializeRawState(reduceEvents(prefix)._raw);
-    const raw = deserializeRawState(snapshot);
-    const event = {
-      ...result,
-      eventSchemaVersion: 2,
-      seq: snapshot.seq + 1,
-      ts: prefix.at(-1).ts,
-    };
-    assert.throws(() => applyEventToRawState(raw, event), { code });
-    assert.deepEqual(serializeRawState(raw), snapshot);
-    assert.throws(() => reduceEvents([...prefix, event]), { code });
-    assert.throws(() => reduceEvents([event], snapshot), { code });
-    await assert.rejects(
-      transact(f.ledger, () => ({ events: [result] })),
-      { code },
-    );
-    assert.deepEqual(readFileSync(current), before);
-  };
+  const verify = (result, code) => assertResultRejected(f.ledger, result, code);
   await verify({ ...proposal(f.getTask()), actor: "arch" }, "FORBIDDEN");
   await verify(
     proposal(f.getTask(), { contractRevision: 2 }),
@@ -283,6 +396,30 @@ test("stage result trial, full replay and snapshot deltas reject invalid actors,
     review("arch", { approver: "arch" }, "stage.rejected"),
     "INVALID_TEXT_INPUT",
   );
+  const task = f.getTask();
+  for (const type of ["stage.approved", "stage.rejected"]) {
+    await verify(
+      review(
+        "arch",
+        {
+          approver: "arch",
+          reason: "Rework",
+          dispatchId: "stale-review",
+          dispatchFence: {
+            roleCid: loadLedgerState(f.ledger).roles.get("arch").cid,
+            dispatchEpoch: task.dispatchEpoch - 1,
+            towerRevision: task.towerRevision,
+            workspaceRevision: task.workspaceRevision,
+            contractRevision: 1,
+            approvalPolicyRevision: 1,
+            expectedProposalId: proposalId,
+          },
+        },
+        type,
+      ),
+      "STALE_DISPATCH",
+    );
+  }
   await transact(f.ledger, () => ({
     events: [review("silvermoon", { confirmation: "Confirmed" })],
   }));

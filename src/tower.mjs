@@ -32,7 +32,17 @@ import {
 
 export { DISPATCH_FAILURE_THRESHOLD, stageBasis } from "./stage-basis.mjs";
 export const EVENT_SCHEMA_VERSION = 2;
-export const SNAPSHOT_SCHEMA_VERSION = 3;
+export const SNAPSHOT_SCHEMA_VERSION = 4;
+const STAGE_RESULT_EVENTS = new Set([
+  "stage.proposed",
+  "stage.approved",
+  "stage.rejected",
+]);
+const DISPATCH_END_EVENTS = new Set([
+  ...STAGE_RESULT_EVENTS,
+  "stage.dispatch.failed",
+  "stage.andon",
+]);
 const WAIT_GRAPH_EVENTS = new Set([
   "task.created",
   "task.waits.updated",
@@ -781,6 +791,14 @@ export function basisChangeIndex(raw, task, stageId, { retry = false } = {}) {
   return index;
 }
 
+function isUnconsumedDispatch(state, dispatchId) {
+  return (
+    typeof dispatchId === "string" &&
+    dispatchId.trim().length > 0 &&
+    !state.consumedDispatchIds.has(dispatchId)
+  );
+}
+
 function applyDispatchBlock(state, ev, p) {
   const task = state.tasks.get(p.taskId);
   const idx = currentStageIndex(task);
@@ -798,9 +816,7 @@ function applyDispatchBlock(state, ev, p) {
     p.basisCid !== stageBasis(state, task, idx) ||
     task.dispatchEpoch !== p.dispatchEpoch ||
     stage.currentProposalId !== p.proposalId ||
-    typeof p.dispatchId !== "string" ||
-    !p.dispatchId.trim() ||
-    attempts?.dispatchId === p.dispatchId ||
+    !isUnconsumedDispatch(state, p.dispatchId) ||
     ev.actor !== (failed ? "silvermoon" : p.role) ||
     (state.waitModel === 2
       ? unmetAt(state, task, p.stageId).length > 0
@@ -1115,6 +1131,7 @@ export function createEmptyRawState() {
     consensusHistory: new Map(),
     wiki: { cid: null, updatedAt: null, updatedBy: null, summary: null },
     tasks: new Map(),
+    consumedDispatchIds: new Set(),
     directives: new Map(),
     directiveIndex: new Map(),
     directiveWatermarks: new Map(),
@@ -1228,19 +1245,27 @@ function validateStageResult(raw, task, ev, p) {
     )
       throw makeError("INVALID_TEXT_INPUT", "Rejection requires a reason.");
   }
+  const dispatched = p.dispatchId != null;
+  const fence = p.dispatchFence;
   if (
-    p.dispatchId != null &&
-    (typeof p.dispatchId !== "string" ||
-      !p.dispatchId.trim() ||
-      task.dispatchFailure?.dispatchId === p.dispatchId ||
-      stage.proposals.some(({ dispatchId }) => dispatchId === p.dispatchId) ||
-      stage.reviews.some(({ dispatchId }) => dispatchId === p.dispatchId))
+    dispatched
+      ? !isUnconsumedDispatch(raw, p.dispatchId) ||
+        !fence ||
+        !raw.roles.has(ev.actor) ||
+        fence.roleCid !== raw.roles.get(ev.actor).cid ||
+        fence.dispatchEpoch !== task.dispatchEpoch ||
+        fence.towerRevision !== task.towerRevision ||
+        fence.workspaceRevision !== task.workspaceRevision ||
+        fence.contractRevision !== stage.contractRevision ||
+        fence.approvalPolicyRevision !== stage.approvalPolicyRevision ||
+        fence.expectedProposalId !== stage.currentProposalId
+      : Object.hasOwn(p, "dispatchFence")
   )
     throw makeError(
       "STALE_DISPATCH",
-      "Stage result dispatch is invalid or consumed.",
+      "Stage result dispatch is stale, invalid or consumed.",
     );
-  assertStageDependencies(raw, task, stage.stageId, p.dispatchId != null);
+  assertStageDependencies(raw, task, stage.stageId, dispatched);
 }
 
 export function applyEventToRawState(rawState, ev) {
@@ -1269,7 +1294,7 @@ export function applyEventToRawState(rawState, ev) {
   const waitersBefore = trackMilestones
     ? snapshotWaiters(rawState, changedId)
     : [];
-  if (["stage.proposed", "stage.approved", "stage.rejected"].includes(ev.type))
+  if (STAGE_RESULT_EVENTS.has(ev.type))
     validateStageResult(rawState, changedBefore, ev, p);
   if (v2) {
     const specs = [
@@ -2429,6 +2454,8 @@ export function applyEventToRawState(rawState, ev) {
       });
     }
   }
+  if (p.dispatchId != null && DISPATCH_END_EVENTS.has(ev.type))
+    rawState.consumedDispatchIds.add(p.dispatchId);
   rawState.latestSeq = ev.seq;
   rawState.eventCount += 1;
   return terminalChanges;
@@ -2477,6 +2504,7 @@ export function serializeRawState(rawState) {
     }),
     wiki: cloneJson(rawState.wiki),
     tasks: cloneJson(tasks),
+    consumedDispatchIds: [...rawState.consumedDispatchIds],
     directives: cloneJson(directives),
     directiveWatermarks: cloneJson(directiveWatermarks),
     runner: cloneJson(rawState.runner),
@@ -2507,6 +2535,8 @@ export function deserializeRawState(snapshot) {
     },
   );
   raw.tasks = new Map(cloneJson(snapshot.tasks || []));
+  if (!Array.isArray(snapshot.consumedDispatchIds)) return null;
+  raw.consumedDispatchIds = new Set(snapshot.consumedDispatchIds);
   for (const task of raw.tasks.values()) {
     task.priority = Object.hasOwn(task, "priority")
       ? validateTaskPriority(task.priority)

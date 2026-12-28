@@ -2458,6 +2458,22 @@ function dispatchEventPayload(pre, stage) {
   };
 }
 
+function stageResultDispatch(pre, task, stage) {
+  if (!pre) return { dispatchId: null };
+  return {
+    dispatchId: pre.dispatchId,
+    dispatchFence: {
+      roleCid: pre.roleCid,
+      dispatchEpoch: task.dispatchEpoch,
+      towerRevision: task.towerRevision,
+      workspaceRevision: task.workspaceRevision,
+      contractRevision: stage.contractRevision,
+      approvalPolicyRevision: stage.approvalPolicyRevision,
+      expectedProposalId: stage.currentProposalId,
+    },
+  };
+}
+
 export async function raiseAndon({
   ledgerDir,
   taskId,
@@ -3134,7 +3150,7 @@ async function proposeStageImpl({
               ...(addition?.digest
                 ? { appendChecksDigest: addition.digest }
                 : {}),
-              dispatchId: dispatchPreconditions?.dispatchId || null,
+              ...stageResultDispatch(dispatchPreconditions, task, stage),
               ackDirectiveSeq: effectiveAck,
             },
           },
@@ -3351,7 +3367,7 @@ export async function approveStage({
               ? { appendChecksDigest: addition.digest }
               : {}),
             confirmation: approver === "user" ? String(confirmation) : null,
-            dispatchId: dispatchPreconditions?.dispatchId || null,
+            ...stageResultDispatch(dispatchPreconditions, task, stage),
             ackDirectiveSeq: effectiveAck,
           },
         },
@@ -3504,7 +3520,7 @@ export async function rejectStage({
             approver,
             reason: String(reason),
             confirmation: confirmation ? String(confirmation) : null,
-            dispatchId: dispatchPreconditions?.dispatchId || null,
+            ...stageResultDispatch(dispatchPreconditions, task, stage),
             ackDirectiveSeq: effectiveAck,
           },
         },
