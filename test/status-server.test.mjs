@@ -31,7 +31,11 @@ import {
   pauseRunner,
 } from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
-import { withExclusiveLock } from "../src/events.mjs";
+import {
+  loadLedgerState,
+  withExclusiveLock,
+  writeSnapshot,
+} from "../src/events.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
 import { createStatusProjects } from "../src/status-projects.mjs";
@@ -208,6 +212,13 @@ function eventRow(
   actor = "silvermoon",
   ts = "2026-12-01T10:00:00.000Z",
 ) {
+  if (type === "stage.proposed")
+    payload = {
+      proposer: actor,
+      contractRevision: 1,
+      upstreamConsensusId: null,
+      ...payload,
+    };
   if (["stage.proposed", "stage.approved"].includes(type))
     payload = { ...payload, basisCid: boardBasis(payload.taskId) };
   return `${JSON.stringify({ eventSchemaVersion: 2, seq, type, ts, actor, payload })}\n`;
@@ -227,6 +238,51 @@ function boardBasis(id) {
   ]);
   return stageBasis(_raw, tasks.get(id), 0);
 }
+
+test("an incompatible snapshot prefix is isolated from healthy projects in HTTP and SSE", async (t) => {
+  const f = fixture(t);
+  const old = await f.project("legacy");
+  const healthy = await f.project("healthy");
+  const state = loadLedgerState(old.ledgerDir);
+  writeSnapshot(old.ledgerDir, state._raw);
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  assert.equal((await query(address, statusPath("legacy"))).status, 200);
+  const sentinel = "PRIVATE-LEGACY-PREFIX";
+  const first = JSON.parse(readFileSync(old.current, "utf8"));
+  atomicWriteSync(
+    old.current,
+    eventRow(1, first.type, { ...first.payload, goal: sentinel }).replace(
+      '"eventSchemaVersion":2,',
+      "",
+    ),
+  );
+  await until(
+    () =>
+      client.frames.includes(
+        event("project", { slug: "legacy", state: "unavailable" }),
+      ),
+    "legacy project became unavailable",
+  );
+  const bad = await query(address, statusPath("legacy"));
+  const history = await query(address, historyPath("legacy"));
+  assert.equal(bad.status, 503);
+  assert.equal(history.status, 503);
+  assert.match(JSON.stringify(bad.body), /PROJECT_UNAVAILABLE/);
+  appendFileSync(healthy.current, eventRow(2, "task.created", boardTask("1")));
+  await until(
+    () =>
+      payloads(client, "ledger").some(
+        ({ slug, seq }) => slug === "healthy" && seq === 2,
+      ),
+    "healthy project still publishes",
+  );
+  assert.equal((await query(address, statusPath("healthy"))).status, 200);
+  assert.doesNotMatch(
+    JSON.stringify([bad.body, history.body, client.frames]),
+    new RegExp(sentinel),
+  );
+});
 
 test("HTTP and SSE report Andon and retry without disclosing the reason", async (t) => {
   const f = fixture(t);
@@ -272,6 +328,11 @@ test("HTTP and SSE report Andon and retry without disclosing the reason", async 
   assert.equal(stopped.recentEvents.at(-1).type, "stage.andon");
   assert.equal(stopped.needUserItems[0].reason, "andon");
   assert.equal(stopped.needUserItems[0].basisCid, basisCid);
+  assert.equal(
+    stopped.tasks[0].gates[0].nextStep,
+    "核实停线原因，修正受影响的输入或等待环境恢复。",
+  );
+  assert.doesNotMatch(JSON.stringify(stopped), /retry-stage --task/);
   appendFileSync(
     project.current,
     eventRow(5, "stage.retried", {
@@ -1283,6 +1344,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       ...proposal,
       proposalId: 3,
       approver: "user",
+      confirmation: "PRIVATE-CONFIRMATION",
     }) + eventRow(6, "runner.paused", { reason: "PRIVATE-PAUSE" }),
   );
   unlinkSync(p.lock);

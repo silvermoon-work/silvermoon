@@ -213,6 +213,30 @@ describe("stage recovery CLI and documentation", () => {
     const skill = read("skills/silvermoon/SKILL.md");
     const protocol = read("skills/silvermoon/WORKER_PROTOCOL.md");
     const guide = read("docs/stage-recovery.zh-CN.md");
+    const design = read("docs/silvermoon-skill-design.md");
+    const serve = read("docs/serve.zh-CN.md");
+    assert.match(
+      master.stdout,
+      /Retrying a stage invalidates it and downstream work.*reactivate a completed task/,
+    );
+    assert.match(
+      master.stdout,
+      /retiring a stage-targeted directive can reactivate a completed task/,
+    );
+    assert.match(protocol, /your task, role and stage/);
+    assert.match(
+      protocol,
+      /Retirement of an applicable directive\s+changes the stage basis/,
+    );
+    assert.match(design, /\(taskId, role, stageId\)/);
+    assert.match(
+      design,
+      /无论新增或减少审批人，都必须重新提案并按新策略完成审批/,
+    );
+    assert.match(
+      serve,
+      /pending\|checking\|blocked\|proposed\|rejected\|approved\|skipped/,
+    );
     assert.match(skill, masterUsage);
     assert.match(
       skill,

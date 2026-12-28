@@ -64,7 +64,11 @@ export * from "./dual-loop.mjs";
 export * from "./wait-event.mjs";
 export * from "./cli-shared.mjs";
 export * from "./task-focus.mjs";
-export { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
+export {
+  resolveGateScope,
+  taskWaitView,
+  workerTaskWaitView,
+} from "./task-wait-view.mjs";
 export * from "./task-priority.mjs";
 export { readRegularFile } from "./read-regular-file.mjs";
 export {

@@ -145,7 +145,7 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 
 ## 6. Directives & Stale Dispatches
 
-- Follow both `[NEW]` (not yet acknowledged by your task and role) and
+- Follow both `[NEW]` (not yet acknowledged by your task, role and stage) and
   `[ACTIVE]` (previously acknowledged and still in effect). You do not need to
   copy directives into your role note to keep them visible.
 - Use the dispatched `directiveWatermarkSeq` for `--ack-directives` or let the
@@ -155,9 +155,10 @@ Preserve `backticks`, $var, and multiline **Markdown**.
 - If submission returns `STALE_DISPATCH`, preserve your `draftDir` and exit
   cleanly so the Runner can recompute. Do not retry with a fabricated watermark
   or `--manual`. New applicable directives can make your dispatch stale even if
-  they are retired before you submit. Retirement alone only changes future
-  prompt visibility. Workers cannot run Master-only `retire-directive` or
-  `close-task`; closed tasks are not re-dispatched.
+  they are retired before you submit. Retirement of an applicable directive
+  changes the stage basis and invalidates affected work; ordinary directives do
+  not change stages with valid consensus. Workers cannot run Master-only
+  `retire-directive` or `close-task`; closed tasks are not re-dispatched.
 
   A new dependency on the current action or an invalidated prerequisite also
   makes the dispatch stale. Do not clean up the draft, submit manually, or

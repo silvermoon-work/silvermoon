@@ -449,11 +449,23 @@ function ledger(approvers = []) {
     if (type.startsWith("stage.") && payload.basisCid === undefined) {
       payload = { ...payload, basisCid: stageBasis(state()._raw, task(), 0) };
     }
+    if (type === "stage.proposed")
+      payload = {
+        proposer: "dev",
+        contractRevision: 1,
+        upstreamConsensusId: null,
+        ...payload,
+      };
     events.push({
       eventSchemaVersion: 2,
       type,
       payload,
-      actor: "silvermoon",
+      actor:
+        type === "stage.proposed"
+          ? "dev"
+          : type === "stage.approved"
+            ? payload.approver
+            : "silvermoon",
       seq: events.length + 1,
       ts: "2026-01-01T00:00:00Z",
     });

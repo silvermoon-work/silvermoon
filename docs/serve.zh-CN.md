@@ -141,7 +141,9 @@ v3 客户端必须校验健康响应的服务标识及版本、各接口必需�
 不含优先级值；收到 SSE `ledger` 通知后重读快照。
 早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
 项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
-状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
+状态为 `pending|checking|blocked|proposed|rejected|approved|skipped`；其中
+`checking` 表示等待 Check，`blocked`
+表示 Check 异常停线。无当前阶段、无 label 或
 无有效提案时，对应字段为 `null`。阶段进度只计有效 `approved`，分母排除跳过项，
 零分母不显示为已完成。
 

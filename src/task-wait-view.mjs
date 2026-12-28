@@ -36,3 +36,17 @@ export function taskWaitView(raw, task, gateScope) {
     gateScope,
   };
 }
+
+export function workerTaskWaitView(raw, task, gateScope) {
+  const view = taskWaitView(raw, task, gateScope);
+  const safe = (gate) => {
+    const visible = { ...gate };
+    delete visible.message;
+    return visible;
+  };
+  return {
+    ...view,
+    blockers: view.blockers.map(safe),
+    gates: view.gates.map(safe),
+  };
+}

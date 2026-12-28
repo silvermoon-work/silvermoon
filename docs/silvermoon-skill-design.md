@@ -408,18 +408,10 @@ Review (by stage.approved / stage.rejected)
   数组仅保留用于审计，永不自动复活）；重新达成共识必须基于新提案生成全新的
   `consensusId`。
 - **审批策略变更规则（`approvalPolicyRevision`）**：`Review` 严格绑定
-  `proposalId`；任何 `approvers` 变更（`set-stage-approvers` /
-  `add-approver`）均递增 `approvalPolicyRevision`，且**禁止复用旧
-  `consensusId`**：
-  - 若新增了未审批者，必须清空本层
-    `currentConsensusId = null`、`consensusPolicyRevision = null`
-    并不可逆级联失效所有下游层（保留对当前 `proposalId` 已有且仍在最新
-    `approvers` 集合内的审批记录，待新增审批者全部通过后生成全新的
-    `consensusId`）；
-  - 若仅缩减 `approvers` 且剩余审批者均已批准当前 `proposalId`，则生成全新的
-    `currentConsensusId = event.seq`（更新 `consensusPolicyRevision` 为最新
-    `approvalPolicyRevision`，不复用旧
-    `consensusId`）并刷新触发下游层的不可逆级联失效。
+  `proposalId` 与 `basisCid`。仅实际改变审批人集合时递增
+  `approvalPolicyRevision`，并使本层及下游提案和共识失效。
+  无论新增或减少审批人，都必须重新提案并按新策略完成审批；
+  旧审批仅供审计，不能生成新共识。取消全部审批人也必须先有新提案。
 
 ### 5.2 统一账本事务原语（`transact`）
 
@@ -533,8 +525,11 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
 
 ### 5.6 Directive 与 Wiki 并发语义
 
-- **Directive**：支持 `scope: "task" | "project"`，按 **`(taskId, role)`
-  消费水位**追踪，防止同角色在任务 A 的确认吞掉任务 B 的未读指令；`stage.proposed / approved / rejected`
+- **Directive**：支持 `scope: "task" | "project"`（仅任务指令可定向阶段），按
+  **`(taskId, role, stageId)`
+  消费水位**追踪，确认不会跨任务或阶段生效，也不会退休指令。
+  新增或退休生效指令会改变基座；普通指令不追溯有效共识，定向指令可使目标及下游失效。
+  `stage.proposed / approved / rejected`
   事务内原子附带 `ackDirectiveSeq`；Snapshot 恢复统一按 `directive.id` 索引。
 - **Wiki**：`update-wiki` 要求 `--expected-cid <cid>`
   CAS 校验，并发冲突返回明确错误。

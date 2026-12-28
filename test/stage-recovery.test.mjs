@@ -48,6 +48,7 @@ import {
   updateStage,
   writeSnapshot,
 } from "../lib/core.mjs";
+import { getCurrentSegmentPath } from "../src/events.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
 const exec = promisify(execFile);
@@ -66,6 +67,265 @@ const relevantEvents = (events) =>
   events.filter(({ type }) =>
     ["stage.dispatch.failed", "stage.andon", "stage.retried"].includes(type),
   );
+
+test("backlog input changes consume work without reactivating the task or reviving an Andon", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design", "dev", ["user"]), stage("next")],
+    `success(worker("andon", ["--reason=-"], reason));`,
+  );
+  const key = { ledgerDir: f.ledger, taskId: f.id };
+  const basis = () => {
+    const state = loadLedgerState(f.ledger);
+    return stageBasis(state._raw, state.tasks.get(f.id), 0);
+  };
+  const human = {
+    ...key,
+    actor: "silvermoon",
+    approver: "user",
+    stageId: "design",
+    confirmation: "Confirmed",
+  };
+  const { proposalId } = await f.submit("design");
+  await deactivateTask({ ...key, reason });
+  await addDirective({ ...key, scope: "task", text: "Task correction" });
+  assert.equal(f.getTask().status, "backlog");
+  assert.equal(f.getTask().tower.stages[0].currentProposalId, null);
+  await activateTask(key);
+  await assert.rejects(approveStage({ ...human, proposalId }));
+
+  const targeted = await addDirective({
+    ...key,
+    scope: "task",
+    stageId: "design",
+    text: "Targeted correction",
+  });
+  f.run("--max-steps", "1");
+  const original = f.getTask().andon;
+  assert.ok(original);
+  const originalEpoch = f.getTask().dispatchEpoch;
+  f.cli([
+    "insert-stage",
+    "--task",
+    f.id,
+    "--after",
+    "next",
+    "--stage-spec",
+    JSON.stringify(stage("later")),
+  ]);
+  assert.equal(f.getTask().dispatchEpoch, originalEpoch);
+  assert.deepEqual(f.getTask().andon, original);
+  await deactivateTask({ ...key, reason });
+  await activateTask(key);
+  assert.deepEqual(f.getTask().andon, original);
+
+  await deactivateTask({ ...key, reason });
+  const initialBasis = basis();
+  const project = await addDirective({
+    ledgerDir: f.ledger,
+    scope: "project",
+    text: "Project correction",
+  });
+  assert.notEqual(basis(), initialBasis);
+  assert.equal(f.getTask().andon, undefined);
+  await retireDirective({ ledgerDir: f.ledger, id: project.id });
+  assert.equal(basis(), initialBasis);
+  await activateTask(key);
+  assert.equal(f.getTask().andon, undefined);
+
+  await transact(f.ledger, (state) => ({
+    events: [
+      {
+        type: "stage.dispatch.failed",
+        actor: "silvermoon",
+        payload: {
+          taskId: f.id,
+          stageId: "design",
+          role: "dev",
+          action: "propose",
+          dispatchEpoch: state.tasks.get(f.id).dispatchEpoch,
+          proposalId: null,
+          basisCid: stageBasis(state._raw, state.tasks.get(f.id), 0),
+          dispatchId: "attempt",
+          outcome: "failed",
+          exitCode: 1,
+          signal: null,
+        },
+      },
+    ],
+  }));
+  assert.equal(f.getTask().dispatchFailure.count, 1);
+  await deactivateTask({ ...key, reason });
+  await addDirective({ ...key, scope: "task", text: "After failure" });
+  assert.equal(f.getTask().dispatchFailure, undefined);
+  await activateTask(key);
+
+  const replacement = await f.submit("design");
+  await deactivateTask({ ...key, reason });
+  await retireDirective({ ledgerDir: f.ledger, id: targeted.id });
+  assert.equal(f.getTask().status, "backlog");
+  await activateTask(key);
+  await assert.rejects(
+    approveStage({ ...human, proposalId: replacement.proposalId }),
+  );
+  const events = f.events();
+  const cutoff = events.length - 4;
+  const snapshot = serializeRawState(
+    reduceEvents(events.slice(0, cutoff))._raw,
+  );
+  assert.deepEqual(
+    serializeRawState(reduceEvents(events.slice(cutoff), snapshot)._raw),
+    serializeRawState(reduceEvents(events)._raw),
+  );
+});
+
+test("Worker task views keep Andon metadata but not local stop evidence across tasks and roles", async (t) => {
+  const secret = "PRIVATE-WORKER-WAIT-EVIDENCE";
+  const f = await fixture(
+    t,
+    [stage("design")],
+    `success(worker("andon", ["--reason=-"], ${JSON.stringify(secret)}));`,
+  );
+  await f.makeTask("Unrelated task", { activate: false });
+  f.run("--max-steps", "1");
+  assert.equal(f.wait("--task", f.id).gates[0].message, secret);
+  for (const role of ["dev", "qa"]) {
+    const show = f.cli(["worker", "--as", role, "show-task", "--task", f.id]);
+    const list = f.cli(["worker", "--as", role, "list-tasks"]);
+    assert.equal(list.tasks.length, 2);
+    for (const view of [show.task, list.tasks.find(({ id }) => id === f.id)]) {
+      for (const gate of [view.gates[0], view.blockers[0]]) {
+        assert.equal(gate.kind, "andon");
+        assert.equal(gate.andonSeq, f.getTask().andon.seq);
+        assert.equal(gate.basisCid, f.getTask().andon.basisCid);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify({ show, list }), new RegExp(secret));
+  }
+});
+
+test("stage result trial, full replay and snapshot deltas reject invalid actors, work and reviews without side effects", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design", "dev", ["arch", "user"])],
+    `process.exitCode = 7;`,
+  );
+  const current = getCurrentSegmentPath(f.ledger);
+  const proposal = (task, extra = {}) => ({
+    type: "stage.proposed",
+    actor: "dev",
+    payload: {
+      taskId: f.id,
+      stageId: "design",
+      basisCid: stageBasis(loadLedgerState(f.ledger)._raw, task, 0),
+      proposer: "dev",
+      artifactCid: "fixture",
+      contractRevision: 1,
+      upstreamConsensusId: null,
+      ...extra,
+    },
+  });
+  const verify = async (result, code) => {
+    const before = readFileSync(current);
+    const prefix = f.events();
+    const snapshot = serializeRawState(reduceEvents(prefix)._raw);
+    const raw = deserializeRawState(snapshot);
+    const event = {
+      ...result,
+      eventSchemaVersion: 2,
+      seq: snapshot.seq + 1,
+      ts: prefix.at(-1).ts,
+    };
+    assert.throws(() => applyEventToRawState(raw, event), { code });
+    assert.deepEqual(serializeRawState(raw), snapshot);
+    assert.throws(() => reduceEvents([...prefix, event]), { code });
+    assert.throws(() => reduceEvents([event], snapshot), { code });
+    await assert.rejects(
+      transact(f.ledger, () => ({ events: [result] })),
+      { code },
+    );
+    assert.deepEqual(readFileSync(current), before);
+  };
+  await verify({ ...proposal(f.getTask()), actor: "arch" }, "FORBIDDEN");
+  await verify(
+    proposal(f.getTask(), { contractRevision: 2 }),
+    "STALE_DISPATCH",
+  );
+  await verify(
+    proposal(f.getTask(), { upstreamConsensusId: 99 }),
+    "STALE_DISPATCH",
+  );
+
+  const { proposalId } = await f.submit("design");
+  f.run("--max-steps", "1");
+  assert.equal(f.getTask().dispatchFailure.count, 1);
+  const review = (actor, patch = {}, type = "stage.approved") => ({
+    type,
+    actor,
+    payload: {
+      taskId: f.id,
+      stageId: "design",
+      basisCid: proposal(f.getTask()).payload.basisCid,
+      proposalId,
+      approver: "user",
+      ...patch,
+    },
+  });
+  await verify(proposal(f.getTask()), "STALE_DISPATCH");
+  await verify(review("dev", { confirmation: "Confirmed" }), "FORBIDDEN");
+  await verify(review("silvermoon"), "FORBIDDEN");
+  await verify(review("qa", { approver: "arch" }), "FORBIDDEN");
+  await verify(
+    review("arch", { approver: "arch", proposalId: proposalId - 1 }),
+    "STALE_DISPATCH",
+  );
+  await verify(
+    review("arch", { approver: "arch" }, "stage.rejected"),
+    "INVALID_TEXT_INPUT",
+  );
+  await transact(f.ledger, () => ({
+    events: [review("silvermoon", { confirmation: "Confirmed" })],
+  }));
+  await verify(
+    review("silvermoon", { confirmation: "Again" }),
+    "INVALID_STATE",
+  );
+  await transact(f.ledger, () => ({
+    events: [review("arch", { approver: "arch" })],
+  }));
+  assert.equal(f.getTask().status, "completed");
+});
+
+test("equal tower configuration preserves live submission; insertion before work revokes exactly once", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design"), stage("future")],
+    `
+const { configureTower, insertStage, loadLedgerState, readEvents } = await import(${JSON.stringify(coreUrl)});
+const key = { ledgerDir: pkt.ledgerDir, taskId: pkt.taskId };
+const task = () => loadLedgerState(pkt.ledgerDir).tasks.get(pkt.taskId);
+const original = task();
+const before = readEvents(pkt.ledgerDir);
+assert.equal((await configureTower({ ...key, enable: ["design"] })).seq, null);
+assert.deepEqual(readEvents(pkt.ledgerDir), before);
+assert.equal(task().towerRevision, original.towerRevision);
+const dir = draft();
+if (task().title === "Insert before") {
+  await insertStage({ ...key, beforeStageId: "design", stageSpec: ${JSON.stringify(stage("earlier"))} });
+  assert.equal(task().dispatchEpoch, original.dispatchEpoch + 1);
+  failure(worker("propose-stage", ["--from", dir]), "STALE_DISPATCH");
+} else {
+  success(worker("propose-stage", ["--from", dir]));
+}
+`,
+  );
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "completed");
+  const second = await f.makeTask("Insert before", { priority: "urgent" });
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "stale");
+  const replaced = loadLedgerState(f.ledger).tasks.get(second.id);
+  assert.equal(replaced.tower.stages[0].stageId, "earlier");
+  assert.equal(replaced.tower.stages[1].currentProposalId, null);
+});
 
 test("wait-event preserves the Check challenge kind and affected instance", async (t) => {
   const f = await fixture(

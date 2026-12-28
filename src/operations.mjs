@@ -1996,6 +1996,12 @@ export async function configureTower({
           ? false
           : s.skipped,
     }));
+    if (
+      simulated.every(
+        (s, index) => s.skipped === task.tower.stages[index].skipped,
+      )
+    )
+      return { events: [] };
     await validateTowerSpec(
       { stages: simulated, parametersSchema: task.tower.parametersSchema },
       { roles: st.roles, ledgerDir: absLedger },
@@ -2017,7 +2023,7 @@ export async function configureTower({
     taskId: updated.id,
     status: updated.status,
     towerRevision: updated.towerRevision,
-    seq: events[0].seq,
+    seq: events[0]?.seq ?? null,
   };
 }
 

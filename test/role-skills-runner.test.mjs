@@ -768,6 +768,8 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
             dispatchId: packet.dispatchId,
             artifactCid: "index-fixture",
             proposer: packet.role,
+            contractRevision: 1,
+            upstreamConsensusId: null,
           },
         },
       ],

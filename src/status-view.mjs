@@ -30,15 +30,6 @@ function displayText(value) {
   return value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 
-function redactDiagnostic(value) {
-  const text = displayText(value);
-  return /[a-z]:[\\/]|\\\\|\/\/|(?:^|[\s\p{Ps}\p{Pi}\p{Pf}"'`=:：,，;；、<>!?！？。])\/[^\s/]|(?:^|\W)(?:bearer\s+\S|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,})|(?:authorization|owner[-_ ]?token|(?:api[-_ ]?)?(?:key|token)|password|secret)\s*[:=]\s*\S/iu.test(
-    text,
-  )
-    ? "[redacted]"
-    : text;
-}
-
 function publicBasis(value) {
   return value == null ? null : identifier(value, STAGE_BASIS_CID_RE);
 }
@@ -278,7 +269,6 @@ function publicWaitView(raw, task, gateScope) {
     andonSeq,
     basisCid,
     action,
-    nextStep,
   }) => ({
     kind,
     taskId: taskId(id),
@@ -292,8 +282,8 @@ function publicWaitView(raw, task, gateScope) {
     proposalId: proposalId(proposal),
     andonSeq: proposalId(andonSeq),
     basisCid: publicBasis(basisCid),
-    action,
-    nextStep: nextStep == null ? null : redactDiagnostic(nextStep),
+    action: action == null ? null : identifier(action, /^(propose|review)$/u),
+    nextStep: publicGateGuidance.get(kind) ?? null,
   });
   return {
     ...view,
@@ -332,6 +322,17 @@ const gateMessages = new Map([
   ["missing-role-model", "缺少角色模型绑定"],
   ["max-rejections", "拒绝次数达到上限"],
   ["no-active-tasks", "等待激活任务"],
+]);
+
+const recoveryGuidance = "核实停线原因，修正受影响的输入或等待环境恢复。";
+const publicGateGuidance = new Map([
+  ["dependency", "查看前置任务或阶段的状态。"],
+  ["user-approval", "核对当前提案并等待用户审批。"],
+  ["andon", recoveryGuidance],
+  ["dispatch-stalled", recoveryGuidance],
+  ["child-awaiting-activation", "核对待激活的子任务。"],
+  ["missing-role-model", "核对角色的模型配置。"],
+  ["max-rejections", "核对退回原因并修正受影响的输入。"],
 ]);
 
 export function projectStatusGates(

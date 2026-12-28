@@ -197,6 +197,7 @@ Master Commands:
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
     retry-stage         --task <id> --stage <stage> --reason <file|->
+      Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -233,8 +234,9 @@ Master Commands:
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--stage <id>] [--role <role>]
-    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
-      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
+    retire-directive    --id <dir-N> [--json] (Master only; including stage directives without --role)
+      Acknowledgment does not retire a directive. Retirement preserves history but may change the stage basis.
+      Adding or retiring a stage-targeted directive can reactivate a completed task: the affected stage and downstream work must be proposed and approved again.
     pause-runner        [--reason <file|->]
     resume-runner
     set-runner-concurrency --concurrency <n> [--json]  持久化项目 Runner 并发目标（仅 Master）

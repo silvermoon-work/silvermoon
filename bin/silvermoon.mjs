@@ -79,7 +79,7 @@ import {
   setRunnerConcurrency,
   setStageApprovers as setStageApprovers2,
   setTaskDeps,
-  taskWaitView as taskWaitView2,
+  taskWaitView,
   validateWaitFlags as validateWaitFlags2,
   setTaskPriority,
   setTower,
@@ -1832,7 +1832,7 @@ import {
   resolveLedgerDir,
   selectListedTasks,
   setStageApprovers,
-  taskWaitView,
+  workerTaskWaitView,
   updateWiki,
   validateRoleId,
   effectiveChecks,
@@ -1993,7 +1993,7 @@ function formatTask(task, state, gateScope) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    ...taskWaitView(state._raw, task, gateScope),
+    ...workerTaskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
     blocksParent: task.blocksParent,
     relatedTo: task.relatedTo,
@@ -2501,6 +2501,7 @@ Master Commands:
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
     retry-stage         --task <id> --stage <stage> --reason <file|->
+      Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -2537,8 +2538,9 @@ Master Commands:
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
     add-directive       --text <file|-> [--scope task|project] [--task <id>] [--stage <id>] [--role <role>]
-    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
-      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
+    retire-directive    --id <dir-N> [--json] (Master only; including stage directives without --role)
+      Acknowledgment does not retire a directive. Retirement preserves history but may change the stage basis.
+      Adding or retiring a stage-targeted directive can reactivate a completed task: the affected stage and downstream work must be proposed and approved again.
     pause-runner        [--reason <file|->]
     resume-runner
     set-runner-concurrency --concurrency <n> [--json]  \u6301\u4E45\u5316\u9879\u76EE Runner \u5E76\u53D1\u76EE\u6807\uFF08\u4EC5 Master\uFF09
@@ -2742,7 +2744,7 @@ function formatTaskSummary(task, state, gateScope) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    ...taskWaitView2(state._raw, task, gateScope),
+    ...taskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
     blocksParent: task.blocksParent,
     relatedTo: task.relatedTo,
@@ -3647,7 +3649,7 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
           kind: t.kind,
           priority: t.priority,
           tags: t.tags,
-          ...taskWaitView2(state._raw, t, gateScope),
+          ...taskWaitView(state._raw, t, gateScope),
           hasTower: Boolean(t.tower)
         })).filter(
           (task) => (!flags.blocked || task.blocked) && (!flags.status || flags.status === task.status)

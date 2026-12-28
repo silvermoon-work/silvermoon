@@ -481,7 +481,15 @@ test("Task #51 reference counts three distinct returns and three actual rework p
       event(
         seq,
         "stage.proposed",
-        { taskId, stageId, basisCid, artifactCid: "fixture", proposer: "qa" },
+        {
+          taskId,
+          stageId,
+          basisCid,
+          artifactCid: "fixture",
+          proposer: "qa",
+          contractRevision: 1,
+          upstreamConsensusId: null,
+        },
         "qa",
       ),
     );
@@ -496,6 +504,7 @@ test("Task #51 reference counts three distinct returns and three actual rework p
           basisCid,
           proposalId: seq,
           approver: "pm",
+          ...(index < 3 && { reason: "Review requested another revision." }),
         },
         "pm",
       ),

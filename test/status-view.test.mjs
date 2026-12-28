@@ -86,6 +86,9 @@ function propose(add, id) {
     {
       taskId: String(id),
       stageId: "design",
+      proposer: "arch",
+      contractRevision: 1,
+      upstreamConsensusId: null,
       artifactCid: "PRIVATE-ARTIFACT",
       summary: "PRIVATE-SUMMARY",
     },
@@ -219,6 +222,7 @@ test("status gates distinguish approval, dispatch issues, review models, depende
     stageId: "design",
     proposalId,
     approver: "user",
+    confirmation: "PRIVATE-CONFIRMATION",
   });
   assert.deepEqual(gates(), []);
   const dispatch = {
@@ -262,6 +266,7 @@ test("status gates distinguish approval, dispatch issues, review models, depende
       stageId: "design",
       proposalId: propose(add, 7),
       approver: "user",
+      reason: "PRIVATE-REJECTION",
     });
   }
   assert.deepEqual(
@@ -352,24 +357,20 @@ test("public task metadata still rejects non-string values", () => {
   );
 });
 
-test("wait guidance still redacts sensitive-looking diagnostics in blockers and gates", () => {
+test("public wait guidance uses fixed text rather than local model diagnostics", () => {
   const { events, add } = ledger();
   create(add, 1);
   const { raw, completed } = replayStatusEvents(events);
-  for (const [adapter, expected] of [
-    ["copilot", "Bind a model for arch on copilot with set-role-model."],
-    ["token:example", "[redacted]"],
-    ["/home/demo/example", "[redacted]"],
-  ]) {
+  for (const adapter of ["copilot", "token:example", "/home/demo/example"]) {
     const scope = resolveGateScope(adapter);
     const [task] = projectStatusTasks(raw, completed, scope).tasks;
     assert.deepEqual(
       task.gates.map(({ nextStep }) => nextStep),
-      [expected],
+      ["核对角色的模型配置。"],
     );
     assert.deepEqual(
       task.blockers.map(({ nextStep }) => nextStep),
-      [expected],
+      ["核对角色的模型配置。"],
     );
   }
 });
