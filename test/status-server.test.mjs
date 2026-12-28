@@ -220,7 +220,10 @@ function eventRow(
       upstreamConsensusId: null,
       ...payload,
     };
-  if (["stage.proposed", "stage.approved"].includes(type))
+  if (
+    ["stage.proposed", "stage.approved"].includes(type) &&
+    payload.basisCid === undefined
+  )
     payload = { ...payload, basisCid: boardBasis(payload.taskId) };
   return `${JSON.stringify({ eventSchemaVersion: 2, seq, type, ts, actor, payload })}\n`;
 }
@@ -1217,8 +1220,21 @@ test("publishes terminal tag edits in SSE and the status snapshot", async (t) =>
       eventRow(4, "task.created", {
         ...boardTask(2),
         towerSpec: { stages: [{ ...boardStage, approvers: [] }] },
-      }) +
-      eventRow(5, "stage.proposed", { taskId: "2", stageId: "design" }, "arch"),
+      }),
+  );
+  const { _raw, tasks } = loadLedgerState(ledgerDir);
+  appendFileSync(
+    current,
+    eventRow(
+      5,
+      "stage.proposed",
+      {
+        taskId: "2",
+        stageId: "design",
+        basisCid: stageBasis(_raw, tasks.get("2"), 0),
+      },
+      "arch",
+    ),
   );
   const { address } = await localServer(t, f);
   const client = await stream(t, address);
