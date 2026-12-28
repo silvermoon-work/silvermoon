@@ -65,16 +65,25 @@ export function validState(s: State): boolean {
     const targets = new Set<string>();
     edges.set(t.id, targets);
     if (!validTask(t, tasks, rev)) return false;
+    const invalidation = t.lastInvalidation;
+    const scope = invalidation?.stageId;
+    const start =
+      scope === undefined ? 0 : t.stages.findIndex((st) => st.id === scope);
+    // A remove record names only the deleted stage; it cannot locate the surviving suffix.
+    if (start < 0 && invalidation?.type !== "task.stage.remove") return false;
     let seenIncomplete = false;
     let lastConsensus = 0;
-    for (const st of t.stages) {
+    for (const [i, st] of t.stages.entries()) {
+      const affected =
+        invalidation && start >= 0 && i >= start ? invalidation : null;
       const isCurrent = !seenIncomplete && st.consensusRev === null;
       if (st.consensusRev === null) seenIncomplete = true;
       else {
         if (
           seenIncomplete ||
           st.consensusRev > t.updatedAtRev ||
-          st.consensusRev <= lastConsensus
+          st.consensusRev <= lastConsensus ||
+          (t.andon && st.consensusRev >= t.andon.atRev)
         )
           return false;
         lastConsensus = st.consensusRev;
@@ -87,6 +96,7 @@ export function validState(s: State): boolean {
           if (!terminal(t.status)) targets.add(g.taskId);
         }
       let prev: number | null = null;
+      let prevEnd = 0;
       let hasConsensus = false;
       let hasLive = false;
       for (const sub of st.submissions) {
@@ -94,7 +104,8 @@ export function validState(s: State): boolean {
           submissions.has(sub.id) ||
           sub.id > t.rev ||
           sub.prevSubmissionId !== prev ||
-          (prev !== null && sub.id <= prev) ||
+          sub.id <= prevEnd ||
+          sub.id === invalidation?.atRev ||
           sub.artifactPath !== artifactPath(t.id, st.id, sub.id)
         )
           return false;
@@ -110,6 +121,7 @@ export function validState(s: State): boolean {
             negative ||
             v.atRev <= last ||
             v.atRev > t.updatedAtRev ||
+            v.atRev === invalidation?.atRev ||
             votes.has(v.gateId)
           )
             return false;
@@ -127,6 +139,17 @@ export function validState(s: State): boolean {
           last = v.atRev;
           negative = !positive(v);
         }
+        prevEnd = last;
+        if (t.andon && last >= t.andon.atRev) return false;
+        if (affected && sub.id < affected.atRev) {
+          if (last >= affected.atRev || sub.status === "active") return false;
+          if (
+            sub.status === "consensual" &&
+            (scope !== undefined ||
+              (st.consensusRev !== null && st.consensusRev >= affected.atRev))
+          )
+            return false;
+        }
         if (
           negative !== (sub.status === "failed") ||
           (negative && last > t.rev)
@@ -142,6 +165,8 @@ export function validState(s: State): boolean {
               t.status !== "active" ||
               !isCurrent ||
               sub.id !== st.activeSubmissionId ||
+              (t.andon &&
+                (st.id !== t.andon.stageId || sub.id > t.andon.taskRev)) ||
               (!t.andon && allGreen)
             )
               return false;

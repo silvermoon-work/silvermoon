@@ -60,6 +60,13 @@ function code(r: { ok: true } | { ok: false; code: Code }, expected: Code) {
   assert(!r.ok);
   assert.equal(r.code, expected);
 }
+function invalidState(state: State, request: Write = write(create)) {
+  code(encodeState(state), "INVALID_STATE");
+  code(decodeState(JSON.stringify(state)), "INVALID_STATE");
+  code(apply(state, request), "INVALID_STATE");
+  code(query(state, { type: "task", taskId: "a" }), "INVALID_STATE");
+  code(applyBatch(state, { ...envelope, actions: [] }), "INVALID_STATE");
+}
 function step(state: State, action: Action, who: Actor = actor): State {
   const r = apply(state, write(action, who));
   assert(r.ok, JSON.stringify(r));
@@ -311,6 +318,35 @@ void test("wire values and action rejection order are independent of write permi
     cid.replace("bafybei", "bafycey"),
   ])
     code(encodeWrite(write({ ...insert, contractDigest })), "INVALID_VALUE");
+  for (const path of [cid.toUpperCase(), "assets/CON .txt", "assets/NUL .md"]) {
+    for (const action of [
+      {
+        type: "task.stage.setContract",
+        ...stage,
+        ...contract,
+        contractPath: path,
+      },
+      {
+        type: "task.stage.addGate",
+        ...stage,
+        gate: { ...check, bundlePath: path },
+      },
+    ] satisfies Action[]) {
+      const request = write(action);
+      code(encodeWrite(request), "INVALID_PATH");
+      code(decodeWrite(JSON.stringify(request)), "INVALID_PATH");
+      code(apply(s, request), "INVALID_PATH");
+    }
+  }
+  const remove = (rev: string) =>
+    write({ type: "bulletin.remove", bulletinId: `bul-${rev}` });
+  const tooLarge = remove("9007199254740992");
+  code(encodeWrite(tooLarge), "INVALID_ID");
+  code(decodeWrite(JSON.stringify(tooLarge)), "INVALID_ID");
+  code(apply(s, tooLarge), "INVALID_ID");
+  const missing = remove("9007199254740991");
+  assert.deepEqual(value(decodeWrite(value(encodeWrite(missing)))), missing);
+  code(apply(s, missing), "NOT_FOUND");
   for (const uuid of [
     "00000000-0000-0000-0000-000000000000",
     "00000000-0000-9000-8000-000000000001",
@@ -489,6 +525,17 @@ void test("task/stage work items are projections, not permission tokens; history
   assert(!Object.hasOwn(q(s), "canPropose"));
   assert.deepEqual(q(s, "tail").actions, []);
   assert.equal(t(s).gates[3]?.needUser, "dependency-awaiting-activation");
+  const closeDependency = {
+    type: "task.close",
+    taskId: "b",
+    reason: "end",
+    resolution: { kind: "wont-fix" },
+  } as const;
+  const unsatisfiable = step(s, closeDependency);
+  assert.equal(q(unsatisfiable).gates[3]?.needUser, "dependency-unsatisfiable");
+  assert.equal(t(unsatisfiable).canPropose, true);
+  assert.deepEqual(t(unsatisfiable).actions, [proposeWork]);
+  assert.deepEqual(q(unsatisfiable).actions, [proposeWork]);
   const live = propose(s);
   const sid = live.squad.rev;
   const reviewed = step(
@@ -548,14 +595,23 @@ void test("task/stage work items are projections, not permission tokens; history
     query(exhausted, { type: "canApply", request: write(create) }),
     "REV_EXHAUSTED",
   );
-  const closed = step(reviewed, {
-    type: "task.close",
-    taskId: "b",
-    reason: "end",
-    resolution: { kind: "wont-fix" },
-  });
+  const closed = step(reviewed, closeDependency);
   assert.equal(t(closed).gates[3]?.needUser, "dependency-unsatisfiable");
   assert.deepEqual(q(closed).pendingGateIds, ["user", "ci"]);
+  const checked = step(
+    closed,
+    {
+      type: "task.submission.check",
+      ...stage,
+      submissionId: sid,
+      gateId: "ci",
+      decision: "pass",
+    },
+    { kind: "check" },
+  );
+  assert.deepEqual(t(checked).actions, expected.slice(0, 1));
+  assert.deepEqual(q(checked).actions, expected.slice(0, 1));
+  assert.deepEqual(q(checked).pendingGateIds, ["user"]);
   const deleted = step(closed, {
     type: "task.stage.removeGate",
     ...stage,
@@ -588,6 +644,22 @@ void test("task/stage work items are projections, not permission tokens; history
   code(query(s, { type: "task", taskId: "missing" }), "NOT_FOUND");
   code(query(s, { type: "stage", ...stage, stageId: "missing" }), "NOT_FOUND");
   code(query(s, historyQuery), "NOT_FOUND");
+
+  const paused = step(s, {
+    type: "task.deactivate",
+    taskId: "a",
+    reason: "pause",
+  });
+  const closedTask = step(s, { ...closeDependency, taskId: "a" });
+  const agreed = propose(withGates([], true));
+  assert.equal(q(agreed).phase, "consensual");
+  assert.deepEqual(q(agreed).actions, []);
+  const completed = propose(withGates());
+  for (const snapshot of [paused, closedTask, completed]) {
+    assert.equal(t(snapshot).canPropose, false);
+    assert.deepEqual(t(snapshot).actions, []);
+    assert.deepEqual(q(snapshot).actions, []);
+  }
 });
 
 void test("damaged loaded states fail closed, before attempting to interpret the request", () => {
@@ -656,13 +728,203 @@ void test("damaged loaded states fail closed, before attempting to interpret the
       ],
     }),
   ];
+  const agreed = propose(withGates([], true));
+  const a = agreed.tasks[0]!;
+  badStates.push({
+    ...agreed,
+    tasks: [
+      { ...a, stages: [...a.stages].reverse() },
+      ...agreed.tasks.slice(1),
+    ],
+  });
+  const edge = (taskId: string): Gate => ({
+    kind: "ledger",
+    id: "dep",
+    taskId,
+    op: "task-terminal",
+    acceptedStatuses: ["completed"],
+  });
+  let graph = withGates([edge("b")]);
+  graph = step(graph, { ...insert, taskId: "b" });
+  const waiting = graph.tasks[1]!;
+  badStates.push({
+    ...graph,
+    tasks: [
+      graph.tasks[0]!,
+      { ...waiting, stages: [{ ...waiting.stages[0]!, gates: [edge("a")] }] },
+    ],
+  });
   for (const state of badStates) {
-    code(encodeState(state), "INVALID_STATE");
-    code(decodeState(JSON.stringify(state)), "INVALID_STATE");
+    invalidState(state);
     code(apply(state, null as never), "INVALID_STATE");
     code(query(state, null as never), "INVALID_STATE");
     code(applyBatch(state, null as never), "INVALID_STATE");
   }
+});
+
+void test("loaded histories respect invalidation, Andon and successor revision boundaries", () => {
+  const live = propose(withGates([check], true));
+  const original = live.tasks[0]!.stages[0]!;
+  const sid = live.squad.rev;
+  const checker = { kind: "check" } as const;
+  const pass = {
+    type: "task.submission.check",
+    ...stage,
+    submissionId: sid,
+    gateId: "ci",
+    decision: "pass",
+  } as const;
+  const replace = (s: State, replacement: typeof original): State => {
+    const task = s.tasks[0]!;
+    return {
+      ...s,
+      tasks: [
+        { ...task, stages: [replacement, ...task.stages.slice(1)] },
+        ...s.tasks.slice(1),
+      ],
+    };
+  };
+  const changed = step(live, {
+    type: "task.setDescription",
+    taskId: "a",
+    description: "changed",
+  });
+  const reopened = step(live, {
+    type: "task.stage.reopen",
+    ...stage,
+    reason: "changed",
+  });
+  for (const s of [changed, reopened])
+    invalidState(replace(s, original), write(pass, checker));
+
+  const positive = { actor: checker, gateId: "ci", decision: "pass" } as const;
+  const lit = step(
+    live,
+    {
+      type: "task.raiseAndon",
+      ...stage,
+      expectedTaskRev: sid,
+      reason: "pause",
+    },
+    worker,
+  );
+  const edited = step(lit, {
+    type: "task.setTitle",
+    taskId: "a",
+    title: "title",
+  });
+  for (const atRev of [lit.squad.rev, edited.squad.rev]) {
+    invalidState(
+      replace(edited, {
+        ...original,
+        submissions: [
+          {
+            ...original.submissions[0]!,
+            attestations: [{ ...positive, atRev }],
+          },
+        ],
+      }),
+      write(pass, checker),
+    );
+  }
+  const retry = propose(changed);
+  const failed = step(
+    retry,
+    {
+      ...pass,
+      submissionId: retry.squad.rev,
+      decision: "fail",
+      reason: "failed",
+    },
+    checker,
+  );
+  const next = propose(failed);
+  const current = next.tasks[0]!.stages[0]!;
+  const previous = current.submissions[1]!;
+  invalidState(
+    replace(next, {
+      ...current,
+      submissions: [
+        current.submissions[0]!,
+        {
+          ...previous,
+          attestations: [
+            { ...previous.attestations[0]!, atRev: next.squad.rev },
+          ],
+        },
+        current.submissions[2]!,
+      ],
+    }),
+  );
+  const historical = next.tasks[0]!.stages[0]!.submissions[0]!;
+  invalidState(
+    replace(next, {
+      ...current,
+      submissions: [
+        {
+          ...historical,
+          attestations: [{ ...positive, atRev: changed.squad.rev }],
+        },
+        ...current.submissions.slice(1),
+      ],
+    }),
+  );
+
+  const priorVote = step(
+    propose(
+      withGates(
+        [check, { kind: "review", id: "review", reviewer: "dev" }],
+        true,
+      ),
+    ),
+    { ...pass, submissionId: sid + 1 },
+    checker,
+  );
+  const stopped = step(
+    priorVote,
+    {
+      type: "task.raiseAndon",
+      ...stage,
+      expectedTaskRev: sid + 1,
+      reason: "pause",
+    },
+    worker,
+  );
+  const laterEdit = step(stopped, {
+    type: "task.stage.reopen",
+    ...stage,
+    stageId: "tail",
+    reason: "downstream",
+  });
+  const removedGate = step(laterEdit, {
+    type: "task.stage.removeGate",
+    ...stage,
+    gateId: "ci",
+  });
+  const removedTail = step(removedGate, {
+    type: "task.stage.remove",
+    ...stage,
+    stageId: "tail",
+  });
+  for (const s of [
+    edited,
+    changed,
+    reopened,
+    next,
+    priorVote,
+    stopped,
+    laterEdit,
+    removedGate,
+    removedTail,
+  ]) {
+    assert.deepEqual(value(decodeState(value(encodeState(s)))), s);
+    assert.deepEqual(applyBatch(s, { ...envelope, actions: [] }), {
+      ok: true,
+      state: s,
+    });
+  }
+  assert.equal(removedTail.tasks[0]!.stages[0]!.activeSubmissionId, sid + 1);
+  assert(removedTail.tasks[0]!.andon);
 });
 
 void test("deep JSON params do not consume the call stack", () => {

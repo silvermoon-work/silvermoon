@@ -18,7 +18,7 @@ export const ready = (t: Task) =>
   t.status === "active" && !t.andon && t.stages.length > 0;
 export const nonblank = (s: string) =>
   typeof s === "string" && s.trim().length > 0;
-const device = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
+const device = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i;
 export const validId = (s: string) =>
   /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(s) && !device.test(s);
 export const validUuid = (s: string) =>
@@ -27,9 +27,12 @@ export const validUuid = (s: string) =>
   );
 export const validCid = (s: string) =>
   /^(?:bafybei|bafkrei)[a-h][a-z2-7]{50}[aeimquy4]$/.test(s);
+const bareCid = (s: string) =>
+  validCid(s) ||
+  (s.startsWith("B") && s === s.toUpperCase() && validCid(s.toLowerCase())) ||
+  /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(s);
 export const validPath = (s: string, submissionDirectories = false) =>
-  !validCid(s) &&
-  !/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(s) &&
+  !bareCid(s) &&
   s.split("/").every(
     (p, i) =>
       p !== "" &&

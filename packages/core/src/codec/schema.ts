@@ -45,12 +45,19 @@ const str = (r?: Rule): Schema =>
   r ? { kind: "string", rule: r } : { kind: "string" };
 const string = str();
 const id = str(rule(0, "INVALID_ID", validId));
-const bulletinId = str(
-  rule(0, "INVALID_ID", (s: string) => /^bul-[1-9]\d*$/.test(s)),
-);
-const directiveId = str(
-  rule(0, "INVALID_ID", (s: string) => /^dir-[1-9]\d*$/.test(s)),
-);
+const messageId = (prefix: "bul-" | "dir-") =>
+  str(
+    rule(
+      0,
+      "INVALID_ID",
+      (s: string) =>
+        s.startsWith(prefix) &&
+        /^[1-9]\d*$/.test(s.slice(prefix.length)) &&
+        Number.isSafeInteger(Number(s.slice(prefix.length))),
+    ),
+  );
+const bulletinId = messageId("bul-");
+const directiveId = messageId("dir-");
 const text = str(rule(1, "INVALID_TEXT", nonblank));
 const path = str(rule(2, "INVALID_PATH", (s: string) => validPath(s)));
 const digest = str(rule(3, "INVALID_VALUE", validCid));
