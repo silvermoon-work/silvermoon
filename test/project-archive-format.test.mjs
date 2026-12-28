@@ -337,7 +337,9 @@ test("archive checks file identity, privacy and modification time across open an
 
   for (const [change, message] of [
     ["replace-on-open", /changed while opening/],
+    ["symlink-on-open", /changed while opening/],
     ["link-on-open", /changed while opening/],
+    ["size-during-read", /changed during backup/],
     ["mtime-during-read", /changed during backup/],
   ]) {
     writeFileSync(source, contents);
@@ -354,6 +356,9 @@ test("archive checks file identity, privacy and modification time across open an
           if (path !== source || ++opened !== 2) return open(path, ...args);
           if (change === "replace-on-open") {
             fs.renameSync(replacement, source);
+          } else if (change === "symlink-on-open") {
+            fs.unlinkSync(source);
+            fs.symlinkSync(replacement, source, "file");
           }
           const fd = open(path, ...args);
           if (change === "link-on-open") fs.linkSync(source, alias);
@@ -362,9 +367,11 @@ test("archive checks file identity, privacy and modification time across open an
         };
         fs.readSync = (fd, ...args) => {
           const bytes = read(fd, ...args);
-          if (change === "mtime-during-read" && fd === watched && bytes > 0) {
+          if (fd === watched && bytes > 0) {
             watched = undefined;
-            fs.utimesSync(source, 1_000_000_000, 1_000_000_000);
+            if (change === "size-during-read") fs.appendFileSync(source, "!");
+            if (change === "mtime-during-read")
+              fs.utimesSync(source, 1_000_000_000, 1_000_000_000);
           }
           return bytes;
         };
@@ -376,7 +383,11 @@ test("archive checks file identity, privacy and modification time across open an
     assert.equal(result.code, "STORAGE_UNSAFE", JSON.stringify(result));
     assert.match(result.message, message);
     assert.equal(existsSync(output), false);
-    assert.equal(readFileSync(source, "utf8"), contents);
+    assert.equal(
+      readFileSync(source, "utf8"),
+      change === "size-during-read" ? `${contents}!` : contents,
+    );
+    if (change === "symlink-on-open") unlinkSync(source);
     if (change === "link-on-open") unlinkSync(alias);
   }
 });
