@@ -64,7 +64,7 @@ export function validateWaitFlags(flags) {
   if (obsolete) {
     throw makeError(
       "LEGACY_WAIT_SYNTAX",
-      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or reopen-stage to redo a stage.`,
+      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or retry-stage to redo a stage.`,
     );
   }
   if (flags.status === "blocked") {

@@ -36,6 +36,7 @@ import { inspectRunner } from "../src/runner-status.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
 import { createStatusProjects } from "../src/status-projects.mjs";
 import { digestToken, startStatusServer } from "../src/status-server.mjs";
+import { reduceEvents, stageBasis } from "../src/tower.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
 const cli = "bin/silvermoon.mjs";
@@ -207,15 +208,92 @@ function eventRow(
   actor = "silvermoon",
   ts = "2026-12-01T10:00:00.000Z",
 ) {
-  return `${JSON.stringify({ seq, type, ts, actor, payload })}\n`;
+  if (["stage.proposed", "stage.approved"].includes(type))
+    payload = { ...payload, basisCid: boardBasis(payload.taskId) };
+  return `${JSON.stringify({ eventSchemaVersion: 2, seq, type, ts, actor, payload })}\n`;
 }
 
 const boardStage = {
   id: "design",
+  deliverable: "design",
   label: "设计",
   proposer: "arch",
   approvers: ["user"],
 };
+
+function boardBasis(id) {
+  const { _raw, tasks } = reduceEvents([
+    JSON.parse(eventRow(1, "task.created", boardTask(id))),
+  ]);
+  return stageBasis(_raw, tasks.get(id), 0);
+}
+
+test("HTTP and SSE report Andon and retry without disclosing the reason", async (t) => {
+  const f = fixture(t);
+  const project = await f.project("andon");
+  appendFileSync(
+    project.current,
+    eventRow(2, "role.defined", { id: "arch" }) +
+      eventRow(3, "task.created", boardTask("1")),
+  );
+  const { address } = await localServer(t, f, {
+    observers: { heartbeatMs: 50 },
+  });
+  const client = await stream(t, address);
+  const status = async () => (await query(address, statusPath("andon"))).body;
+  const basisCid = (await status()).tasks[0].stages[0].basisCid;
+  const secret = "PRIVATE-ANDON-SENTINEL";
+  appendFileSync(
+    project.current,
+    eventRow(
+      4,
+      "stage.andon",
+      {
+        taskId: "1",
+        stageId: "design",
+        role: "arch",
+        action: "propose",
+        dispatchId: "dispatch-andon",
+        dispatchEpoch: 1,
+        proposalId: null,
+        basisCid,
+        kind: "reported",
+        reason: secret,
+      },
+      "arch",
+    ),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 4),
+    "Andon notification",
+  );
+  const stopped = await status();
+  assert.equal(stopped.tasks[0].stages[0].andonSeq, 4);
+  assert.equal(stopped.recentEvents.at(-1).type, "stage.andon");
+  assert.equal(stopped.needUserItems[0].reason, "andon");
+  assert.equal(stopped.needUserItems[0].basisCid, basisCid);
+  appendFileSync(
+    project.current,
+    eventRow(5, "stage.retried", {
+      taskId: "1",
+      stageId: "design",
+      previousBasisCid: basisCid,
+      reason: secret,
+    }),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 5),
+    "retry notification",
+  );
+  const resumed = await status();
+  assert.equal(resumed.tasks[0].stages[0].andonSeq, null);
+  assert.notEqual(resumed.tasks[0].stages[0].basisCid, basisCid);
+  assert.deepEqual(resumed.needUserItems, []);
+  assert.equal(resumed.recentEvents.at(-1).type, "stage.retried");
+  assert.ok(
+    !JSON.stringify([stopped, resumed, client.frames]).includes(secret),
+  );
+});
 
 function boardTask(id) {
   return {
@@ -595,7 +673,7 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
   await until(() => first.frames.includes(": keepalive"), "heartbeat");
   const row = Buffer.from(
     JSON.stringify({
-      eventSchemaVersion: 1,
+      eventSchemaVersion: 2,
       seq: 2,
       ts: new Date().toISOString(),
       type: "runner.paused",
@@ -1088,7 +1166,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.deepEqual((await get("/api/health")).body, {
     ok: true,
     service: "silvermoon",
-    protocolVersion: 2,
+    protocolVersion: 3,
   });
   const client = await stream(t, address, auth);
   await until(
@@ -1112,6 +1190,8 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       proposer: "arch",
       approvers: ["user"],
       currentProposalId: null,
+      basisCid: boardBasis("1"),
+      andonSeq: null,
     },
   ]);
   const proposal = {

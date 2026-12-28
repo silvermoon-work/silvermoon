@@ -189,18 +189,18 @@ function findLastEvent(ledgerDir, type) {
 
 describe("stage recovery CLI and documentation", () => {
   const masterUsage =
-    /reopen-stage\s+--task <id> --stage <stage> --reason <file\|->/;
+    /retry-stage\s+--task <id> --stage <stage> --reason <file\|->/;
   const workerUsage =
-    /block-stage\s+--task <id> --stage <stage> --reason <file\|-> \[--target-stage <stage>\] \(live dispatch only\)/;
+    /andon\s+--task <id> --stage <stage> --reason <file\|-> \[--check <key>\] \(live dispatch only\)/;
   const utf8Example =
     /^\$OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)\r?\n@'\r?\n(?:[^\r\n]+\r?\n)+'@ \| ([^\r\n]+ --reason -)\r?$/gm;
 
   it("TC-L04: keeps permissions, input conventions and recovery evidence consistent", () => {
-    const master = runBin(silvermoonBin, ["reopen-stage", "--help"]);
-    const worker = runBin(silvermoonBin, ["worker", "block-stage", "--help"]);
+    const master = runBin(silvermoonBin, ["retry-stage", "--help"]);
+    const worker = runBin(silvermoonBin, ["worker", "andon", "--help"]);
     for (const [result, usage, forbidden] of [
-      [master, masterUsage, /block-stage\s+--task/],
-      [worker, workerUsage, /reopen-stage\s+--task/],
+      [master, masterUsage, /andon\s+--task/],
+      [worker, workerUsage, /retry-stage\s+--task/],
     ]) {
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, usage);
@@ -214,16 +214,19 @@ describe("stage recovery CLI and documentation", () => {
     const protocol = read("skills/silvermoon/WORKER_PROTOCOL.md");
     const guide = read("docs/stage-recovery.zh-CN.md");
     assert.match(skill, masterUsage);
-    assert.match(skill, /fresh consensus without rewriting the audit history/);
-    assert.match(skill, /`block-stage --reason`/);
     assert.match(
-      protocol,
-      /silvermoon worker .* block-stage --task .* --reason blocker\.md/,
+      skill,
+      /fresh consensus\s+without rewriting the audit history/,
     );
-    assert.match(protocol, /Only the Master can use `reopen-stage`/);
+    assert.match(skill, /`andon --reason`/);
     assert.match(
       protocol,
-      /do not submit a proposal or review from the same dispatch/,
+      /silvermoon worker .* andon --task .* --reason blocker\.md/,
+    );
+    assert.match(protocol, /Only the\s+Master can use `retry-stage`/);
+    assert.match(
+      protocol,
+      /do not submit a proposal or review\s+from the same dispatch/,
     );
     assert.match(protocol, /non-blank UTF-8 text up to 4096 bytes/);
     for (const doc of [skill, protocol, guide]) {
@@ -240,8 +243,8 @@ describe("stage recovery CLI and documentation", () => {
       "role",
       "proposalId",
       "harness",
-      "blockSeq",
-      "targetStageId",
+      "andonSeq",
+      "basisCid",
       "message",
       "nextStep",
       "attempts",
@@ -254,7 +257,8 @@ describe("stage recovery CLI and documentation", () => {
       );
     for (const limit of [
       /严格 UTF-8[\s\S]+不超过 4096 字节/,
-      /不能重开已关闭、待激活的任务或跳过、未来、尚未开始且未阻塞的阶段/,
+      /不得定向重算已关闭、待激活任务或未来、已跳过阶段/,
+      /显式重试要求有效停线、提案、驳回或共识/,
       /不会删除历史提案、审核、制品或账本事件/,
       /旧派发失效；相同制品重新提出也要重新审批/,
       /先 fetch 核实远端是否已包含候选/,
@@ -268,8 +272,8 @@ describe("stage recovery CLI and documentation", () => {
     assert.deepEqual(
       [...guide.matchAll(utf8Example)].map(([, command]) => command),
       [
-        "silvermoon worker --as dev --ledger ./ledger block-stage --task 42 --stage landing --target-stage implementation --reason -",
-        "silvermoon reopen-stage --ledger ./ledger --task 42 --stage implementation --reason -",
+        "silvermoon worker --as dev --ledger ./ledger andon --task 42 --stage landing --reason -",
+        "silvermoon retry-stage --ledger ./ledger --task 42 --stage deployment --reason -",
       ],
     );
   });
@@ -278,7 +282,7 @@ describe("stage recovery CLI and documentation", () => {
     const result = await runWithOpenStdin(
       silvermoonBin,
       [
-        "reopen-stage",
+        "retry-stage",
         "--task",
         "1",
         "--stage",
@@ -291,6 +295,18 @@ describe("stage recovery CLI and documentation", () => {
     );
     assert.notEqual(result.status, 0);
     assert.equal(parseStderrJson(result.stderr).code, "FORBIDDEN");
+  });
+
+  it("rejects removed recovery commands and target options with migration guidance", () => {
+    for (const [args, guidance] of [
+      [["reopen-stage"], /use retry-stage/],
+      [["worker", "block-stage"], /with andon/],
+      [["worker", "andon", "--target-stage=upstream"], /Master decides/],
+    ]) {
+      const { status, stderr } = runBin(silvermoonBin, [...args, "--json"]);
+      assert.notEqual(status, 0);
+      assert.match(parseStderrJson(stderr).error, guidance);
+    }
   });
 });
 

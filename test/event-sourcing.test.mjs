@@ -1061,7 +1061,7 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
         reduceEvents([
           {
             seq: 1,
-            eventSchemaVersion: 1,
+            eventSchemaVersion: 2,
             ts: "2026-01-01T00:00:00Z",
             type: "totally.unknown",
             actor: "x",
@@ -1081,7 +1081,7 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
       existing +
         JSON.stringify({
           seq: 5,
-          eventSchemaVersion: 1,
+          eventSchemaVersion: 2,
           ts: "2026-01-01T00:00:00Z",
           type: "runner.paused",
           actor: "silvermoon",

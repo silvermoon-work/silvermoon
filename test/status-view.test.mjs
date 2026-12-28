@@ -8,13 +8,32 @@ import {
   replayStatusEvents,
 } from "../src/status-view.mjs";
 import { resolveGateScope } from "../src/task-wait-view.mjs";
-import { reduceEvents } from "../src/tower.mjs";
+import { reduceEvents, stageBasis } from "../src/tower.mjs";
 
 function ledger() {
   const events = [];
   function add(type, payload, actor = "silvermoon") {
     const seq = events.length + 1;
-    events.push({ seq, type, payload, actor, ts: "2026-12-01T11:00:00+01:00" });
+    if (type.startsWith("stage.")) {
+      const state = reduceEvents(events);
+      const task = state.tasks.get(payload.taskId);
+      const index = task.tower.stages.findIndex(
+        ({ stageId }) => stageId === payload.stageId,
+      );
+      const basisCid = stageBasis(state._raw, task, index);
+      payload =
+        type === "stage.retried"
+          ? { ...payload, previousBasisCid: basisCid }
+          : { ...payload, basisCid };
+    }
+    events.push({
+      eventSchemaVersion: 2,
+      seq,
+      type,
+      payload,
+      actor,
+      ts: "2026-12-01T11:00:00+01:00",
+    });
     return seq;
   }
   add("project.initialized", { slug: "demo" });
@@ -52,13 +71,24 @@ function create(
 }
 
 function stage(overrides = {}) {
-  return { id: "design", proposer: "arch", approvers: [], ...overrides };
+  return {
+    id: "design",
+    deliverable: "design",
+    proposer: "arch",
+    approvers: [],
+    ...overrides,
+  };
 }
 
 function propose(add, id) {
   return add(
     "stage.proposed",
-    { taskId: String(id), stageId: "design", summary: "PRIVATE-SUMMARY" },
+    {
+      taskId: String(id),
+      stageId: "design",
+      artifactCid: "PRIVATE-ARTIFACT",
+      summary: "PRIVATE-SUMMARY",
+    },
     "arch",
   );
 }
@@ -151,15 +181,10 @@ test("status projects all tasks, ordered effective towers and completion transit
       ["skipped", null],
     ],
   );
-  add("task.stage.reopened", {
+  add("stage.retried", {
     taskId: "15",
     stageId: "design",
     reason: "PRIVATE-REOPEN",
-    previousProposalId: initial.tasks.find(({ id }) => id === "15")
-      .completedSeq,
-    previousConsensusId: initial.tasks.find(({ id }) => id === "15")
-      .completedSeq,
-    blockSeq: null,
   });
   const reopened = project().tasks.find(({ id }) => id === "15");
   assert.equal(reopened.completedAt, null);
@@ -206,8 +231,8 @@ test("status gates distinguish approval, dispatch issues, review models, depende
     dispatchId: "dispatch-1",
   };
   add(
-    "stage.blocked",
-    { ...dispatch, targetStageId: null, reason: "PRIVATE-BLOCK" },
+    "stage.andon",
+    { ...dispatch, kind: "reported", reason: "PRIVATE-BLOCK" },
     "qa",
   );
   create(add, 3, { dependsOn: ["1"] });
@@ -215,7 +240,7 @@ test("status gates distinguish approval, dispatch issues, review models, depende
   create(add, 5, { parentId: "4", status: "backlog", stages: null });
   assert.deepEqual(
     gates().map(({ reason }) => reason),
-    ["child-awaiting-activation", "worker-blocked"],
+    ["andon", "child-awaiting-activation"],
   );
   create(add, 6);
   for (const dispatchId of ["attempt-1", "attempt-2"])
@@ -242,16 +267,16 @@ test("status gates distinguish approval, dispatch issues, review models, depende
   assert.deepEqual(
     gates().map(({ reason }) => reason),
     [
+      "andon",
       "child-awaiting-activation",
       "dispatch-stalled",
       "max-rejections",
-      "worker-blocked",
     ],
   );
   add("runner.paused", { reason: "PRIVATE-PAUSE" });
   assert.deepEqual(
     gates().map(({ reason }) => reason),
-    ["dispatch-stalled", "worker-blocked"],
+    ["andon", "dispatch-stalled"],
   );
   assert.ok(!JSON.stringify(gates()).includes("PRIVATE"));
 });

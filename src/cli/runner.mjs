@@ -103,6 +103,7 @@ function dispatchPreconditions(pkt, dispatchStartSeq) {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
+    basisCid: pkt.basisCid,
     action: pkt.action,
     role: pkt.role,
     roleCid: pkt.roleCid,
@@ -734,7 +735,7 @@ export async function runRunnerCli(
                 reportedNeedUserKeys.add(item.dedupKey);
                 if (!flags.json) {
                   console.log(
-                    `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`,
+                    `[need-user:${item.reason}] ${item.reason === "andon" ? "Stage stopped; inspect local task status for evidence." : item.message}`,
                   );
                 }
               }

@@ -70,9 +70,10 @@ For a stage with programmatic Check gates, a dispatched proposer may run
 `worker run-check --task <id> --stage <stageId> --from <draftDir>/deliverable`.
 This advisory result does not qualify the proposal for review. The Runner
 records its own formal result: failed rules are returned to the proposer;
-execution errors block the stage. To challenge an invalid gate, use
-`worker block-stage --task <id> --stage <stageId> --check <key> --reason <file|->`.
-A live proposal or approval may carry `--append-checks <file>` for declared
+execution errors raise Andon on the stage basis. To challenge an invalid gate,
+use
+`worker andon --task <id> --stage <stageId> --check <key> --reason <file|->`. A
+live proposal or approval may carry `--append-checks <file>` for declared
 downstream slots; the additions do not take effect before source consensus.
 
 On rework, the proposer (in software development, `dev`) uses
@@ -103,8 +104,8 @@ tasks and prior evidence before filing; on retry reuse an existing ID.
 
 > **Text Input Convention (`<file|->`)**: Worker long-text options
 > (`create-task --description`, `approve-stage --comment`,
-> `reject-stage --reason`, `block-stage --reason`) accept a UTF-8 file path or
-> `-` (stdin) only — never inline text. At most **one** option per command
+> `reject-stage --reason`, `andon --reason`) accept a UTF-8 file path or `-`
+> (stdin) only — never inline text. At most **one** option per command
 > invocation may use `-` (stdin). On Windows PowerShell, avoid double quotes for
 > Markdown containing backticks; write a UTF-8 file or enable UTF-8 pipe output
 > and pipe a multiline single-quoted here-string (closing `'@` must start at
@@ -169,18 +170,18 @@ Preserve `backticks`, $var, and multiline **Markdown**.
   intervention, report it from the live dispatch:
 
   ```sh
-  silvermoon worker --as dev --ledger ./ledger block-stage --task 1 --stage work --reason blocker.md
+  silvermoon worker --as dev --ledger ./ledger andon --task 1 --stage work --reason blocker.md
   ```
 
-  An optional `--target-stage <stage>` suggests reopening this stage or a valid,
-  non-skipped upstream stage. The report immediately blocks the dispatched
-  action and appears in `show-status` and `wait-event --on need-user`. It does
-  not reject a proposal, reopen work, or run Git commands. Stop that action
-  after reporting; do not submit a proposal or review from the same dispatch.
-  Use non-blank UTF-8 text up to 4096 bytes; the immutable ledger retains the
-  reason, so omit secrets and raw logs. Only the Master can use `reopen-stage`.
-  Use an ordinary rejection, not a block report, when your assigned review can
-  conclude that a proposal needs rework.
+  Report only facts from your current station. Andon stops the dispatched action
+  at its `basisCid` and appears in `show-status` and
+  `wait-event --on need-user`. It does not reject a proposal or run Git
+  commands. Stop that action after reporting; do not submit a proposal or review
+  from the same dispatch. Use non-blank UTF-8 text up to 4096 bytes; the
+  immutable ledger retains the reason, so omit secrets and raw logs. Only the
+  Master can use `retry-stage` or correct the inputs; changing the basis resumes
+  the stage automatically. Use an ordinary rejection, not a block report, when
+  your assigned review can conclude that a proposal needs rework.
 
 ## 7. File-Task-on-Discovery
 

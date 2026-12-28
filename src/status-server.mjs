@@ -242,7 +242,7 @@ export async function startStatusServer({
         return json(response, 200, {
           ok: true,
           service: "silvermoon",
-          protocolVersion: 2,
+          protocolVersion: 3,
         });
       case "events":
         return subscribe(request, response);

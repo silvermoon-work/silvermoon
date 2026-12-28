@@ -305,7 +305,7 @@ export function assertNoLegacyWaitFields(spec) {
   ) {
     throw makeError(
       "LEGACY_WAIT_SYNTAX",
-      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or reopen-stage to redo a stage.",
+      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or retry-stage to redo a stage.",
     );
   }
 }

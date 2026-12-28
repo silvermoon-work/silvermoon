@@ -498,13 +498,17 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
     `duplicate-to:<taskId>` 引用本项目另一 backlog、active 或 completed 主单；
     `wont-fix`、`obsolete` 不带引用。只校验核销时点，不追链或改变原依赖。
     不产生交付共识，不可重复核销或重开，不可修改塔和工作区。
-    已 completed 的任务不可核销，仍按原规则显式重开。
+    已 completed 的任务不可核销；定向变更有效共识阶段的输入可重新激活任务。
   - `list-tasks --status closed` 只显示核销，`--incomplete` 排除两种终态；
     Runner 分别统计交付和核销。
 - **`blocked`** 不是生命周期状态；用 `--blocked` 与生命周期、标签或
   workspace 筛选取交集。`gates` 包含未决原因，`blockers` 列出其中阻止推进
   的原因。独立 Worker 评审不会被用户审批或另一角色缺模型吞掉。tags 和
   `--related` 不参与等待。旧父子字段仅用于切换前历史回放。
+
+  工位安灯（`andon`）与 Runner 熔断绑定 `basisCid`；变更有效输入自动复线。
+  上游重算会撤销后缀的当前共识，而不删除历史或复用审批。
+  参见[安灯与自动复线](stage-recovery.zh-CN.md)及该文的账本切换边界。
 
 ### 5.5 在途 Worker 过期提交控制 & 单 Runner 租约
 
@@ -514,7 +518,7 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
   `task.stage.approvers.set` 均递增）与 **`dispatchEpoch`**（不仅在
   `deactivate-task` 时递增，当前适用依赖新增或失效时也同步递增）。
 - 每次派发生成唯一 `dispatchId`
-  并附带完整前置条件：`{ taskId, stageId, action, role, roleCid, dispatchEpoch, towerRevision, contractRevision, approvalPolicyRevision, expectedUpstreamConsensusId, expectedProposalId, workspaceRevision, directiveWatermarkSeq }`。
+  并附带完整前置条件：`{ taskId, stageId, action, role, roleCid, basisCid, dispatchEpoch, towerRevision, contractRevision, approvalPolicyRevision, expectedUpstreamConsensusId, expectedProposalId, workspaceRevision, directiveWatermarkSeq }`。
 - Worker 调用 `propose-stage / approve-stage / reject-stage`
   时携带该前置条件（由 Runner 经环境变量自动注入给
   `silvermoon worker`）；提交事务内除校验上述全部版本与游标外，还必须重新校验：**Task 处于
@@ -672,7 +676,8 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
 - 按 `--adapter <harness>` 查询 `resolveBoundModel(state, harness, role)`；区分
   `missing-role-model`、`adapter-not-found`、`child-awaiting-activation`、`user-approval`
   等原因码；`need-user` 去重键包含
-  `(reason, harness, role, taskId, stageId, proposalId)`。
+  `(reason, harness, role, taskId, stageId, proposalId)`；停线还包括
+  `action`、`basisCid`、`andonSeq`。
 - 严格按 `dispatchId`
   匹配预期领域事件判定派发结果：`completed | blocked | stale | failed`（不再用事件总数增量猜测）。单任务阻塞/失败不影响其他独立并发任务推进。
 

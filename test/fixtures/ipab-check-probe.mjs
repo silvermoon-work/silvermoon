@@ -39,7 +39,7 @@ import {
   importPreset,
   initProject,
   proposeStage,
-  reopenStage,
+  retryStage,
   setRoleModel,
   setTaskDeps,
   setWorkspace,
@@ -437,7 +437,7 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(
       status(),
       expected,
-      `Unexpected stage status; block reason: ${task().stageBlock?.reason ?? "none"}`,
+      `Unexpected stage status; Andon reason: ${task().andon?.reason ?? "none"}`,
     );
   const silvermoon = async (...args) => {
     const { stdout } = await execute(
@@ -523,7 +523,7 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(status(), "blocked");
     await rm(revokeMarker);
     await rm(launchMarker);
-    await reopenStage({
+    await retryStage({
       ledgerDir,
       taskId,
       stageId,
@@ -611,7 +611,7 @@ await runRunnerCli(process.argv.slice(2), {
       ["check.authorizationLost"],
     );
     await cli("trust", "approve", cid);
-    await reopenStage({
+    await retryStage({
       ledgerDir,
       taskId,
       stageId,
@@ -660,7 +660,7 @@ await runRunnerCli(process.argv.slice(2), {
   expectStatus("proposed");
   assert.equal(existsSync(launchMarker), false);
   if (milestone) {
-    await reopenStage({ ...milestone, reason: "Reopen fixture prerequisite." });
+    await retryStage({ ...milestone, reason: "Retry fixture prerequisite." });
     assert.deepEqual((await takeOne()).dispatches, []);
     assert.equal(existsSync(launchMarker), false);
     assertWorktreeIdle(ledgerDir, taskId);
@@ -704,7 +704,7 @@ await runRunnerCli(process.argv.slice(2), {
   await rm(launchMarker);
   if (integrationOnly) {
     const redo = async () => {
-      await reopenStage({
+      await retryStage({
         ledgerDir,
         taskId,
         stageId,
@@ -1118,8 +1118,8 @@ syncBuiltinESMExports();
   assert.equal(deriveStageStatus(status(first), 0), "checking");
   assert.equal(existsSync(marker), false);
   await run();
-  assert.equal(status(first).stageBlock.kind, "execution-error");
-  assert.equal(status(first).stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(status(first).andon.kind, "execution-error");
+  assert.equal(status(first).andon.reason, "CHECK_PARAMS_INVALID");
   assert.equal(existsSync(marker), false);
   console.log(
     "Composed schema: live advisory and formal Check rejected with zero Check threads.",
@@ -1130,7 +1130,7 @@ syncBuiltinESMExports();
   await submit(mixed, "work");
   await run();
   const mixedTask = status(mixed);
-  assert.equal(mixedTask.stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(mixedTask.andon.reason, "CHECK_PARAMS_INVALID");
   assert.equal(deriveStageStatus(mixedTask, 0), "blocked");
   const [proposal] = mixedTask.tower.stages[0].proposals;
   assert.equal(proposal.check.decision, "ERROR");
@@ -1170,8 +1170,8 @@ syncBuiltinESMExports();
   await run();
   const landed = status(landing);
   assert.equal(deriveStageStatus(landed, 1), "blocked");
-  assert.equal(landed.stageBlock.kind, "execution-error");
-  assert.equal(landed.stageBlock.checkKey, "landing");
+  assert.equal(landed.andon.kind, "execution-error");
+  assert.equal(landed.andon.checkKey, "landing");
   const [attempt] = landed.tower.stages[1].proposals;
   assert.equal(attempt.check.decision, "ERROR");
   assert.equal(landed.tower.stages[1].currentConsensusId, null);
@@ -1211,7 +1211,7 @@ await import(pathToFileURL(process.argv[1]).href);
   );
   const failed = status(lostResult);
   assert.equal(deriveStageStatus(failed, 0), "blocked");
-  assert.equal(failed.stageBlock.reason, "CHECK_IPAB_UNAVAILABLE");
+  assert.equal(failed.andon.reason, "CHECK_IPAB_UNAVAILABLE");
   const [unretained] = failed.tower.stages[0].proposals;
   assert.equal(unretained.check.decision, "ERROR");
   assert.deepEqual(unretained.check.results, []);
@@ -1324,7 +1324,7 @@ syncBuiltinESMExports();
   await run();
   const recovered = status(taskId);
   assert.equal(deriveStageStatus(recovered, 0), "blocked");
-  assert.equal(recovered.stageBlock.reason, "CHECK_INTERRUPTED");
+  assert.equal(recovered.andon.reason, "CHECK_INTERRUPTED");
   console.log(
     "Runner did not release its OS reservation on terminate acknowledgement; after exact exit and restart, the interrupted attempt became one ERROR without retrying the old thread.",
   );
@@ -1373,7 +1373,7 @@ async function proveQueuedApproval({
   assert.equal(
     deriveStageStatus(checked, 0),
     "proposed",
-    checked.stageBlock?.reason,
+    checked.andon?.reason,
   );
   const proofForward = join(root, "proof-forward.mjs");
   const observations = join(root, "approver-observations.txt");
@@ -1652,7 +1652,7 @@ await import(pathToFileURL(entry).href);
   const assertBlocked = (attempt, codes, decisions) => {
     const task = attempt.current();
     assert.equal(deriveStageStatus(task, 0), "blocked");
-    assert.ok(codes.includes(task.stageBlock.reason));
+    assert.ok(codes.includes(task.andon.reason));
     const events = eventsFor(attempt);
     assert.deepEqual(
       events

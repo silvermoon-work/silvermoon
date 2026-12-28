@@ -26,6 +26,7 @@ import {
 } from "./runner-status.mjs";
 import {
   applyEventsToRawState,
+  assertAndonEventVersion,
   createEmptyRawState,
   deserializeRawState,
   EVENT_SCHEMA_VERSION,
@@ -246,6 +247,7 @@ function readAllEventsVerified(
         throw err;
       }
 
+      for (const event of all) assertAndonEventVersion(event);
       return all;
     } catch (err) {
       lastError = err;

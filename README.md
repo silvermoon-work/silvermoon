@@ -84,12 +84,12 @@ repository scripts. For remote landing checks, the operator also sets
 
 The Runner records formal Check results before sending a proposal for review.
 Failed rules return the proposal to its proposer; execution or authorization
-errors block the stage for Master intervention. A dispatched proposer can use
+errors raise Andon on the current stage basis. A dispatched proposer can use
 `worker run-check --task <id> --stage <stage> --from <draft-deliverable>` for
-advisory feedback only, or `worker block-stage ... --check <key>` to challenge
-an invalid check. A live proposer or reviewer can attach downstream additions
-with `--append-checks <file>` for slots declared by the tower. Those additions
-become effective only when their source stage reaches consensus.
+advisory feedback only, or `worker andon ... --check <key>` to challenge an
+invalid check. A live proposer or reviewer can attach downstream additions with
+`--append-checks <file>` for slots declared by the tower. Those additions become
+effective only when their source stage reaches consensus.
 
 ### Offline project archives
 
@@ -145,8 +145,8 @@ ledger-local `.worktree` layout.
 For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
 device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
 
-看板客户端请使用 [`silvermoon serve` v2 中文协议](docs/serve.zh-CN.md)：先核对
-`/api/health` 的服务标识和 `protocolVersion: 2`，再用权威快照、历史分页与 SSE
+看板客户端请使用 [`silvermoon serve` v3 中文协议](docs/serve.zh-CN.md)：先核对
+`/api/health` 的服务标识和 `protocolVersion: 3`，再用权威快照、历史分页与 SSE
 监控任务（含有效优先级 `priority`）、阶段塔和人工门禁，无需直读账本。
 
 Master 和 Worker 的可重复选项每次只接收一个值，例如
@@ -189,16 +189,18 @@ events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
 
-For persistent dispatch stalls and explicit recovery, see
-[阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
+Worker 安灯、Check 执行异常和派发熔断绑定阶段的 `basisCid`。Master 修正输入，
+或在外部故障排除后显式 `retry-stage`；基座变更后自动复线，无需手工解锁。
+新版只读写 v2 账本（包括无旧阻塞记录的 v1 账本也不支持原地升级）。
+见[安灯、自动复线与离线切换](docs/stage-recovery.zh-CN.md)。
 
 ### Runner role sessions
 
 `run --session-mode auto` (default) can resume a verified local harness session
 for the same project, task, role, model, role definition and workspace. A review
-rejection, stage change or ordinary `reopen-stage` does not itself reset the
-session. The current dispatch always replaces old authorization. On a cold
-dispatch the Worker uses the current ledger and its structured role note.
+rejection, stage change or stage retry does not itself reset the session. The
+current dispatch always replaces old authorization. On a cold dispatch the
+Worker uses the current ledger and its structured role note.
 
 The verified native Copilot CLI version is 1.0.129; other built-in harnesses,
 unverified versions/shims, and custom adapters without `sessionProtocol: 1`

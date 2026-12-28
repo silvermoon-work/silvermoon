@@ -23,13 +23,14 @@ import {
   importPreset,
   initProject,
   proposeStage,
-  reopenStage,
+  retryStage,
   setTaskDeps,
   setTower,
   setRoleModel,
   setWorkspace,
   updateStage,
 } from "../src/operations.mjs";
+import { stageBasis } from "../src/stage-basis.mjs";
 
 const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
 const resultCid = "bafybeifqrdta4bokft4qtecnftklt3mss7ufx3knmgxxuknzh5ledz3ml4";
@@ -114,7 +115,7 @@ test("live Check appends deduplicate receipts and preserve referenced slots thro
     return JSON.parse(run.stdout);
   };
   if (packet.stageId === "later") {
-    result(worker("block-stage", "--check", "source:dev:worktree:check", "--reason=-"));
+    result(worker("andon", "--check", "source:dev:worktree:check", "--reason=-"));
     process.exit(0);
   }
   if (packet.role === "arch") {
@@ -268,10 +269,11 @@ test("live Check appends deduplicate receipts and preserve referenced slots thro
   await run();
   const blocked = current();
   const [challenged, other] = additions(blocked);
-  assert.equal(blocked.stageBlock.kind, "challenged");
-  assert.equal(blocked.stageBlock.checkKey, challenged.key);
+  assert.equal(blocked.andon.kind, "challenged");
+  assert.equal(blocked.andon.checkKey, challenged.key);
   const correction = {
-    blockSeq: blocked.stageBlock.seq,
+    andonSeq: blocked.andon.seq,
+    basisCid: blocked.andon.basisCid,
     gateDigest: proposalGatePlan(blocked, 1).gateDigest,
     key: challenged.key,
     sourceSeq: challenged.source.seq,
@@ -287,7 +289,7 @@ test("live Check appends deduplicate receipts and preserve referenced slots thro
     });
   const before = getLatestSeq(ledgerDir);
   for (const stale of [
-    { blockSeq: correction.blockSeq - 1 },
+    { andonSeq: correction.andonSeq - 1 },
     { gateDigest: "0".repeat(64) },
     { sourceSeq: other.source.seq },
   ]) {
@@ -299,7 +301,7 @@ test("live Check appends deduplicate receipts and preserve referenced slots thro
   await correct(correction);
   const corrected = current();
   const [upstream, target] = corrected.tower.stages;
-  assert.equal(corrected.stageBlock, undefined);
+  assert.equal(corrected.andon, undefined);
   assert.equal(upstream.currentConsensusId, source.currentConsensusId);
   assert.equal(
     target.contractRevision,
@@ -308,7 +310,7 @@ test("live Check appends deduplicate receipts and preserve referenced slots thro
   assert.deepEqual(target.checks, [staticCheck]);
   assert.deepEqual(target.checkSlots, [proposerSlot, reviewSlot]);
   assert.deepEqual(additions(corrected), [other]);
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: id,
     stageId: "source",
@@ -444,7 +446,11 @@ test("bound parameters survive compatible tower replacement and workspace rebind
 function ledger(approvers = []) {
   const events = [];
   function event(type, payload) {
+    if (type.startsWith("stage.") && payload.basisCid === undefined) {
+      payload = { ...payload, basisCid: stageBasis(state()._raw, task(), 0) };
+    }
     events.push({
+      eventSchemaVersion: 2,
       type,
       payload,
       actor: "silvermoon",
@@ -484,6 +490,7 @@ function ledger(approvers = []) {
     taskId,
     stageId,
     proposalId,
+    basisCid: stageBasis(state()._raw, task(), 0),
     artifactCid: cid,
     upstreamConsensusId: null,
     contractRevision: task().tower.stages[0].contractRevision,
@@ -516,7 +523,7 @@ test("formal Check replay rejects mismatched proposal and revision identities", 
 });
 
 test("identical deliverables must pass again after reopening", () => {
-  const { event, state, task, checks, proposalId } = ledger();
+  const { event, state, task, checks } = ledger();
   event("check.started", { ...checks, owner: "runner" });
   const recorded = event("check.recorded", {
     ...checks,
@@ -527,17 +534,15 @@ test("identical deliverables must pass again after reopening", () => {
     decision: "PASS",
     trustDigest: "a".repeat(64),
   });
-  const previousConsensusId = event("check.finished", {
+  event("check.finished", {
     ...checks,
     decision: "PASS",
     results: [recorded],
   });
-  event("task.stage.reopened", {
+  event("stage.retried", {
     taskId,
     stageId,
-    previousProposalId: proposalId,
-    previousConsensusId,
-    blockSeq: null,
+    previousBasisCid: checks.basisCid,
     reason: "The environment changed.",
   });
   const next = event("stage.proposed", {
@@ -559,7 +564,7 @@ test("a correction replays only against the exact active block and gate plan", (
   for (const stale of [false, true]) {
     const { event, state, task, checks } = ledger();
     event("check.started", { ...checks, owner: "runner" });
-    const blockSeq = event("check.finished", {
+    const andonSeq = event("check.finished", {
       ...checks,
       decision: "ERROR",
       reason: "CHECK_INTERRUPTED",
@@ -572,7 +577,8 @@ test("a correction replays only against the exact active block and gate plan", (
       stage: { checks: [] },
       checkCorrection: {
         key: "check",
-        blockSeq: stale ? blockSeq - 1 : blockSeq,
+        andonSeq: stale ? andonSeq - 1 : andonSeq,
+        basisCid: checks.basisCid,
         gateDigest: checks.gateDigest,
         remove: true,
         reason: "Policy repaired.",
@@ -581,7 +587,7 @@ test("a correction replays only against the exact active block and gate plan", (
     if (stale) assert.throws(state, { code: "CHECK_CORRECTION_CONFLICT" });
     else {
       const repaired = task();
-      assert.equal(repaired.stageBlock, undefined);
+      assert.equal(repaired.andon, undefined);
       assert.equal(deriveStageStatus(repaired, 0), "pending");
       assert.equal(
         repaired.tower.stages[0].contractRevision,
@@ -721,6 +727,7 @@ test("formal auto-consensus releases whole-task chains and workspace invalidatio
       taskId: producer,
       stageId,
       proposalId,
+      basisCid: proposal.basisCid,
       artifactCid: proposal.artifactCid,
       upstreamConsensusId: null,
       contractRevision: stage.contractRevision,
@@ -805,7 +812,7 @@ test("a partial attempt cannot PASS and authorization loss blocks, not rejects",
     reason: "CHECK_TRUST_DRIFT",
   });
   assert.equal(deriveStageStatus(review.task(), 0), "blocked");
-  assert.equal(review.task().stageBlock.kind, "execution-error");
+  assert.equal(review.task().andon.kind, "execution-error");
   assert.equal(review.task().tower.stages[0].currentConsensusId, null);
 });
 

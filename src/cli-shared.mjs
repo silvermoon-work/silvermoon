@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { readRegularFile } from "./read-regular-file.mjs";
 import { normalizeTaskTag } from "./task-tags.mjs";
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -32,7 +33,7 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     "close-task": Object.freeze([
       Object.freeze({ key: "reason", required: true }),
     ]),
-    "reopen-stage": Object.freeze([
+    "retry-stage": Object.freeze([
       Object.freeze({ key: "reason", required: true }),
     ]),
     "pause-runner": Object.freeze([
@@ -51,9 +52,7 @@ export const TEXT_INPUT_SPECS = Object.freeze({
     ]),
   }),
   worker: Object.freeze({
-    "block-stage": Object.freeze([
-      Object.freeze({ key: "reason", required: true }),
-    ]),
+    andon: Object.freeze([Object.freeze({ key: "reason", required: true })]),
     "create-task": Object.freeze([
       Object.freeze({ key: "description", required: false }),
     ]),
@@ -218,20 +217,30 @@ function describeNonRegularFile(stat) {
   return "a non-regular file";
 }
 
-async function readStdinBytes(stdin) {
+const stageReasonLimit = ({ command }) =>
+  command === "andon" || command === "retry-stage" ? 4096 : undefined;
+
+async function readStdinBytes(stdin, limit = Infinity) {
   const chunks = [];
+  let length = 0;
   for await (const chunk of stdin) {
+    let bytes;
     if (Buffer.isBuffer(chunk)) {
-      chunks.push(chunk);
+      bytes = chunk;
     } else if (chunk instanceof Uint8Array) {
-      chunks.push(
-        Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-      );
+      bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     } else {
-      chunks.push(Buffer.from(String(chunk), "utf8"));
+      bytes = Buffer.from(String(chunk), "utf8");
     }
+    length += bytes.length;
+    if (length > limit)
+      throw makeTextInputError(
+        "INVALID_TEXT_INPUT",
+        `Input exceeds ${limit} bytes.`,
+      );
+    chunks.push(bytes);
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks, length);
 }
 
 export async function readTextInputs(
@@ -282,7 +291,11 @@ export async function readTextInputs(
 
     let bytes;
     try {
-      bytes = readFileSyncFn(resolvedPath);
+      const limit = stageReasonLimit(item);
+      bytes =
+        limit === undefined
+          ? readFileSyncFn(resolvedPath)
+          : readRegularFile(resolvedPath, { limit });
     } catch (cause) {
       const code = cause?.code || "INVALID_TEXT_INPUT";
       throw makeTextInputError(
@@ -310,7 +323,7 @@ export async function readTextInputs(
     const item = stdinItems[0];
     let bytes;
     try {
-      bytes = await readStdinBytes(stdin);
+      bytes = await readStdinBytes(stdin, stageReasonLimit(item));
     } catch (cause) {
       const code = cause?.code || "INVALID_TEXT_INPUT";
       throw makeTextInputError(

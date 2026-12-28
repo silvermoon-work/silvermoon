@@ -17,7 +17,7 @@ import { assertSafeCid, resolveLocalObject } from "./objects.mjs";
 import { isObjectCid } from "./ipab-store.mjs";
 import { OBJECT_INDEX } from "./object-index.mjs";
 import {
-  EVENT_SCHEMA_VERSION,
+  assertAndonEventVersion,
   isCanonicalTaskId,
   reduceEvents,
 } from "./tower.mjs";
@@ -182,7 +182,6 @@ export async function verifyLedger(
         const event = parseUniqueJson(line);
         if (
           !Number.isSafeInteger(event?.seq) ||
-          event.eventSchemaVersion !== EVENT_SCHEMA_VERSION ||
           typeof event.actor !== "string" ||
           typeof event.type !== "string" ||
           !Number.isFinite(Date.parse(event.ts)) ||
@@ -191,6 +190,7 @@ export async function verifyLedger(
           typeof event.payload !== "object"
         )
           throw new Error("Malformed ledger event.");
+        assertAndonEventVersion(event);
       }
     }
     const { historySlug, state, events } = replayArchiveLedger(root, {
@@ -253,6 +253,7 @@ export async function verifyLedger(
       throw new Error("Restored ledger does not match full replay.");
     return state;
   } catch (cause) {
+    if (cause.code === "ANDON_LEDGER_INCOMPATIBLE") throw cause;
     throw archiveError(
       "LEDGER_INVALID",
       "Project ledger failed full history or artifact verification.",

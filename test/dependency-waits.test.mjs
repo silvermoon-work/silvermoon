@@ -24,11 +24,12 @@ import {
   proposeStage,
   readEvents,
   reduceEvents,
-  reopenStage,
+  retryStage,
   serializeRawState,
   setStageApprovers,
   setTaskDeps,
 } from "../lib/core.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 function temporary(t) {
   const root = mkdtempSync(join(tmpdir(), "silvermoon-waits-"));
@@ -68,15 +69,20 @@ test("stage prerequisites separate release from acceptance and invalidate only i
     const current = state();
     return evaluateTask(current._raw, current.tasks.get(id));
   };
-  const submit = (taskId, stageId, dispatchPreconditions) =>
-    proposeStage({
-      ledgerDir,
-      taskId,
-      stageId,
-      role: "dev",
-      fromDir: join(root, "evidence"),
-      dispatchPreconditions,
-    });
+  const submit = (taskId, stageId, packet) => {
+    const propose = (dispatchPreconditions) =>
+      proposeStage({
+        ledgerDir,
+        taskId,
+        stageId,
+        role: "dev",
+        fromDir: join(root, "evidence"),
+        dispatchPreconditions,
+      });
+    return packet
+      ? withRegisteredDispatch(ledgerDir, packet, propose)
+      : propose(null);
+  };
   const next = () => computeNextAction(state(), { ledgerDir });
   const dispatch = async (taskId) =>
     (await next()).parallelizable.find((pkt) => pkt.taskId === taskId);
@@ -129,7 +135,7 @@ test("stage prerequisites separate release from acceptance and invalidate only i
   await assert.rejects(submit(first, "work", old), { code: "STALE_DISPATCH" });
   await submit(first, "work", await dispatch(first));
   const previous = await dispatch(second);
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: release,
     stageId: "deploy",
@@ -250,6 +256,7 @@ test("legacy waits replay and migrate at a single cutover without touching the p
   delete events[0].payload.waitModel;
   const event = (type, payload, actor = "silvermoon") =>
     events.push({
+      eventSchemaVersion: 2,
       seq: events.length + 1,
       ts: events[0].ts,
       type,

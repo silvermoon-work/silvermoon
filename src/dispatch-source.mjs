@@ -1,4 +1,6 @@
 import { makeError } from "./errors.mjs";
+import { currentStop, stageBasis } from "./stage-basis.mjs";
+import { currentStageIndex } from "./tower.mjs";
 
 export function assertDispatchSource(
   state,
@@ -31,5 +33,18 @@ export function assertDispatchSource(
       "STALE_DISPATCH",
       `Dispatch source task ${taskId} is no longer current.`,
     );
+  }
+  if (!allowCompleted) {
+    const index = currentStageIndex(source);
+    if (
+      index < 0 ||
+      source.tower.stages[index].stageId !== preconditions.stageId ||
+      preconditions.basisCid !== stageBasis(state._raw, source, index) ||
+      currentStop(state._raw, source, index)
+    )
+      throw makeError(
+        "STALE_DISPATCH",
+        `Dispatch source task ${taskId} no longer has the dispatched basis.`,
+      );
   }
 }

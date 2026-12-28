@@ -3,6 +3,7 @@ import { createEventWakeup, EVENT_POLL_MS } from "./event-wakeup.mjs";
 import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
 import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
+import { stageBasis } from "./stage-basis.mjs";
 import { matchesTaskFocus } from "./task-focus.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
@@ -32,6 +33,7 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
     }
     const stages = (task.tower?.stages ?? []).map((stage, i) => ({
       stageId: stage.stageId,
+      basisCid: stage.skipped ? null : stageBasis(raw, task, i),
       status: deriveStageStatus(task, i),
       proposal: stage.currentProposalId,
       consensus: stage.currentConsensusId,
@@ -52,9 +54,7 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
-      progress: selected.has("task-change")
-        ? JSON.stringify([stages, task.latestReopen?.seq])
-        : null,
+      progress: selected.has("task-change") ? JSON.stringify(stages) : null,
       waits:
         selected.has("task-change") && raw.waitModel === 2
           ? JSON.stringify(taskWaitView(raw, task, { adapter, maxRejections }))
@@ -74,11 +74,10 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         backlogChildIds,
         rejectionCount,
         action,
-        blockSeq,
-        targetStageId,
+        andonSeq,
+        basisCid,
         kind,
         checkKey,
-        checkTargetStageId,
         message,
         nextStep,
         attempts,
@@ -98,7 +97,8 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         backlogChildIds?.sort(compareTaskIds),
         rejectionCount,
         action,
-        blockSeq,
+        andonSeq,
+        basisCid,
         target,
       ]);
       gates.set(key, {
@@ -110,13 +110,12 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         harness,
         ...(backlogChildIds && { backlogChildCount: backlogChildIds.length }),
         ...(rejectionCount !== undefined && { rejectionCount }),
-        ...(blockSeq !== undefined && {
+        ...(andonSeq !== undefined && {
           action,
-          blockSeq,
-          targetStageId,
+          andonSeq,
+          basisCid,
           ...(kind !== undefined && { kind }),
           ...(checkKey !== undefined && { checkKey }),
-          ...(checkTargetStageId !== undefined && { checkTargetStageId }),
           message,
           nextStep,
         }),

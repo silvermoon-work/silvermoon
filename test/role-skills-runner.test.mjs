@@ -33,7 +33,7 @@ import {
   openRunnerSessions,
   parseSessionPolicy,
   readEvents,
-  reopenStage,
+  retryStage,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
@@ -562,7 +562,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
     "Verified fixes: B1; open: B2",
   );
   assert.deepEqual(runner().dispatches, []);
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -571,7 +571,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
   const repropose = step();
   const review = step();
   assert.equal(eventFor(review).payload.reason, "Verified fixes: B2; open: R1");
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -797,7 +797,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
   write({ ...ready, turnCount: 3 });
   const near = open({ ...policy, maxDispatches: 4 }).claim(
-    { ...pkt, latestReopen: { reason: "Finish rework" } },
+    { ...pkt, stageId: "next-stage" },
     profile,
     task,
   );

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { projectTaskGates } from "./dual-loop.mjs";
+import { currentStop, stageBasis, STAGE_BASIS_CID_RE } from "./stage-basis.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
   applyEventToRawState,
@@ -38,6 +39,10 @@ function redactDiagnostic(value) {
     : text;
 }
 
+function publicBasis(value) {
+  return value == null ? null : identifier(value, STAGE_BASIS_CID_RE);
+}
+
 function affectedTasks(raw, id, createdParent) {
   const task = raw.tasks.get(id) ?? createdParent;
   return [
@@ -70,9 +75,9 @@ function eventTarget(raw, type, payload) {
       ];
     case "task.stage.approvers.set":
     case "task.stage.updated":
-    case "task.stage.reopened":
+    case "stage.retried":
     case "stage.dispatch.failed":
-    case "stage.blocked":
+    case "stage.andon":
     case "stage.proposed":
     case "stage.approved":
     case "stage.rejected":
@@ -86,11 +91,22 @@ function eventTarget(raw, type, payload) {
       ];
     case "directive.added":
       if (payload.scope !== "project")
-        return [taskId(String(payload.taskId)), null];
+        return [
+          taskId(String(payload.taskId)),
+          payload.stageId == null
+            ? null
+            : identifier(payload.stageId, STAGE_ID_RE),
+        ];
       break;
     case "directive.retired": {
       const directive = raw.directives.get(payload.id);
-      if (directive?.scope === "task") return [taskId(directive.taskId), null];
+      if (directive?.scope === "task")
+        return [
+          taskId(directive.taskId),
+          directive.stageId == null
+            ? null
+            : identifier(directive.stageId, STAGE_ID_RE),
+        ];
       break;
     }
   }
@@ -189,6 +205,8 @@ export function projectStatusTasks(
   const tasks = [...raw.tasks.values()].map((task) => {
     const { id, title, kind, status, tags, tower } = task;
     const completion = completed.get(id);
+    const current = currentStageIndex(task);
+    const stop = currentStop(raw, task, current);
     const stages = (tower?.stages ?? []).map((stage, index) => {
       const stageStatus = deriveStageStatus(task, index);
       return {
@@ -196,6 +214,10 @@ export function projectStatusTasks(
         label: stage.label == null ? null : displayText(stage.label),
         status: stageStatus,
         skipped: stage.skipped,
+        basisCid: stage.skipped
+          ? null
+          : publicBasis(stageBasis(raw, task, index)),
+        andonSeq: current === index ? proposalId(stop?.seq ?? null) : null,
         proposer: identifier(stage.proposer, ROLE_ID_RE),
         approvers: stage.approvers.map((role) => identifier(role, ROLE_ID_RE)),
         currentProposalId:
@@ -253,7 +275,8 @@ function publicWaitView(raw, task, gateScope) {
     reasonCode,
     role,
     proposalId: proposal,
-    blockSeq,
+    andonSeq,
+    basisCid,
     action,
     nextStep,
   }) => ({
@@ -267,7 +290,8 @@ function publicWaitView(raw, task, gateScope) {
     reasonCode,
     role: role == null ? null : identifier(role, ROLE_ID_RE),
     proposalId: proposalId(proposal),
-    blockSeq: proposalId(blockSeq),
+    andonSeq: proposalId(andonSeq),
+    basisCid: publicBasis(basisCid),
     action,
     nextStep: nextStep == null ? null : redactDiagnostic(nextStep),
   });
@@ -302,7 +326,7 @@ function publicWaitView(raw, task, gateScope) {
 const gateMessages = new Map([
   ["dependency", "依赖目标不可达"],
   ["user-approval", "等待用户审批"],
-  ["worker-blocked", "工作角色报告阻塞"],
+  ["andon", "工位已拉响安灯"],
   ["dispatch-stalled", "派发停滞"],
   ["child-awaiting-activation", "等待激活子任务"],
   ["missing-role-model", "缺少角色模型绑定"],
@@ -322,7 +346,10 @@ export function projectStatusGates(
     stageId,
     proposalId: proposal,
     role,
-    blockSeq,
+    andonSeq,
+    basisCid,
+    action,
+    kind,
     target,
     actionable,
   }) {
@@ -334,13 +361,27 @@ export function projectStatusGates(
       proposalId: proposalId(proposal ?? null),
       role: role == null ? null : identifier(role, ROLE_ID_RE),
     };
+    const stop =
+      andonSeq == null
+        ? {}
+        : {
+            andonSeq: proposalId(andonSeq),
+            basisCid: publicBasis(basisCid),
+            action: identifier(action, /^(propose|review)$/u),
+            kind: identifier(
+              kind,
+              /^(reported|challenged|invalid-addition|execution-error|dispatch-stalled)$/u,
+            ),
+          };
     const id = JSON.stringify([
       reason,
       fields.taskId,
       fields.stageId,
       fields.proposalId,
       fields.role,
-      proposalId(blockSeq ?? null),
+      ...(andonSeq == null
+        ? [null]
+        : [stop.andonSeq, stop.basisCid, stop.action]),
       reason === "missing-role-model" ? adapter : null,
       ...(target
         ? [
@@ -356,6 +397,7 @@ export function projectStatusGates(
       reason,
       message,
       ...fields,
+      ...stop,
       ...(actionable === false && { actionable }),
     });
   }
