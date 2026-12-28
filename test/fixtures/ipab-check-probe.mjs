@@ -36,7 +36,6 @@ import {
 import { writeBundleManifest } from "../../src/bundle.mjs";
 import {
   addDirective,
-  approveStage,
   closeTask,
   createTask,
   importPreset,
@@ -657,15 +656,25 @@ async function proveMechanicalLanding() {
       assert.equal(stage().proposals.at(-1).check.decision, decision);
       assert.equal(stage().currentConsensusId, null);
       if (decision === "PASS") {
-        await approveStage({
-          ledgerDir,
-          taskId: gateTaskId,
-          stageId: "landing",
-          approver: "user",
-          actor: "silvermoon",
-          proposalId: proposed.proposalId,
-          confirmation: "Isolated fixture human gate",
-        });
+        execFileSync(
+          process.execPath,
+          [
+            join(repo, "bin", "silvermoon.mjs"),
+            "approve-stage",
+            "--ledger",
+            ledgerDir,
+            "--task",
+            gateTaskId,
+            "--stage",
+            "landing",
+            "--proposal",
+            String(proposed.proposalId),
+            "--confirmation",
+            "-",
+            "--json",
+          ],
+          { env, input: "Isolated fixture human gate", encoding: "utf8" },
+        );
         assert.ok(stage().currentConsensusId > proposed.proposalId);
       } else {
         assert.equal(
