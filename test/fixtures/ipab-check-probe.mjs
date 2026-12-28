@@ -51,6 +51,8 @@ import {
   withExclusiveLock,
 } from "../../src/events.mjs";
 import { resolveObject } from "../../src/objects.mjs";
+import { archiveProject, restoreProject } from "../../src/project-archive.mjs";
+import { resolveStorage } from "../../src/config.mjs";
 import { deriveStageStatus } from "../../src/tower.mjs";
 import { assertWorktreeIdle } from "../../src/workspace.mjs";
 
@@ -60,6 +62,7 @@ if (!entry || !isAbsolute(entry))
 const approvalOnly = process.argv.includes("--approval-only");
 const recoveryOnly = process.argv.includes("--recovery-only");
 const landingResultOnly = process.argv.includes("--landing-result-only");
+const mechanicalOnly = process.argv.includes("--mechanical-only");
 const supplementalOnly =
   approvalOnly ||
   recoveryOnly ||
@@ -124,6 +127,279 @@ async function startHost() {
     await setTimeout(300);
   }
   throw new Error("Isolated host did not become healthy.");
+}
+
+async function proveMechanicalLanding() {
+  const repo = join(import.meta.dirname, "..", "..");
+  const project = "mechanical-probe";
+  const work = join(root, "work");
+  const remote = join(root, "bare");
+  const draft = join(root, "mechanical-candidate");
+  const home = join(root, "mechanical-home");
+  const ledgerDir = join(home, "projects", project);
+  const launched = join(root, "adapter-launched");
+  const shims = join(root, "shims");
+  const barrier = join(root, "push-barrier");
+  const paused = join(root, "push-paused");
+  const done = join(root, "push-exited");
+  const pushes = join(root, "push-count");
+  await Promise.all([mkdir(work), mkdir(draft), mkdir(home), mkdir(shims)]);
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=" + join(root, "no-hooks"),
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Mechanical Test",
+        "-c",
+        "user.email=mechanical@example.invalid",
+        ...args,
+      ],
+      { cwd: work, encoding: "utf8", windowsHide: true },
+    ).trim();
+  git("init", "--initial-branch=main");
+  git("init", "--bare", "--initial-branch=main", remote);
+  git("commit", "--allow-empty", "-m", "Base");
+  git("push", remote, "HEAD:refs/heads/main");
+  const base = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "Frozen candidate");
+  const sha = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "Unreviewed worktree HEAD");
+  await writeFile(join(draft, "index.md"), "Reviewed implementation.");
+  await writeFile(join(draft, "candidate.json"), JSON.stringify({ sha }));
+  const script = join(root, "unexpected-adapter.mjs");
+  await writeFile(
+    script,
+    `import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(launched)}, "unexpected");`,
+  );
+  await writeFile(
+    join(shims, "git"),
+    `#!/usr/bin/env node
+    const { spawnSync } = require("node:child_process");
+    const { readFileSync, writeFileSync, existsSync, appendFileSync } = require("node:fs");
+    const args = process.argv.slice(2);
+    const env = { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} };
+    const attempt = args.includes("push") && args.includes(${JSON.stringify(remote)});
+    const run = () => spawnSync("git", args, { env, stdio: "inherit" }).status ?? 1;
+    if (!attempt) process.exit(run());
+    appendFileSync(${JSON.stringify(pushes)}, "push\\n");
+    const barrier = ${JSON.stringify(barrier)};
+    if (!existsSync(barrier)) process.exit(run());
+    const phase = readFileSync(barrier, "utf8");
+    if (phase === "after" && run() !== 0) process.exit(1);
+    const parent = process.ppid;
+    writeFileSync(${JSON.stringify(paused)}, phase);
+    const wait = setInterval(() => {
+      if (process.ppid === parent) return;
+      clearInterval(wait);
+      writeFileSync(${JSON.stringify(done)}, phase);
+    }, 20);
+    setTimeout(() => process.exit(1), 15000).unref();
+  `,
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({
+      adapters: {
+        mechanicalProbe: { executable: process.execPath, args: [script] },
+      },
+    }),
+  );
+  const proposer = await persistIpabObject(
+    join(repo, "presets", "software-dev-mechanical", "proposers", "landing"),
+  );
+  const check = await persistIpabObject(
+    join(repo, "presets", "software-dev", "checks", "landing"),
+  );
+  await cli("trust", "approve", check);
+  await initProject({
+    ledgerDir,
+    slug: project,
+    goal: "Mechanical integration",
+  });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot: repo });
+  const { id } = await createTask({
+    ledgerDir,
+    title: "Mechanical landing",
+    activate: true,
+    workspace: { mode: "dir", path: work },
+    towerJson: {
+      stages: [
+        { id: "implementation", proposer: "dev", approvers: [] },
+        {
+          id: "landing",
+          proposer: "dev",
+          approvers: [],
+          checks: [
+            {
+              key: "history",
+              cid: check,
+              bind: { remote: { const: remote }, branch: { const: "main" } },
+            },
+          ],
+          mechanicalProposer: {
+            cid: proposer,
+            bind: {
+              remote: { const: remote },
+              branch: { const: "main" },
+              candidate: { input: "implementation" },
+            },
+          },
+        },
+      ],
+    },
+  });
+  await proposeStage({
+    ledgerDir,
+    taskId: id,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith("SILVERMOON_"),
+      ),
+    ),
+    SILVERMOON_HOME: home,
+    PATH: `${shims}:${process.env.PATH}`,
+    SILVERMOON_CHECK_TRUST_ROOT: publicRoot,
+    SILVERMOON_CHECK_REMOTES: JSON.stringify([remote]),
+    SILVERMOON_PROPOSER_TARGETS: JSON.stringify([
+      {
+        cid: proposer,
+        operation: "landing/v1",
+        remote,
+        branch: "main",
+        mode: "git-ff",
+        requiredChecks: [],
+      },
+    ]),
+  };
+  const launch = () =>
+    execute(
+      process.execPath,
+      [
+        join(repo, "bin", "silvermoon.mjs"),
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "mechanicalProbe",
+        "--max-steps",
+        "2",
+        "--json",
+      ],
+      { env, timeout: 120_000, windowsHide: true },
+    );
+  const run = async () => JSON.parse((await launch()).stdout);
+  const state = () => loadLedgerState(ledgerDir);
+  const task = () => state().tasks.get(id);
+  const branch = () => git("--git-dir", remote, "rev-parse", "refs/heads/main");
+  const retry = () =>
+    retryStage({
+      ledgerDir,
+      taskId: id,
+      stageId: "landing",
+      reason: "Probe recovered basis",
+    });
+  await run();
+  assert.equal(branch(), base);
+  assert.equal(task().andon.kind, "mechanical-governance");
+  assert.equal(task().andon.code, "authorization-denied");
+  await cli("trust", "approve", proposer);
+  const begins = () =>
+    readEventsAfter(ledgerDir, 0).filter(
+      ({ type }) => type === "mechanical.started",
+    );
+  const writes = async () =>
+    (await readFile(pushes, "utf8")).trim().split("\n").length;
+  async function interrupt(phase) {
+    await writeFile(barrier, phase);
+    await rm(paused, { force: true });
+    await rm(done, { force: true });
+    const pending = launch();
+    const killed = assert.rejects(pending, { signal: "SIGTERM" });
+    void killed.catch(() => {});
+    while (
+      !existsSync(paused) &&
+      pending.child.exitCode === null &&
+      pending.child.signalCode === null
+    )
+      await setTimeout(50);
+    assert.ok(
+      existsSync(paused),
+      "Runner did not reach isolated push boundary",
+    );
+    assert.equal(pending.child.kill(), true);
+    await killed;
+    for (let i = 0; i < 200 && !existsSync(done); i++) await setTimeout(25);
+    assert.equal(await readFile(done, "utf8"), phase);
+    await rm(barrier);
+    return begins().at(-1);
+  }
+  await retry();
+  const before = await interrupt("before");
+  assert.equal(branch(), base);
+  await run();
+  assert.equal(branch(), base);
+  assert.equal(await writes(), 1);
+  assert.equal(begins().at(-1).seq, before.seq);
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].code,
+    "interrupted",
+  );
+  await retry();
+  const after = await interrupt("after");
+  assert.equal(branch(), sha);
+  await run();
+  assert.equal(task().status, "completed");
+  assert.equal(await writes(), 2);
+  assert.equal(begins().at(-1).seq, after.seq);
+  assert.equal(branch(), sha);
+  const landing = task().tower.stages[1];
+  const proposal = landing.proposals.at(-1);
+  assert.equal(proposal.source, "mechanical");
+  assert.equal(proposal.attemptSeq, after.seq);
+  assert.equal(proposal.check.decision, "PASS");
+  const firstEvidence = JSON.parse(
+    await readFile(
+      join(
+        await resolveObject(ledgerDir, proposal.artifactCid),
+        "evidence.json",
+      ),
+      "utf8",
+    ),
+  );
+  assert.equal(firstEvidence.candidate, sha);
+  assert.equal(firstEvidence.landedSha, sha);
+  await retry();
+  await run();
+  const recovered = task().tower.stages[1].proposals.at(-1);
+  assert.equal(recovered.attemptSeq, begins().at(-1).seq);
+  assert.equal(recovered.check.decision, "PASS");
+  assert.equal(await writes(), 2);
+  assert.equal(branch(), sha);
+  assert.equal(existsSync(launched), false);
+  const storage = resolveStorage({ env });
+  const file = join(root, "mechanical.tar.gz");
+  await archiveProject({ storage, project, out: file, keepSource: true });
+  await restoreProject({ storage, from: file, slug: "mechanical-restored" });
+  const restored = loadLedgerState(
+    join(home, "projects", "mechanical-restored"),
+  ).tasks.get(id);
+  assert.deepEqual(restored.mechanicalAttempts, task().mechanicalAttempts);
+  await resolveObject(join(home, "projects", "mechanical-restored"), proposer, {
+    fresh: true,
+  });
+  console.log(
+    "Real IPAB + Git: distinct CID authorization, process exits before/after remote write, zero repeat writes, frozen FF, independent Check, archive/restore; zero adapter launches.",
+  );
 }
 
 async function stopHost() {
@@ -1783,7 +2059,9 @@ try {
     roots[name] = await persistIpabObject(directory);
     assert.deepEqual(await loadCheckBundle(roots[name]), plan);
   }
-  if (supplementalOnly) {
+  if (mechanicalOnly) {
+    await proveMechanicalLanding();
+  } else if (supplementalOnly) {
     const repo = join(import.meta.dirname, "..", "..");
     const home = join(root, "silvermoon-home");
     await mkdir(home);

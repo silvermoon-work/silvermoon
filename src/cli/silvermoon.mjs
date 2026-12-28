@@ -21,6 +21,8 @@ import {
   defineRole,
   defineTemplate,
   deriveStageStatus,
+  mechanicalProjection,
+  mechanicalHandoff,
   stageBasis,
   exportPreset,
   formatDoctorHuman,
@@ -202,6 +204,7 @@ Master Commands:
     close-task          --task <id> --resolution <spec> --reason <file|->
     retry-stage         --task <id> --stage <stage> --reason <file|->
       Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
+      Mechanical proposers attempt once per basis. Retry creates a new basis; it does not reset external state.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -209,6 +212,7 @@ Master Commands:
     configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+                        Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:
@@ -498,7 +502,12 @@ function formatTaskSummary(task, state, gateScope) {
           skipped: s.skipped,
           waitForChildren: s.waitForChildren,
           status: deriveStageStatus(task, idx),
-          basisCid: s.skipped ? null : stageBasis(state._raw, task, idx),
+          ...mechanicalProjection(
+            state._raw,
+            task,
+            idx,
+            deriveStageStatus(task, idx),
+          ),
           contractRevision: s.contractRevision,
           approvalPolicyRevision: s.approvalPolicyRevision,
           currentProposalId: s.currentProposalId,
@@ -508,6 +517,16 @@ function formatTaskSummary(task, state, gateScope) {
           reviews: s.reviews,
           ...(s.checks ? { checks: s.checks } : {}),
           ...(s.checkSlots ? { checkSlots: s.checkSlots } : {}),
+          ...(s.mechanicalProposer && {
+            mechanicalProposer: s.mechanicalProposer,
+          }),
+          ...(s.mechanicalProposer && {
+            mechanicalHandoff: mechanicalHandoff(
+              task,
+              s,
+              stageBasis(state._raw, task, idx),
+            ),
+          }),
         }))
       : [],
   };
@@ -714,12 +733,14 @@ async function runProjectArchiveCli(command, args) {
 
 async function main() {
   const rawArgv = process.argv.slice(2);
+  const proposerGithubToken = process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
     console.log(getPackageVersion());
     process.exit(0);
   }
   if (rawArgv[0] === "run") {
-    await runRunnerCli(rawArgv.slice(1));
+    await runRunnerCli(rawArgv.slice(1), { proposerGithubToken });
     return;
   }
   if (rawArgv[0] === "serve") {

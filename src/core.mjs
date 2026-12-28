@@ -56,6 +56,8 @@ export {
 export * from "./operations.mjs";
 export { describeCheckAdditions, effectiveChecks } from "./check-contract.mjs";
 export { authorizeCheckRelease, runCheckJob } from "./check-lifecycle.mjs";
+export { runMechanicalJob } from "./proposer-lifecycle.mjs";
+export { mechanicalHandoff, mechanicalProjection } from "./proposer-state.mjs";
 export {
   registerActiveDispatch,
   clearActiveDispatch,

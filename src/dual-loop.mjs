@@ -16,6 +16,11 @@ import {
   resolveObject,
 } from "./objects.mjs";
 import { readObjectIndex } from "./object-index.mjs";
+import {
+  mechanicalHandoff,
+  mechanicalIdentity,
+  mechanicalMode,
+} from "./proposer-state.mjs";
 import { currentStop, stageBasis } from "./stage-basis.mjs";
 import { taskPriorityRank } from "./task-priority.mjs";
 import {
@@ -129,6 +134,7 @@ function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
       basisCid: block.basisCid,
       ...(block.kind ? { kind: block.kind } : {}),
       ...(block.checkKey ? { checkKey: block.checkKey } : {}),
+      ...(block.code ? { code: block.code, attemptSeq: block.attemptSeq } : {}),
       message:
         block.source === "andon"
           ? Array.from(block.reason, (char) => {
@@ -224,7 +230,16 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       }
     };
     if (stageStatus === "pending" || stageStatus === "rejected") {
-      addDispatch("propose", stage.proposer);
+      const mode = stage.mechanicalProposer
+        ? mechanicalMode(task, stage, stageBasis(raw, task, stageIdx))
+        : null;
+      if (mode)
+        entries.push({
+          action: "mechanical-propose",
+          mode,
+          role: stage.proposer,
+        });
+      else addDispatch("propose", stage.proposer);
     } else if (stageStatus === "proposed") {
       for (const approver of stage.approvers) {
         if (
@@ -296,6 +311,10 @@ export function evaluateTask(
       message: gate.message,
       stopKind: gate.kind,
       ...(gate.checkKey != null && { checkKey: gate.checkKey }),
+      ...(gate.code != null && {
+        code: gate.code,
+        attemptSeq: gate.attemptSeq,
+      }),
       ...(gate.attempts != null && {
         attempts: gate.attempts,
         threshold: gate.threshold,
@@ -600,6 +619,22 @@ export async function computeNextAction(
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
+    const mechanical = entries.find(
+      ({ action }) => action === "mechanical-propose",
+    );
+    if (mechanical) {
+      parallelizable.push({
+        ...mechanicalIdentity(state._raw, task, stageIdx),
+        ...mechanical,
+        dispatchId: `mech_${randomUUID()}`,
+        workspace: resolveWorkspaceRuntime(ledgerDir, task, {
+          ensure: false,
+          storage,
+          projectSlug: state.project.slug,
+        }),
+      });
+      continue;
+    }
     if (stageStatus === "checking" && !plan.checkBlocked) {
       parallelizable.push({
         action: "check",
@@ -724,6 +759,9 @@ export async function computeNextAction(
                   r.decision === "rejected",
               )?.reason ?? null)
             : null;
+      const basisCid = stageBasis(state._raw, task, stageIdx);
+      const handoff =
+        action === "propose" ? mechanicalHandoff(task, stage, basisCid) : null;
 
       return resolveDispatchBindings(
         {
@@ -760,7 +798,8 @@ export async function computeNextAction(
             state._raw.consensusHistory,
           ),
           workspaceRevision: task.workspaceRevision,
-          basisCid: stageBasis(state._raw, task, stageIdx),
+          basisCid,
+          ...(handoff && { mechanicalHandoff: handoff }),
           ...getDirectiveDispatchState(state, task.id, role, stage.stageId),
           wikiCid: bindingOverrides?.wikiCid ?? state.wiki?.cid ?? null,
           ledgerDir,

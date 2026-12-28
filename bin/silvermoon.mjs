@@ -23,7 +23,9 @@ import {
   defineRole,
   defineTemplate,
   deriveStageStatus as deriveStageStatus2,
-  stageBasis as stageBasis2,
+  mechanicalProjection as mechanicalProjection2,
+  mechanicalHandoff,
+  stageBasis,
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
   formatRunnerStatus,
@@ -694,12 +696,14 @@ import {
   resolveWorkspaceRuntime,
   runDoctorWithIpab,
   runCheckJob,
+  runMechanicalJob,
   startDispatch,
   waitForLedgerEvent,
   withExclusiveLock
 } from "../lib/core.mjs";
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var skillRoot = resolve2(__dirname, "..");
+var isInternalAction = (action) => action === "check" || action === "mechanical-propose";
 var RUNNER_CONCURRENCY_HELP = `Runner \u5E76\u53D1\uFF081..9007199254740991 \u7684\u5341\u8FDB\u5236\u6574\u6570\uFF09\uFF1A
   silvermoon set-runner-concurrency --project demo --concurrency 2 --json
   silvermoon run --project demo --adapter copilot
@@ -816,7 +820,11 @@ async function observeContendedRunner(observe) {
     await delay(Math.min(25, remaining));
   }
 }
-async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, prepareWorkspace = resolveWorkspaceRuntime } = {}) {
+async function runRunnerCli(argv = process.argv.slice(2), {
+  onBeforeBatchLock,
+  prepareWorkspace = resolveWorkspaceRuntime,
+  proposerGithubToken
+} = {}) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -1039,22 +1047,21 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
                   "[CHECK_THREAD_RECOVERY] Check thread exit unconfirmed. Dispatch suspended; stop this Runner before retrying."
                 );
                 await error.whenThreadExits;
-                if (pkt.workspace.mode === "git-worktree")
-                  clearWorktreeInUse(ledgerDir, pkt);
               }
-              if (error) throw error;
-              if (pkt.action === "check") {
+              if (isInternalAction(pkt.action)) {
                 if (pkt.workspace.mode === "git-worktree")
                   clearWorktreeInUse(ledgerDir, pkt);
+                if (error) throw error;
                 dispatches[ordinal] = {
                   taskId: pkt.taskId,
                   stageId: pkt.stageId,
                   dispatchId,
-                  action: "check",
+                  action: pkt.action,
                   outcome: runRes.decision
                 };
                 continue;
               }
+              if (error) throw error;
               const { diagnostic, modelUsageReported, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
@@ -1318,7 +1325,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
             }
             await executeComparisons(
               ledgerDir,
-              batch.filter(({ action }) => action !== "check")
+              batch.filter(({ action }) => !isInternalAction(action))
             );
             if (onBeforeBatchLock)
               await onBeforeBatchLock(next.latestSeq, batch);
@@ -1366,7 +1373,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
             }
             const releaseExpired = () => !release || release.deadline <= performance.now();
             const preconditions = batch.map(
-              (pkt) => pkt.action === "check" ? null : dispatchPreconditions(pkt, next.latestSeq)
+              (pkt) => isInternalAction(pkt.action) ? null : dispatchPreconditions(pkt, next.latestSeq)
             );
             await withExclusiveLock(ledgerLock, async () => {
               if (gated) {
@@ -1426,13 +1433,18 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
                   clearReservations(dispatchId);
                   continue;
                 }
-                if (pkt.action === "check") {
+                if (isInternalAction(pkt.action)) {
                   inFlight.set(dispatchId, { pkt, ordinal: steps++ });
                   launchedIds.add(dispatchId);
-                  runCheckJob(ledgerDir, pkt, ownerToken).then(
-                    (runRes) => enqueue(dispatchId, { runRes }),
-                    (error) => enqueue(dispatchId, { error })
-                  );
+                  setImmediate(() => {
+                    const job = pkt.action === "check" ? runCheckJob(ledgerDir, pkt, ownerToken) : runMechanicalJob(ledgerDir, pkt, ownerToken, {
+                      githubToken: proposerGithubToken
+                    });
+                    return job.then(
+                      (runRes) => enqueue(dispatchId, { runRes }),
+                      (error) => enqueue(dispatchId, { error })
+                    );
+                  });
                   continue;
                 }
                 const startedAt = performance.now();
@@ -1810,7 +1822,7 @@ import {
   configureTower,
   createTask,
   deriveStageStatus,
-  stageBasis,
+  mechanicalProjection,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString3,
@@ -2014,7 +2026,12 @@ function formatTask(task, state, gateScope) {
       skipped: s.skipped,
       waitForChildren: s.waitForChildren,
       status: deriveStageStatus(task, idx),
-      basisCid: s.skipped ? null : stageBasis(state._raw, task, idx),
+      ...mechanicalProjection(
+        state._raw,
+        task,
+        idx,
+        deriveStageStatus(task, idx)
+      ),
       contractRevision: s.contractRevision,
       approvalPolicyRevision: s.approvalPolicyRevision,
       currentProposalId: s.currentProposalId,
@@ -2510,6 +2527,7 @@ Master Commands:
     close-task          --task <id> --resolution <spec> --reason <file|->
     retry-stage         --task <id> --stage <stage> --reason <file|->
       Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
+      Mechanical proposers attempt once per basis. Retry creates a new basis; it does not reset external state.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -2517,6 +2535,7 @@ Master Commands:
     configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+                        Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:
@@ -2778,7 +2797,12 @@ function formatTaskSummary(task, state, gateScope) {
       skipped: s.skipped,
       waitForChildren: s.waitForChildren,
       status: deriveStageStatus2(task, idx),
-      basisCid: s.skipped ? null : stageBasis2(state._raw, task, idx),
+      ...mechanicalProjection2(
+        state._raw,
+        task,
+        idx,
+        deriveStageStatus2(task, idx)
+      ),
       contractRevision: s.contractRevision,
       approvalPolicyRevision: s.approvalPolicyRevision,
       currentProposalId: s.currentProposalId,
@@ -2787,7 +2811,17 @@ function formatTaskSummary(task, state, gateScope) {
       proposals: s.proposals,
       reviews: s.reviews,
       ...s.checks ? { checks: s.checks } : {},
-      ...s.checkSlots ? { checkSlots: s.checkSlots } : {}
+      ...s.checkSlots ? { checkSlots: s.checkSlots } : {},
+      ...s.mechanicalProposer && {
+        mechanicalProposer: s.mechanicalProposer
+      },
+      ...s.mechanicalProposer && {
+        mechanicalHandoff: mechanicalHandoff(
+          task,
+          s,
+          stageBasis(state._raw, task, idx)
+        )
+      }
     })) : []
   };
 }
@@ -2968,12 +3002,14 @@ async function runProjectArchiveCli(command, args) {
 }
 async function main() {
   const rawArgv = process.argv.slice(2);
+  const proposerGithubToken = process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
     console.log(getPackageVersion());
     process.exit(0);
   }
   if (rawArgv[0] === "run") {
-    await runRunnerCli(rawArgv.slice(1));
+    await runRunnerCli(rawArgv.slice(1), { proposerGithubToken });
     return;
   }
   if (rawArgv[0] === "serve") {

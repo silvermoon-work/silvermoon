@@ -207,7 +207,7 @@ async function sampleTargetHistory(
   }
 }
 
-function readCandidate(directory) {
+export function readCandidate(directory) {
   const proof = parseCheckJson(
     readRegularFile(join(directory, "candidate.json"), { limit: 4096 }),
     4096,

@@ -35,6 +35,7 @@ import {
   serializeRawState,
   SNAPSHOT_SCHEMA_VERSION,
 } from "./tower.mjs";
+import { hasMechanicalConfiguration } from "./proposer-state.mjs";
 
 export const EVENTS_DIRNAME = "events";
 export const SNAPSHOTS_DIRNAME = "snapshots";
@@ -948,7 +949,20 @@ export async function transact(
 
         const now = new Date().toISOString();
         let seq = state.latestSeq;
-        const committed = pending.map((ev) => {
+        const enableMechanical =
+          !state._raw.mechanicalVersion &&
+          pending.some(hasMechanicalConfiguration);
+        const proposed = enableMechanical
+          ? [
+              {
+                type: "mechanical.enabled",
+                actor: "silvermoon",
+                payload: { version: 1 },
+              },
+              ...pending,
+            ]
+          : pending;
+        const committed = proposed.map((ev) => {
           seq += 1;
           return {
             seq,
@@ -963,13 +977,17 @@ export async function transact(
         // Dry-run pure reducer before touching disk so invalid events never corrupt the log.
         const nextRaw = deserializeRawState(serializeRawState(state._raw));
         applyEventsToRawState(nextRaw, committed);
+        const operationEvents = enableMechanical
+          ? committed.slice(1)
+          : committed;
 
         const currentPath = getCurrentSegmentPath(ledgerDir);
         const existingRaw = existsSync(currentPath)
           ? readFileSync(currentPath, "utf8")
           : "";
         const lines = committed.map((e) => `${JSON.stringify(e)}\n`).join("");
-        if (beforeCommit) await beforeCommit({ events: committed, result });
+        if (beforeCommit)
+          await beforeCommit({ events: operationEvents, result });
         atomicWriteSync(currentPath, existingRaw + lines);
 
         const currentEvents = parseJsonlFile(currentPath);
@@ -982,9 +1000,13 @@ export async function transact(
           reduceEvents([], serializeRawState(nextRaw)),
         );
         if (typeof afterCommit === "function") {
-          await afterCommit({ events: committed, state: nextState, result });
+          await afterCommit({
+            events: operationEvents,
+            state: nextState,
+            result,
+          });
         }
-        return { events: committed, state: nextState, result };
+        return { events: operationEvents, state: nextState, result };
       },
       {
         validate: () => {

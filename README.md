@@ -91,6 +91,22 @@ invalid check. A live proposer or reviewer can attach downstream additions with
 `--append-checks <file>` for slots declared by the tower. Those additions become
 effective only when their source stage reaches consensus.
 
+### Mechanical proposers
+
+After importing `software-dev`, the opt-in `software-dev-mechanical` preset
+demonstrates `landing/v1`: it binds a frozen implementation candidate and an
+explicitly authorized target to a built-in executor. It tries once per stage
+`basisCid`, before looking up the fallback role's model. Successful proposals
+still run the configured Checks and approvals. Ordinary execution failures leave
+a bounded handoff for the fallback role; authorization failures stop the stage
+instead.
+
+The Runner does not retry external writes on the same basis. On restart after an
+interruption it only observes the target. An already landed candidate is
+verified, not pushed or merged again. Operators can use `retry-stage` after
+repairing the environment; the new basis does not reset external state. See the
+[configuration and recovery guide](docs/mechanical-proposer.zh-CN.md).
+
 ### Offline project archives
 
 ```sh
@@ -146,7 +162,7 @@ For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
 device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
 
 看板客户端请使用 [`silvermoon serve` v3 中文协议](docs/serve.zh-CN.md)：先核对
-`/api/health` 的服务标识和 `protocolVersion: 3`，再用权威快照、历史分页与 SSE
+`/api/health` 的服务标识和 `protocolVersion: 4`，再用权威快照、历史分页与 SSE
 监控任务（含有效优先级 `priority`）、阶段塔和人工门禁，无需直读账本。
 
 Master 和 Worker 的可重复选项每次只接收一个值，例如

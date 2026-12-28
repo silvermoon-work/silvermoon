@@ -152,6 +152,9 @@ export function stageBasis(raw, task, index) {
       allowSelfReview: Boolean(stage.allowSelfReview),
       checks: stage.checks ?? [],
       checkSlots: stage.checkSlots ?? [],
+      ...(stage.mechanicalProposer && {
+        mechanicalProposer: stage.mechanicalProposer,
+      }),
     },
     policy: {
       approvalPolicyRevision: stage.approvalPolicyRevision,

@@ -24,8 +24,24 @@ const runtimeNames = new Set([
 ]);
 const limit = 64 * 1024;
 
-function normalizedJson(value) {
+export function normalizedJson(value) {
   return parseCheckJson(JSON.stringify(value), limit);
+}
+
+export function isParameterBinding(source) {
+  return (
+    shape(source, ["const"]) ||
+    (shape(source, ["param"]) &&
+      typeof source.param === "string" &&
+      (source.param === "" ||
+        (/^\/(?:[^~]|~[01])*$/u.test(source.param) &&
+          source.param
+            .slice(1)
+            .split("/")
+            .every((part) =>
+              safeKey(part.replaceAll("~1", "/").replaceAll("~0", "~")),
+            ))))
+  );
 }
 
 export function bindTaskParameters(spec, params) {
@@ -68,13 +84,7 @@ function normalizeDefinitions(definitions, id, slot) {
     const names = new Set();
     for (const [name, source] of Object.entries(entry.bind)) {
       if (!safeKey(name)) throw checkError("CHECK_BIND_INVALID");
-      if (shape(source, ["const"])) continue;
-      if (
-        shape(source, ["param"]) &&
-        typeof source.param === "string" &&
-        (source.param === "" || /^\/(?:[^~]|~[01])*$/u.test(source.param))
-      )
-        continue;
+      if (isParameterBinding(source)) continue;
       if (shape(source, ["runtime"]) && runtimeNames.has(source.runtime))
         continue;
       if (

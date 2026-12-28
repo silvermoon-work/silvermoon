@@ -3,7 +3,7 @@ import { createEventWakeup, EVENT_POLL_MS } from "./event-wakeup.mjs";
 import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
 import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
-import { stageBasis } from "./stage-basis.mjs";
+import { mechanicalProjection } from "./proposer-state.mjs";
 import { matchesTaskFocus } from "./task-focus.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
@@ -33,7 +33,7 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
     }
     const stages = (task.tower?.stages ?? []).map((stage, i) => ({
       stageId: stage.stageId,
-      basisCid: stage.skipped ? null : stageBasis(raw, task, i),
+      ...mechanicalProjection(raw, task, i, deriveStageStatus(task, i)),
       status: deriveStageStatus(task, i),
       proposal: stage.currentProposalId,
       consensus: stage.currentConsensusId,
@@ -78,6 +78,8 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         basisCid,
         kind,
         checkKey,
+        code,
+        attemptSeq,
         message,
         nextStep,
         attempts,
@@ -116,6 +118,7 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
           basisCid,
           ...(kind !== undefined && { kind }),
           ...(checkKey !== undefined && { checkKey }),
+          ...(code !== undefined && { code, attemptSeq }),
           message,
           nextStep,
         }),

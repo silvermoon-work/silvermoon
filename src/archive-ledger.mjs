@@ -16,6 +16,7 @@ import {
 import { assertSafeCid, resolveLocalObject } from "./objects.mjs";
 import { isObjectCid } from "./ipab-store.mjs";
 import { OBJECT_INDEX } from "./object-index.mjs";
+import { readProposerBundle } from "./proposer-contract.mjs";
 import {
   assertAndonEventVersion,
   isCanonicalTaskId,
@@ -67,16 +68,19 @@ function eventReferences(event, refs) {
         ...(stage.checkSlots ?? []),
       ])
         add(check.cid, { bundle: true });
+      if (stage.mechanicalProposer != null)
+        add(stage.mechanicalProposer.cid, { bundle: true, proposer: true });
     }
     for (const item of extractAssetReferences(spec))
       add(item.sourceCid, { path: item.path });
   };
-  const add = (cid, { path, bundle = false } = {}) => {
+  const add = (cid, { path, bundle = false, proposer = false } = {}) => {
     if (typeof cid !== "string" || assertSafeCid(cid) !== cid)
       throw new Error("Invalid ledger object reference.");
     if (!refs.has(cid)) refs.set(cid, { bundle: false, assets: new Set() });
     const ref = refs.get(cid);
     ref.bundle ||= bundle;
+    if (proposer) ref.proposer = true;
     if (path !== undefined) ref.assets.add(pathParts(path).join("/"));
   };
   switch (event.type) {
@@ -90,8 +94,13 @@ function eventReferences(event, refs) {
       break;
     case "stage.proposed":
       add(p.artifactCid, { bundle: true });
+      if (p.source === "mechanical")
+        add(p.proposerCid, { bundle: true, proposer: true });
       for (const check of p.gatePlan?.checks ?? [])
         add(check.cid, { bundle: true });
+      break;
+    case "mechanical.started":
+      add(p.proposerCid, { bundle: true, proposer: true });
       break;
     case "check.recorded":
       add(p.resultCid, { bundle: true });
@@ -231,9 +240,10 @@ export async function verifyLedger(
         throw new Error("Invalid task directory ID.");
       verifyBundle(join(root, "tasks", String(task.id)));
     }
-    for (const [cid, { bundle, assets }] of refs) {
+    for (const [cid, { bundle, assets, proposer }] of refs) {
       const object = await resolveLocalObject(root, cid);
-      verifyBundle(object, bundle);
+      if (proposer) await readProposerBundle(object, cid);
+      else verifyBundle(object, bundle);
       for (const path of assets) {
         const stat = lstatSync(join(object, ...pathParts(path)));
         if (!(stat.isFile() || stat.isDirectory()))

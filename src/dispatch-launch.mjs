@@ -9,6 +9,9 @@ import {
 } from "./role-skills.mjs";
 
 function buildChildEnv(pkt, storage, preconditions) {
+  const environment = { ...process.env };
+  delete environment.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete environment.SILVERMOON_PROPOSER_TARGETS;
   preconditions ??= {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
@@ -27,7 +30,7 @@ function buildChildEnv(pkt, storage, preconditions) {
     directiveWatermarkSeq: pkt.directiveWatermarkSeq,
   };
   return {
-    ...process.env,
+    ...environment,
     SILVERMOON_HOME: storage.paths.configHome.path,
     SILVERMOON_LEDGER: pkt.ledgerDir,
     SILVERMOON_ROLE: pkt.role,

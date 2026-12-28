@@ -12,13 +12,13 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import {
   assertReferencedSlotsUnchanged,
-  bindTaskParameters,
   effectiveChecks,
   gateSatisfied,
   normalizeAdditions,
   proposalGatePlan,
 } from "./check-contract.mjs";
 import { loadCheckBundle, readCheckBundle } from "./check-bundle.mjs";
+import { readProposerBundle } from "./proposer-contract.mjs";
 import {
   canonicalJson,
   checkDigest,
@@ -73,6 +73,7 @@ import {
 } from "./objects.mjs";
 import { readObjectIndex, writeObjectIndex } from "./object-index.mjs";
 import { publishObjectViews } from "./object-views.mjs";
+import { mechanicalHandoff } from "./proposer-state.mjs";
 import { validateRoleSkillTree } from "./role-skills.mjs";
 import {
   assertMasterTaskPriority,
@@ -101,6 +102,7 @@ import {
 } from "./tower.mjs";
 import {
   assertNoLegacyWaitFields,
+  bindTowerParameters,
   extractAssetReferences,
   normalizeStageSpec,
   normalizeTaskTags,
@@ -595,24 +597,28 @@ async function importPresetImpl({
   if (!existsSync(packPath)) {
     throw new Error(`Invalid preset bundle (missing pack.json): ${presetDir}`);
   }
-  const pack = JSON.parse(readFileSync(packPath, "utf8"));
+  const pack = parseCheckJson(readFileSync(packPath), 1024 * 1024);
   if (pack.schemaVersion !== 1 || !pack.id) {
     throw new Error(`Invalid pack.json in ${presetDir}`);
   }
-  if (pack.checks !== undefined) {
+  for (const [field, kind, verify] of [
+    ["checks", "CHECK", readCheckBundle],
+    ["proposers", "PROPOSER", readProposerBundle],
+  ]) {
+    if (pack[field] === undefined) continue;
     if (
-      !pack.checks ||
-      typeof pack.checks !== "object" ||
-      Array.isArray(pack.checks)
+      !pack[field] ||
+      typeof pack[field] !== "object" ||
+      Array.isArray(pack[field])
     )
-      throw checkError("CHECK_PRESET_MANIFEST");
-    for (const [name, cid] of Object.entries(pack.checks)) {
+      throw checkError(`${kind}_PRESET_MANIFEST`);
+    for (const [name, cid] of Object.entries(pack[field])) {
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/u.test(name))
-        throw checkError("CHECK_PRESET_MANIFEST");
-      const directory = join(presetDir, "checks", name);
-      await readCheckBundle(directory, cid);
+        throw checkError(`${kind}_PRESET_MANIFEST`);
+      const directory = join(presetDir, field, name);
+      await verify(directory, cid);
       if ((await storeObject(absLedger, directory)).cid !== cid)
-        throw checkError("CHECK_BUNDLE_CID");
+        throw checkError(`${kind}_BUNDLE_CID`);
     }
   }
 
@@ -885,6 +891,16 @@ async function exportPresetImpl({
 
   const rolesDir = join(absOut, "roles");
   const checks = {};
+  const proposers = {};
+  const exportBundle = async (cid, manifest, directory, verify) => {
+    if (Object.hasOwn(manifest, cid)) return;
+    const path = await resolveObject(absLedger, cid, { fresh: true });
+    await verify(path, cid);
+    const bundleDir = join(absOut, directory);
+    mkdirSync(bundleDir, { recursive: true });
+    copyDirSync(path, join(bundleDir, cid));
+    manifest[cid] = cid;
+  };
   mkdirSync(rolesDir);
   mkdirSync(join(absOut, "templates"));
   for (const r of activeRoles) {
@@ -900,14 +916,15 @@ async function exportPresetImpl({
         ...(stage.checks ?? []),
         ...(stage.checkSlots ?? []),
       ]) {
-        if (Object.hasOwn(checks, cid)) continue;
-        const path = await resolveObject(absLedger, cid, { fresh: true });
-        await readCheckBundle(path, cid);
-        const checkDir = join(absOut, "checks");
-        mkdirSync(checkDir, { recursive: true });
-        copyDirSync(path, join(checkDir, cid));
-        checks[cid] = cid;
+        await exportBundle(cid, checks, "checks", readCheckBundle);
       }
+      if (stage.mechanicalProposer !== undefined)
+        await exportBundle(
+          stage.mechanicalProposer.cid,
+          proposers,
+          "proposers",
+          readProposerBundle,
+        );
     }
   }
 
@@ -925,6 +942,7 @@ async function exportPresetImpl({
     roles: activeRoles.map((r) => r.id),
     templates: templates.map((t) => t.id),
     ...(Object.keys(checks).length ? { checks } : {}),
+    ...(Object.keys(proposers).length ? { proposers } : {}),
   };
 
   writeFileSync(
@@ -1235,7 +1253,7 @@ async function createTaskImpl({
       templateId,
       towerJson,
     });
-    const binding = bindTaskParameters(resolvedTower?.towerSpec, params);
+    const binding = bindTowerParameters(resolvedTower?.towerSpec, params);
     const resolvedWs = resolveWorkspaceForTask(
       workspace,
       resolvedTower?.templateWorkspace,
@@ -1523,7 +1541,7 @@ export async function setTower({
         payload: {
           taskId: task.id,
           towerSpec: resolved.towerSpec,
-          ...bindTaskParameters(
+          ...bindTowerParameters(
             resolved.towerSpec,
             replaceUnstarted ? task.params : params,
           ),
@@ -1634,7 +1652,7 @@ export async function activateTask({
         payload: {
           taskId: task.id,
           towerSpec: resolved.towerSpec,
-          ...bindTaskParameters(resolved.towerSpec, params),
+          ...bindTowerParameters(resolved.towerSpec, params),
           origin: resolved.origin,
           assetReferences: resolved.assetReferences,
         },
@@ -1662,23 +1680,11 @@ export async function activateTask({
         );
       }
       // Re-validate existing tower against active roles & objects
-      bindTaskParameters(task.tower, task.params);
+      bindTowerParameters(task.tower, task.params);
       await validateTowerSpec(
         {
           parametersSchema: task.tower.parametersSchema,
-          stages: task.tower.stages.map((s) => ({
-            id: s.stageId,
-            label: s.label,
-            deliverable: s.deliverable,
-            proposer: s.proposer,
-            approvers: s.approvers,
-            allowSelfReview: s.allowSelfReview,
-            skipped: s.skipped,
-            propose: s.propose,
-            review: s.review,
-            checks: s.checks,
-            checkSlots: s.checkSlots,
-          })),
+          stages: taskStagesToSpec(task),
         },
         { roles: st.roles, ledgerDir: absLedger },
       );
@@ -1918,6 +1924,9 @@ function taskStagesToSpec(task) {
     review: s.review,
     checks: s.checks,
     checkSlots: s.checkSlots,
+    ...(s.mechanicalProposer === undefined
+      ? {}
+      : { mechanicalProposer: s.mechanicalProposer }),
   }));
 }
 
@@ -2136,7 +2145,7 @@ export async function insertStage({
     simulated.splice(insertIdx, 0, normalizedStage);
     await validateTowerSpec(
       { stages: simulated, parametersSchema: task.tower.parametersSchema },
-      { roles: st.roles, ledgerDir: absLedger },
+      { roles: st.roles, ledgerDir: absLedger, params: task.params },
     );
     const assetReferences = extractAssetReferences({
       stages: [normalizedStage],
@@ -2302,15 +2311,22 @@ export async function updateStage({
         ? { ...simulated[idx].review, ...patch.review }
         : simulated[idx].review,
     };
+    if (patch.mechanicalProposer === null) delete mergedRaw.mechanicalProposer;
+    else if (patch.mechanicalProposer === undefined)
+      mergedRaw.mechanicalProposer = simulated[idx].mechanicalProposer;
     const normalized = normalizeStageSpec(mergedRaw);
     simulated[idx] = normalized;
     assertReferencedSlotsUnchanged(task, idx, normalized.checkSlots);
     await validateTowerSpec(
       { stages: simulated, parametersSchema: task.tower.parametersSchema },
-      { roles: st.roles, ledgerDir: absLedger },
+      { roles: st.roles, ledgerDir: absLedger, params: task.params },
     );
 
-    if (!recordedCorrection && !changesStageContract(stage, normalized))
+    const stagePatch =
+      patch.mechanicalProposer === null
+        ? { ...normalized, mechanicalProposer: null }
+        : normalized;
+    if (!recordedCorrection && !changesStageContract(stage, stagePatch))
       return { events: [] };
 
     return {
@@ -2321,7 +2337,7 @@ export async function updateStage({
           payload: {
             taskId: task.id,
             stageId,
-            stage: normalized,
+            stage: stagePatch,
             ...(recordedCorrection
               ? { checkCorrection: recordedCorrection }
               : {}),
@@ -2976,6 +2992,61 @@ export async function preflightStageChecks({
   );
 }
 
+export async function storeStageProposal(
+  ledgerDir,
+  fromDir,
+  taskId,
+  stageId,
+  stageLabel,
+) {
+  const directory = await stageObject(fromDir);
+  ensureValidStageBundle(directory, { taskId, stageId, stageLabel });
+  return {
+    directory,
+    store: (options) => storeObject(ledgerDir, directory, options),
+  };
+}
+
+export function stageProposalPlan(
+  state,
+  task,
+  index,
+  storedObj,
+  summary,
+  actor,
+  fields,
+) {
+  const stage = task.tower.stages[index];
+  const gatePlan = proposalGatePlan(task, index);
+  return {
+    events: [
+      {
+        type: "stage.proposed",
+        actor,
+        payload: {
+          taskId: task.id,
+          stageId: stage.stageId,
+          proposer: stage.proposer,
+          basisCid: stageBasis(state._raw, task, index),
+          artifactCid: storedObj.cid,
+          summary,
+          contractRevision: stage.contractRevision,
+          upstreamConsensusId: getNearestActiveUpstreamConsensusId(task, index),
+          ...(gatePlan && { gatePlan }),
+          ...fields,
+        },
+      },
+    ],
+    views: [
+      {
+        parts: ["tasks", task.id, stage.deliverable],
+        cid: storedObj.cid,
+        source: storedObj.objectDir,
+      },
+    ],
+  };
+}
+
 async function proposeStageImpl({
   ledgerDir,
   role,
@@ -3002,12 +3073,13 @@ async function proposeStageImpl({
     dispatchPreconditions,
     appendChecksFile,
   );
-  const absFrom = await stageObject(fromDir);
-  ensureValidStageBundle(absFrom, {
-    taskId: String(taskId),
+  const draft = await storeStageProposal(
+    absLedger,
+    fromDir,
+    String(taskId),
     stageId,
-    stageLabel: preStage?.label || stageId,
-  });
+    preStage?.label || stageId,
+  );
   const replay = (event, cid) => {
     const { payload } = event;
     if (
@@ -3021,8 +3093,8 @@ async function proposeStageImpl({
     return checkAppendReceipt(absLedger, event);
   };
   if (addition?.receipt)
-    return replay(addition.receipt, await computeDirectoryCid(absFrom));
-  const storedObj = await storeObject(absLedger, absFrom);
+    return replay(addition.receipt, await computeDirectoryCid(draft.directory));
+  const storedObj = await draft.store();
 
   const { events, state, result } = await publishObjectViews(
     absLedger,
@@ -3111,45 +3183,19 @@ async function proposeStageImpl({
       );
       if (block) return { ...block, views: [] };
 
-      const upstreamConsensusId = getNearestActiveUpstreamConsensusId(
+      const handoff = mechanicalHandoff(
         task,
-        idx,
+        stage,
+        stageBasis(st._raw, task, idx),
       );
-      const gatePlan = proposalGatePlan(task, idx);
-      return {
-        events: [
-          {
-            type: "stage.proposed",
-            actor: role,
-            payload: {
-              taskId: task.id,
-              stageId,
-              proposer: role,
-              basisCid: stageBasis(st._raw, task, idx),
-              artifactCid: storedObj.cid,
-              summary,
-              contractRevision: stage.contractRevision,
-              upstreamConsensusId,
-              ...(gatePlan ? { gatePlan } : {}),
-              ...(addition?.items?.length
-                ? { appendChecks: addition.items }
-                : {}),
-              ...(addition?.digest
-                ? { appendChecksDigest: addition.digest }
-                : {}),
-              ...stageResultDispatch(dispatchPreconditions, task, stage),
-              ackDirectiveSeq: effectiveAck,
-            },
-          },
-        ],
-        views: [
-          {
-            parts: ["tasks", task.id, stage.deliverable],
-            cid: storedObj.cid,
-            source: storedObj.objectDir,
-          },
-        ],
-      };
+      return stageProposalPlan(st, task, idx, storedObj, summary, role, {
+        source: "llm",
+        ...(handoff && { attemptSeq: handoff.attemptSeq }),
+        ...(addition?.items?.length ? { appendChecks: addition.items } : {}),
+        ...(addition?.digest ? { appendChecksDigest: addition.digest } : {}),
+        ...stageResultDispatch(dispatchPreconditions, task, stage),
+        ackDirectiveSeq: effectiveAck,
+      });
     },
   );
 

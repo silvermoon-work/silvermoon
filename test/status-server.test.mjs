@@ -1318,7 +1318,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.deepEqual((await get("/api/health")).body, {
     ok: true,
     service: "silvermoon",
-    protocolVersion: 3,
+    protocolVersion: 4,
   });
   const client = await stream(t, address, auth);
   await until(
@@ -1533,7 +1533,7 @@ test("AC-10: built serve v3 exposes attribute snapshots and correlates SSE with 
   assert.equal((await query(address, statusPath(slug))).status, 401);
   const health = (await get("/api/health")).body;
   assert.equal(health.service, "silvermoon");
-  assert.equal(health.protocolVersion, 3);
+  assert.equal(health.protocolVersion, 4);
   const snapshot = async () => (await get(statusPath(slug))).body;
   const baseline = await snapshot();
   assert.deepEqual(baseline.tags, [

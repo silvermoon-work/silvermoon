@@ -22,6 +22,16 @@ import {
 import { canonicalJson } from "./check-json.mjs";
 import { isObjectCid } from "./ipab-store.mjs";
 import {
+  normalizeMechanicalProposer,
+  validateMechanicalPredecessors,
+} from "./proposer-contract.mjs";
+import {
+  applyMechanicalEvent,
+  assertProposalSource,
+  hasMechanicalConfiguration,
+  mechanicalAttempt,
+} from "./proposer-state.mjs";
+import {
   currentStop,
   indexDirective,
   matchesDirective,
@@ -32,7 +42,7 @@ import {
 
 export { DISPATCH_FAILURE_THRESHOLD, stageBasis } from "./stage-basis.mjs";
 export const EVENT_SCHEMA_VERSION = 2;
-export const SNAPSHOT_SCHEMA_VERSION = 4;
+export const SNAPSHOT_SCHEMA_VERSION = 5;
 const STAGE_RESULT_EVENTS = new Set([
   "stage.proposed",
   "stage.approved",
@@ -89,6 +99,10 @@ export const KNOWN_EVENT_TYPES = new Set([
   "task.stage.inserted",
   "task.stage.updated",
   "stage.retried",
+  "mechanical.enabled",
+  "mechanical.started",
+  "mechanical.finished",
+  "mechanical.revalidated",
   "stage.dispatch.failed",
   "stage.andon",
   "stage.proposed",
@@ -570,11 +584,17 @@ export function changesStageContract(stage, patch) {
     "review",
     "checks",
     "checkSlots",
+    "mechanicalProposer",
   ].some(
     (key) =>
       Object.hasOwn(patch, key) &&
       !isDeepStrictEqual(
-        stage[key] ?? (["checks", "checkSlots"].includes(key) ? [] : undefined),
+        stage[key] ??
+          (["checks", "checkSlots"].includes(key)
+            ? []
+            : key === "mechanicalProposer"
+              ? null
+              : undefined),
         patch[key],
       ),
   );
@@ -593,6 +613,9 @@ function buildStageStateFromSpec(specStage) {
     ...(specStage.checkSlots
       ? { checkSlots: cloneJson(specStage.checkSlots) }
       : {}),
+    ...(specStage.mechanicalProposer && {
+      mechanicalProposer: cloneJson(specStage.mechanicalProposer),
+    }),
     ...(Object.hasOwn(specStage, "waitForChildren") && {
       waitForChildren: Boolean(specStage.waitForChildren),
     }),
@@ -708,6 +731,7 @@ function invalidateStagesFrom(
     s.currentProposalId = null;
     s.currentConsensusId = null;
     s.consensusPolicyRevision = null;
+    delete s.mechanicalCycle;
     delete s.frozenDirectiveIds;
     s.rejectionReviewOffset = s.reviews.length;
     s.rejectionProposalOffset = s.proposals.length;
@@ -780,7 +804,8 @@ export function basisChangeIndex(raw, task, stageId, { retry = false } = {}) {
       (index === current &&
         (!retry ||
           stage.currentProposalId !== null ||
-          currentStop(raw, task, index)))
+          currentStop(raw, task, index) ||
+          mechanicalAttempt(task, stageBasis(raw, task, index))))
     )
   ) {
     throw makeError(
@@ -1188,8 +1213,9 @@ function validateStageResult(raw, task, ev, p) {
   const status = deriveStageStatus(task, index);
   const upstream = getNearestActiveUpstreamConsensusId(task, index);
   if (ev.type === "stage.proposed") {
-    if (ev.actor !== stage.proposer || p.proposer !== stage.proposer)
+    if (p.proposer !== stage.proposer)
       throw makeError("FORBIDDEN", "Invalid stage proposer.");
+    assertProposalSource(raw, task, index, ev, p);
     if (
       !["pending", "rejected"].includes(status) ||
       p.contractRevision !== stage.contractRevision ||
@@ -1278,6 +1304,27 @@ export function applyEventToRawState(rawState, ev) {
   }
 
   const p = ev.payload || {};
+  if (
+    hasMechanicalConfiguration(ev) &&
+    (rawState.mechanicalVersion !== 1 || ev.actor !== "silvermoon")
+  )
+    throw makeError(
+      "MECHANICAL_FORMAT",
+      "Mechanical proposer configuration requires format version 1 and Master authorization.",
+    );
+  for (const spec of [
+    p.towerSpec,
+    ...(p.templates ?? []).map((t) => t.towerSpec),
+  ]) {
+    if (spec?.stages?.some((s) => s.mechanicalProposer))
+      validateMechanicalPredecessors(spec.stages);
+  }
+  if (
+    p.stage &&
+    Object.hasOwn(p.stage, "mechanicalProposer") &&
+    !(ev.type === "task.stage.updated" && p.stage.mechanicalProposer === null)
+  )
+    normalizeMechanicalProposer(p.stage.mechanicalProposer);
   const v2 = rawState.waitModel === 2;
   const retiring =
     ev.type === "directive.retired" ? rawState.directives.get(p.id) : null;
@@ -1967,6 +2014,9 @@ export function applyEventToRawState(rawState, ev) {
       if (patch.checks !== undefined) stage.checks = cloneJson(patch.checks);
       if (patch.checkSlots !== undefined)
         stage.checkSlots = cloneJson(patch.checkSlots);
+      if (patch.mechanicalProposer === null) delete stage.mechanicalProposer;
+      else if (patch.mechanicalProposer !== undefined)
+        stage.mechanicalProposer = cloneJson(patch.mechanicalProposer);
       if (p.checkCorrection?.sourceSeq !== undefined)
         stage.checkCorrections = [
           ...(stage.checkCorrections ?? []),
@@ -1996,6 +2046,43 @@ export function applyEventToRawState(rawState, ev) {
     case "stage.andon":
       applyDispatchBlock(rawState, ev, p);
       break;
+
+    case "mechanical.enabled":
+      if (
+        rawState.mechanicalVersion ||
+        ev.actor !== "silvermoon" ||
+        p.version !== 1 ||
+        Object.keys(p).length !== 1
+      )
+        throw makeError(
+          "MECHANICAL_FORMAT",
+          "Unsupported or repeated mechanical proposer format marker.",
+        );
+      rawState.mechanicalVersion = 1;
+      break;
+
+    case "mechanical.started":
+    case "mechanical.finished":
+    case "mechanical.revalidated": {
+      const task = rawState.tasks.get(p.taskId);
+      const index = currentStageIndex(task);
+      applyMechanicalEvent(rawState, ev, task, index, () => {
+        if (
+          task?.status !== "active" ||
+          task.tower.stages[index]?.stageId !== p.stageId ||
+          currentStop(rawState, task, index) ||
+          !["pending", "rejected"].includes(deriveStageStatus(task, index)) ||
+          (ev.type === "mechanical.started" && rawState.runner.paused)
+        )
+          throw makeError(
+            "MECHANICAL_STALE",
+            "Mechanical proposer is no longer actionable.",
+          );
+        assertStageDependencies(rawState, task, p.stageId, true);
+      });
+      task.updatedAt = ev.ts;
+      break;
+    }
 
     case "stage.retried": {
       if (ev.actor !== "silvermoon")
@@ -2050,6 +2137,12 @@ export function applyEventToRawState(rawState, ev) {
         upstreamConsensusId: p.upstreamConsensusId,
         dispatchId: p.dispatchId || null,
         proposer: p.proposer,
+        source: p.source ?? "llm",
+        ...(p.attemptSeq !== undefined && { attemptSeq: p.attemptSeq }),
+        ...(p.source === "mechanical" && {
+          proposerCid: p.proposerCid,
+          authorizationDigest: p.authorizationDigest,
+        }),
         seq: ev.seq,
         ts: ev.ts,
         ...(gatePlan ? { gatePlan: cloneJson(gatePlan) } : {}),
@@ -2057,6 +2150,12 @@ export function applyEventToRawState(rawState, ev) {
           ? { appendChecks: cloneJson(p.appendChecks) }
           : {}),
       };
+      if (p.source === "mechanical")
+        Object.assign(mechanicalAttempt(task, p.basisCid), {
+          outcome: "proposed",
+          finishedSeq: ev.seq,
+          proposalId: ev.seq,
+        });
       stage.proposals.push(proposal);
       stage.currentProposalId = ev.seq;
 
@@ -2421,6 +2520,17 @@ export function applyEventToRawState(rawState, ev) {
         "Task dependencies must reference another task; stage order already defines internal waits.",
       );
     }
+    if (
+      [
+        "task.stage.inserted",
+        "task.stage.updated",
+        "task.tower.configured",
+      ].includes(ev.type)
+    ) {
+      const stages = rawState.tasks.get(changedId)?.tower?.stages;
+      if (stages?.some((s) => s.mechanicalProposer))
+        validateMechanicalPredecessors(stages);
+    }
   }
   const terminalChanges = trackMilestones
     ? propagateMilestones(
@@ -2498,6 +2608,9 @@ export function serializeRawState(rawState) {
     nextTaskSeq: rawState.nextTaskSeq,
     project: cloneJson(rawState.project),
     waitModel: rawState.waitModel,
+    ...(rawState.mechanicalVersion && {
+      mechanicalVersion: rawState.mechanicalVersion,
+    }),
     presets: cloneJson(presets),
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
@@ -2524,6 +2637,10 @@ export function deserializeRawState(snapshot) {
   raw.nextTaskSeq = snapshot.nextTaskSeq || 1;
   raw.project = cloneJson(snapshot.project);
   raw.waitModel = snapshot.waitModel ?? 1;
+  if (snapshot.mechanicalVersion !== undefined) {
+    if (snapshot.mechanicalVersion !== 1) return null;
+    raw.mechanicalVersion = snapshot.mechanicalVersion;
+  }
   raw.presets = new Map(cloneJson(snapshot.presets || []));
   raw.roles = new Map(cloneJson(snapshot.roles || []));
   raw.roleModels = cloneJson(snapshot.roleModels || {});

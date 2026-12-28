@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { projectTaskGates } from "./dual-loop.mjs";
-import { currentStop, stageBasis, STAGE_BASIS_CID_RE } from "./stage-basis.mjs";
+import { currentStop, STAGE_BASIS_CID_RE } from "./stage-basis.mjs";
+import { mechanicalProjection } from "./proposer-state.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
   applyEventToRawState,
@@ -67,6 +68,9 @@ function eventTarget(raw, type, payload) {
     case "task.stage.approvers.set":
     case "task.stage.updated":
     case "stage.retried":
+    case "mechanical.started":
+    case "mechanical.finished":
+    case "mechanical.revalidated":
     case "stage.dispatch.failed":
     case "stage.andon":
     case "stage.proposed":
@@ -171,7 +175,35 @@ export function replayStatusEvents(events, previousSeq = 0) {
     }
     hash.update(JSON.stringify(event)).update("\n");
     if (seq === previousSeq) previousDigest = hash.copy().digest("hex");
-    return { seq, ts, type, actor: publicActor, taskId: id, stageId };
+    const mechanicalEvent = [
+      "mechanical.started",
+      "mechanical.finished",
+      "mechanical.revalidated",
+    ].includes(type);
+    return {
+      seq,
+      ts,
+      type,
+      actor: publicActor,
+      taskId: id,
+      stageId,
+      ...(mechanicalEvent && {
+        basisCid: publicBasis(payload.basisCid),
+        attemptSeq: proposalId(
+          type === "mechanical.started" ? seq : payload.attemptSeq,
+        ),
+        ...(type !== "mechanical.started" && {
+          outcome: payload.outcome,
+          code: payload.code,
+        }),
+      }),
+      ...(type === "stage.proposed" && {
+        proposalSource: payload.source ?? "llm",
+        ...(payload.attemptSeq !== undefined && {
+          attemptSeq: proposalId(payload.attemptSeq),
+        }),
+      }),
+    };
   });
   return {
     raw,
@@ -205,9 +237,7 @@ export function projectStatusTasks(
         label: stage.label == null ? null : displayText(stage.label),
         status: stageStatus,
         skipped: stage.skipped,
-        basisCid: stage.skipped
-          ? null
-          : publicBasis(stageBasis(raw, task, index)),
+        ...mechanicalProjection(raw, task, index, stageStatus),
         andonSeq: current === index ? proposalId(stop?.seq ?? null) : null,
         proposer: identifier(stage.proposer, ROLE_ID_RE),
         approvers: stage.approvers.map((role) => identifier(role, ROLE_ID_RE)),
@@ -286,7 +316,10 @@ function publicWaitView(raw, task, gateScope) {
     nextStep: publicGateGuidance.get(kind) ?? null,
   });
   return {
-    ...view,
+    status: view.status,
+    waitModel: view.waitModel,
+    blocked: view.blocked,
+    gateScope: view.gateScope,
     parentId: view.parentId === null ? null : taskId(view.parentId),
     dependsOn: view.dependsOn.map(taskId),
     dependencies: view.dependencies.map(
@@ -371,7 +404,7 @@ export function projectStatusGates(
             action: identifier(action, /^(propose|review)$/u),
             kind: identifier(
               kind,
-              /^(reported|challenged|invalid-addition|execution-error|dispatch-stalled)$/u,
+              /^(reported|challenged|invalid-addition|execution-error|dispatch-stalled|mechanical-governance|mechanical-internal)$/u,
             ),
           };
     const id = JSON.stringify([
