@@ -270,9 +270,10 @@ export function assertProposalSource(raw, task, index, ev, p) {
       throw invalid();
     return attempt;
   }
+  if (ev.actor !== stage.proposer)
+    throw makeError("FORBIDDEN", "Invalid stage proposer.");
   const attempt = mechanicalHandoff(task, stage, p.basisCid);
   if (
-    ev.actor !== stage.proposer ||
     (p.source !== "llm" && (raw.mechanicalVersion || p.source !== undefined)) ||
     (stage.mechanicalProposer && !attempt) ||
     p.attemptSeq !== attempt?.attemptSeq ||

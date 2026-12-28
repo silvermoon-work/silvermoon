@@ -1343,6 +1343,8 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       approvers: ["user"],
       currentProposalId: null,
       basisCid: boardBasis("1"),
+      mechanical: { state: "unconfigured", attemptSeq: null },
+      proposalSource: null,
       andonSeq: null,
     },
   ]);
