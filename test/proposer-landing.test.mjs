@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -9,6 +9,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -449,7 +450,7 @@ function githubFixture(
     pause: async () => assert.fail("unexpected CI polling"),
     budgetMs: 4_999,
   });
-  return { execute, args, calls, writes, headName };
+  return { execute, args, calls, writes, headName, fetch };
 }
 
 test("GitHub creates an exact head and PR, verifies post-merge CI, and later only reads", async (t) => {
@@ -483,10 +484,35 @@ test("GitHub creates an exact head and PR, verifies post-merge CI, and later onl
   assert.ok(calls.length > 2);
 });
 
-async function mechanicalGitHub(t, f, execute, entry) {
+async function mechanicalGitHub(t, f, { fetch, args: { entry } }) {
   const ledgerDir = join(f.root, "ledger");
   const draft = join(f.root, "implementation");
   const skillRoot = resolve(import.meta.dirname, "..");
+  const { spawn } = childProcess;
+  const gitTransport = t.mock.method(
+    childProcess,
+    "spawn",
+    (command, args, options) => {
+      if (command === "git" && args.includes(githubRepo)) {
+        return spawn(
+          command,
+          [
+            "-c",
+            "protocol.file.allow=always",
+            ...args.map((arg) => (arg === githubRepo ? f.remote : arg)),
+          ],
+          options,
+        );
+      }
+      return spawn(command, args, options);
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    gitTransport.mock.restore();
+    syncBuiltinESMExports();
+  });
+  t.mock.method(globalThis, "fetch", fetch);
   await initProject({
     ledgerDir,
     slug: "github-fence",
@@ -496,12 +522,17 @@ async function mechanicalGitHub(t, f, execute, entry) {
   const cid = await persistIpabObject(
     join(skillRoot, "presets/software-dev-mechanical/proposers/landing"),
   );
-  const previous = process.env.SILVERMOON_PROPOSER_TARGETS;
-  process.env.SILVERMOON_PROPOSER_TARGETS = JSON.stringify([{ ...entry, cid }]);
-  t.after(() => {
-    if (previous === undefined) delete process.env.SILVERMOON_PROPOSER_TARGETS;
-    else process.env.SILVERMOON_PROPOSER_TARGETS = previous;
-  });
+  for (const [key, value] of Object.entries({
+    SILVERMOON_PROPOSER_TARGETS: JSON.stringify([{ ...entry, cid }]),
+    SILVERMOON_HOME: join(f.root, "home"),
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
   await setRoleModel({
     ledgerDir,
     harness: "copilot",
@@ -563,7 +594,6 @@ async function mechanicalGitHub(t, f, execute, entry) {
       ({ ownerToken }) =>
         runMechanicalJob(ledgerDir, packet, ownerToken, {
           githubToken: fixtureToken,
-          landing: execute,
           runtimeForChecks: () => ({
             remotes: [],
             observe: async () => ({ cid }),
@@ -612,12 +642,12 @@ async function mechanicalGitHub(t, f, execute, entry) {
 
 test("GitHub lost merge response settles the fence after exact PR proof and proposes with landed CI", async (t) => {
   const f = await fixture(t);
-  const { execute, args, writes } = githubFixture(f, { loseMerge: true });
+  const transport = githubFixture(f, { loseMerge: true });
+  const { writes } = transport;
   const { run, retry, report, events, stage } = await mechanicalGitHub(
     t,
     f,
-    execute,
-    args.entry,
+    transport,
   );
   const first = await run("proposed");
   const landedSha = tip(f);
@@ -651,7 +681,7 @@ test("GitHub total deadline during merge blocks Worker handoff and writes on a n
   const timeout = t.mock.method(AbortSignal, "timeout", (ms) =>
     ms === 15 * 60_000 ? deadline.signal : originalTimeout(ms),
   );
-  const { execute, args, writes } = githubFixture(f, {
+  const transport = githubFixture(f, {
     beforeMergeResponse(signal) {
       deadline.abort(
         new DOMException("Fixture total deadline", "TimeoutError"),
@@ -659,11 +689,11 @@ test("GitHub total deadline during merge blocks Worker handoff and writes on a n
       signal.throwIfAborted();
     },
   });
+  const { writes } = transport;
   const { next, run, retry, events, stage } = await mechanicalGitHub(
     t,
     f,
-    execute,
-    args.entry,
+    transport,
   );
   const first = await run("blocked");
   assert.deepEqual((await next()).parallelizable, []);
@@ -692,16 +722,12 @@ test("GitHub total deadline during merge blocks Worker handoff and writes on a n
 
 test("GitHub lost merge response does not settle against a different PR", async (t) => {
   const f = await fixture(t);
-  const { execute, args, writes } = githubFixture(f, {
+  const transport = githubFixture(f, {
     loseMerge: true,
     mergedPrNumber: 13,
   });
-  const { next, run, events } = await mechanicalGitHub(
-    t,
-    f,
-    execute,
-    args.entry,
-  );
+  const { writes } = transport;
+  const { next, run, events } = await mechanicalGitHub(t, f, transport);
   await run("blocked");
   assert.deepEqual((await next()).parallelizable, []);
   const { payload } = events().find(
