@@ -41,10 +41,14 @@ import {
   createTask,
   importPreset,
   initProject,
+  pauseRunner,
   proposeStage,
+  resumeRunner,
   retryStage,
   setRoleModel,
+  setRunnerConcurrency,
   setTaskDeps,
+  setTaskPriority,
   setWorkspace,
 } from "../../src/operations.mjs";
 import {
@@ -143,6 +147,8 @@ async function proveMechanicalLanding() {
   const ledgerDir = join(home, "projects", project);
   const launched = join(root, "adapter-launched");
   const handoffs = join(root, "adapter-handoffs");
+  const mixedLaunches = join(root, "mixed-adapter-launches");
+  const releaseAdapter = join(root, "release-mixed-adapter");
   const shims = join(root, "shims");
   const barrier = join(root, "push-barrier");
   const paused = join(root, "push-paused");
@@ -181,8 +187,9 @@ async function proveMechanicalLanding() {
     script,
     `import assert from "node:assert/strict";
     import {execFileSync} from "node:child_process";
-    import {appendFileSync, copyFileSync, readFileSync} from "node:fs";
+    import {appendFileSync, copyFileSync, existsSync, readFileSync} from "node:fs";
     import {join} from "node:path";
+    import {setTimeout} from "node:timers/promises";
     const pkt = JSON.parse(readFileSync(0, "utf8"));
     const { mechanicalHandoff, dispatchId, session, taskId, stageId, rejectionReason } = pkt;
     const state = session.mode === "resume" ? "resumed" : "created";
@@ -195,6 +202,11 @@ async function proveMechanicalLanding() {
       command, "--task", taskId, "--stage", stageId, ...args, "--json",
     ], { encoding: "utf8", input }));
     if (stageId === "implementation") {
+      if (pkt.taskTitle.startsWith("Mixed ")) {
+        appendFileSync(${JSON.stringify(mixedLaunches)}, taskId + "\\n");
+        if (pkt.taskTitle === "Mixed independent")
+          while (!existsSync(${JSON.stringify(releaseAdapter)})) await setTimeout(50);
+      }
       const { deliverableDir } = worker("prepare-draft", []);
       for (const name of ["index.md", "candidate.json"])
         copyFileSync(join(${JSON.stringify(draft)}, name), join(deliverableDir, name));
@@ -221,7 +233,7 @@ async function proveMechanicalLanding() {
     const barrier = ${JSON.stringify(barrier)};
     const phase = existsSync(barrier) ? readFileSync(barrier, "utf8") : null;
     if (attempt) appendFileSync(${JSON.stringify(pushes)}, "push\\n");
-    const observe = ["observe", "revoke"].includes(phase) && args.includes("ls-remote") && args.includes(${JSON.stringify(remote)});
+    const observe = ["observe", "revoke", "scheduler"].includes(phase) && args.includes("ls-remote") && args.includes(${JSON.stringify(remote)});
     if (!(observe || (attempt && phase))) process.exit(run());
     if (phase === "after" && run() !== 0) process.exit(1);
     const parent = process.ppid;
@@ -736,6 +748,105 @@ async function proveMechanicalLanding() {
   );
   console.log(JSON.stringify({ handoffs: handoffRecords }));
   assert.equal(await writes(), 3);
+
+  const mixed = await newLanding("mixed");
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: conflictingTip }),
+  );
+  await proposeStage({
+    ledgerDir,
+    taskId: mixed,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  await setTaskPriority({ ledgerDir, taskId: mixed, priority: "high" });
+  const otherDirectory = join(root, "independent");
+  await mkdir(otherDirectory);
+  const ordinary = async (label, path, dependsOn = []) =>
+    (
+      await createTask({
+        ledgerDir,
+        title: `Mixed ${label}`,
+        activate: true,
+        dependsOn,
+        workspace: { mode: "dir", path },
+        towerJson: {
+          stages: [{ id: "implementation", proposer: "dev", approvers: [] }],
+        },
+      })
+    ).id;
+  const shared = await ordinary("shared", work);
+  const independent = await ordinary("independent", otherDirectory);
+  const dependent = await ordinary("dependent", work, [mixed]);
+  await setTaskPriority({ ledgerDir, taskId: dependent, priority: "high" });
+  await rm(paused, { force: true });
+  await writeFile(barrier, "scheduler");
+  const mixedRun = launch(4, ["--concurrency", "2"]);
+  void mixedRun.catch(() => {});
+  await awaitPause(mixedRun);
+  const lock = join(ledgerDir, ".runner.lock");
+  const metrics = async () => JSON.parse(await readFile(lock, "utf8"));
+  const order = async () =>
+    (await readFile(mixedLaunches, "utf8")).trim().split("\n");
+  const waitUntil = async (condition) => {
+    for (let i = 0; i < 300; i++) {
+      if (await condition()) return;
+      assert.equal(
+        mixedRun.child.exitCode,
+        null,
+        "Mixed Runner exited before the expected barrier",
+      );
+      await setTimeout(50);
+    }
+    assert.fail("Mixed Runner did not reach expected barrier");
+  };
+  await waitUntil(
+    async () =>
+      existsSync(mixedLaunches) && (await metrics()).activeWorkers === 2,
+  );
+  assert.deepEqual(await order(), [independent]);
+  const mixedAttempt = begins().at(-1);
+  assert.equal(mixedAttempt.payload.taskId, mixed);
+  await setRunnerConcurrency({ ledgerDir, concurrency: 1 });
+  await waitUntil(async () => (await metrics()).concurrency === 1);
+  assert.equal(
+    (await metrics()).activeWorkers,
+    2,
+    "Shrink must not cancel admitted jobs",
+  );
+  await pauseRunner({ ledgerDir, reason: "Stop mixed fixture while sampling" });
+  await writeFile(releaseAdapter, "continue");
+  assert.equal(JSON.parse((await mixedRun).stdout).stopReason, "paused");
+  assert.deepEqual(await order(), [independent]);
+  const readPid = Number(await readFile(paused, "utf8"));
+  assert.throws(() => process.kill(-readPid, 0), { code: "ESRCH" });
+  assert.equal(
+    state().tasks.get(mixed).mechanicalAttempts[mixedAttempt.payload.basisCid]
+      .outcome,
+    undefined,
+  );
+  assert.equal(state().tasks.get(mixed).dispatchFailure, undefined);
+  await rm(barrier);
+  await resumeRunner({ ledgerDir });
+  await run(4);
+  assert.deepEqual(await order(), [independent, dependent, shared]);
+  assert.equal(state().tasks.get(mixed).status, "completed");
+  assert.equal(
+    begins().filter(({ payload }) => payload.taskId === mixed).length,
+    1,
+  );
+  assert.equal(await writes(), 3);
+  console.log(
+    JSON.stringify({
+      mixed: mixedAttempt.seq,
+      parallel: 2,
+      shrunk: 1,
+      order: await order(),
+      writes: await writes(),
+    }),
+  );
   console.log(
     "Real IPAB + Git: separate CID authorization, pre/post-write recovery, live old writer stop, no overlapping or repeated writes, counted fallback, independent Check and archive/restore.",
   );

@@ -364,6 +364,34 @@ test("v4 CLI, wait, HTTP and SSE agree on a mechanical fallback without public d
     JSON.stringify({ snapshot, history, streamed, waited }),
     /private-target|66666666|diagnostic.*candidate/u,
   );
+  client.close();
+  appendFileSync(
+    current,
+    eventRow(
+      7,
+      "stage.proposed",
+      {
+        taskId: "1",
+        stageId: "landing",
+        basisCid: identity.basisCid,
+        upstreamConsensusId: 4,
+        source: "llm",
+        attemptSeq: 5,
+        artifactCid: cid,
+      },
+      "dev",
+    ),
+  );
+  const reconnected = await stream(t, address, { "Last-Event-ID": "5" });
+  const recovered = await status();
+  const backfill = (await query(address, `${historyPath(slug)}?afterSeq=6`))
+    .body;
+  assert.equal(recovered.latestSeq, 7);
+  assert.equal(recovered.tasks[0].stages[1].proposalSource, "llm");
+  assert.equal(recovered.tasks[0].stages[1].mechanical.state, "fallback");
+  assert.equal(backfill.events[0].proposalSource, "llm");
+  assert.equal(backfill.events[0].attemptSeq, 5);
+  assert.deepEqual(payloads(reconnected, "ledger"), []);
 });
 
 const boardStage = {

@@ -477,15 +477,15 @@ function makeHistory(ctx, directory, remote, header) {
         ],
         { alternate, header, onSpawn: local ? ctx.fence?.spawned : undefined },
       );
+      const staleTip = /\[rejected\] \(stale info\)/mu.test(result.text);
       if (
         (!local || process.platform === "win32") &&
-        (result.code === 0 || result.permission || result.rejected)
+        (result.code === 0 || result.permission || result.rejected || staleTip)
       )
         ctx.fence?.settled();
       checkTransportPermission(result);
       if (/\t\[remote rejected\]/mu.test(result.text)) deny("policy-denied");
-      if (/\[rejected\] \(stale info\)/mu.test(result.text))
-        stop("judgment-required");
+      if (staleTip) stop("judgment-required");
       if (result.code !== 0) return null;
       const observed = result.text
         .split("\n")
