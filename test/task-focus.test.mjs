@@ -35,6 +35,7 @@ import {
   withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bin = join(repo, "bin", "silvermoon.mjs");
@@ -1890,7 +1891,9 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
 
   const packet = mixed.parallelizable[0];
   f.cli("tag-task", "--task", ready.id, "--add", "new", "--remove", "api");
-  await propose(ready.id, packet);
+  await withRegisteredDispatch(f.ledger, packet, (pre) =>
+    propose(ready.id, pre),
+  );
   const firstSeq = proposal.proposalId;
   await approveStage({
     ledgerDir: f.ledger,

@@ -1950,7 +1950,7 @@ export function applyEventToRawState(rawState, ev) {
         stage.currentConsensusId = null;
         stage.consensusPolicyRevision = null;
       }
-      invalidateStagesFrom(task, idx + 1);
+      invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
       recordDirectiveAck(
         rawState,
         task.id,
@@ -2023,7 +2023,7 @@ export function applyEventToRawState(rawState, ev) {
         if (allApproved) {
           stage.currentConsensusId = ev.seq;
           stage.consensusPolicyRevision = stage.approvalPolicyRevision;
-          invalidateStagesFrom(task, idx + 1);
+          invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
         }
       }
 
@@ -2079,7 +2079,7 @@ export function applyEventToRawState(rawState, ev) {
         clearDispatchBlock(task, (id) => id === stage.stageId);
         stage.currentConsensusId = null;
         stage.consensusPolicyRevision = null;
-        invalidateStagesFrom(task, idx + 1);
+        invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
       }
       recordDirectiveAck(
         rawState,
