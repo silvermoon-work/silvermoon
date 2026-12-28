@@ -884,7 +884,7 @@ async function landedGitHub(
   return {
     tip: confirmedTip,
     landedSha,
-    method: mergeSha ? "merged" : "already-present",
+    method: mergeSha || mergeNumber ? "merged" : "already-present",
     prNumber,
     prChecks,
     checks,

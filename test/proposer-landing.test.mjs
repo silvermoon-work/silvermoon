@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import "./fixtures/ipab-setup.mjs";
+import { runMechanicalJob } from "../lib/core.mjs";
 import { computeNextAction } from "../src/dual-loop.mjs";
 import {
   loadLedgerState,
@@ -32,7 +33,6 @@ import {
   createLandingExecutor,
   landingTarget,
 } from "../src/proposer-landing.mjs";
-import { runMechanicalJob } from "../src/proposer-lifecycle.mjs";
 
 const proposerCid = `bafybei${"a".repeat(52)}`;
 const artifactCid = `bafybei${"b".repeat(52)}`;
@@ -586,13 +586,34 @@ async function mechanicalGitHub(t, f, execute, entry) {
       ({ payload }) =>
         payload.taskId === taskId && payload.stageId === "landing",
     );
-  return { next, retry, run, report, events };
+  const stage = () => {
+    const result = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          join(skillRoot, "bin", "silvermoon.mjs"),
+          "worker",
+          "--as",
+          "dev",
+          "--ledger",
+          ledgerDir,
+          "show-task",
+          "--task",
+          taskId,
+          "--json",
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    return result.task.stages.find(({ stageId }) => stageId === "landing");
+  };
+  return { next, retry, run, report, events, stage };
 }
 
 test("GitHub lost merge response settles the fence after exact PR proof and proposes with landed CI", async (t) => {
   const f = await fixture(t);
   const { execute, args, writes } = githubFixture(f, { loseMerge: true });
-  const { run, retry, report, events } = await mechanicalGitHub(
+  const { run, retry, report, events, stage } = await mechanicalGitHub(
     t,
     f,
     execute,
@@ -602,13 +623,16 @@ test("GitHub lost merge response settles the fence after exact PR proof and prop
   const landedSha = tip(f);
   assert.notEqual(landedSha, f.candidate.sha);
   const firstReport = await report();
+  assert.equal(firstReport.method, "merged");
   assert.equal(firstReport.prNumber, 12);
   assert.equal(firstReport.landedSha, landedSha);
   assert.equal(firstReport.checks[0].sha, landedSha);
+  assert.equal(stage().proposalSource, "mechanical");
   await retry();
   assert.notEqual(await run("proposed"), first);
   assert.equal((await report()).method, "already-present");
   assert.equal((await report()).landedSha, landedSha);
+  assert.equal(stage().mechanical.state, "proposed");
   assert.deepEqual(
     writes.map(([method]) => method),
     ["PUT"],
@@ -635,7 +659,7 @@ test("GitHub total deadline during merge blocks Worker handoff and writes on a n
       signal.throwIfAborted();
     },
   });
-  const { next, run, retry, events } = await mechanicalGitHub(
+  const { next, run, retry, events, stage } = await mechanicalGitHub(
     t,
     f,
     execute,
@@ -643,10 +667,12 @@ test("GitHub total deadline during merge blocks Worker handoff and writes on a n
   );
   const first = await run("blocked");
   assert.deepEqual((await next()).parallelizable, []);
+  assert.equal(stage().mechanical.code, "write-unconfirmed");
   timeout.mock.restore();
   await retry();
   assert.notEqual(await run("blocked"), first);
   assert.deepEqual((await next()).parallelizable, []);
+  assert.equal(stage().proposalSource, null);
   assert.deepEqual(
     events()
       .filter(({ type }) => type === "mechanical.finished")
