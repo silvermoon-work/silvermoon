@@ -63,6 +63,33 @@ function propose(add, id) {
   );
 }
 
+test("AC-9/10: attribute projection is single-valued per task, not per project", () => {
+  const { events, add } = ledger();
+  create(add, 1, { tags: ["domain", "domain:ipab"] });
+  create(add, 2, { tags: ["domain:ipab"] });
+  add("task.tags.updated", {
+    taskId: "1",
+    add: ["domain:silvermoon"],
+    remove: ["domain:ipab"],
+  });
+  const project = () => {
+    const { raw, completed } = replayStatusEvents(events);
+    return projectStatusTasks(raw, completed);
+  };
+  const updated = project();
+  assert.deepEqual(
+    updated.tasks.map(({ tags }) => tags),
+    [["domain", "domain:silvermoon"], ["domain:ipab"]],
+  );
+  assert.deepEqual(updated.tags, [
+    "domain",
+    "domain:ipab",
+    "domain:silvermoon",
+  ]);
+  add("task.tags.updated", { taskId: "2", add: [], remove: ["domain:ipab"] });
+  assert.deepEqual(project().tags, ["domain", "domain:silvermoon"]);
+});
+
 test("status projects all tasks, ordered effective towers and completion transitions, not later edits", () => {
   const { events, add } = ledger();
   for (let id = 1; id <= 15; id++) {

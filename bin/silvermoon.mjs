@@ -1876,6 +1876,10 @@ Commands:
     show-task          --task <id>
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: --tags accepts plain tags and key:value with one value per key; --tag
+  matches one complete tag. Each segment is 1\u201364 ASCII letters, digits, ".", "_"
+  or "-", starting with a letter or digit. Tags are trimmed and lowercased.
+  An empty value after ":" is not accepted.
   silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
@@ -2478,7 +2482,10 @@ Master Commands:
                         [--params <file>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--tags <tag>]...
-    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    tag-task            --task <id> [--add <tag|key:>]... [--remove <tag|key:>]... [--json]
+                        --add key:value replaces the current value for key.
+                        --remove key:value removes only an exact match; either option with key: clears key.
+                        Do not combine --add and --remove for the same key.
     set-task-deps       --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
     migrate-dependencies (--dry-run | --expected-seq <seq>) [--json]
@@ -2540,6 +2547,13 @@ Master Commands:
 ${RUNNER_CONCURRENCY_HELP}
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: use a plain tag or key:value (one value per key on each task). Each segment
+  is 1\u201364 ASCII letters, digits, ".", "_" or "-", starting with a letter or digit.
+  Tags are trimmed and lowercased. --tag matches one complete tag; --tags and
+  --tag require a nonempty value after ":".
+  Before first writing an attribute tag, stop the Runner and other writers,
+  back up the ledger, and upgrade all readers, writers, and the Runner.
+  Older versions cannot replay attribute tag history, even after clearing tags.
   --on events: ${WAIT_REASONS.join(" | ")}
   silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 

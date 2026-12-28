@@ -77,6 +77,7 @@ import {
   DEFAULT_TASK_PRIORITY,
   validateTaskPriority,
 } from "./task-priority.mjs";
+import { applyTagEdits, parseTagEdits } from "./task-tags.mjs";
 import {
   assertStageDependencies,
   assertTaskNotClosed,
@@ -1191,7 +1192,7 @@ async function createTaskImpl({
   const effectiveActivate = isWorker ? false : Boolean(activate);
   if (isWorker && params !== undefined)
     throw makeError("FORBIDDEN", "Only the Master may bind task parameters.");
-  const initialTags = normalizeTaskTags(tags);
+  const initialTags = normalizeTaskTags(tags, "--tags");
   const effectivePriority =
     priority === undefined
       ? DEFAULT_TASK_PRIORITY
@@ -1307,36 +1308,22 @@ export async function setTaskPriority({
 }
 
 export async function tagTask({ ledgerDir, taskId, add = [], remove = [] }) {
-  const additions = normalizeTaskTags(add);
-  const removals = normalizeTaskTags(remove);
-  if (!additions.length && !removals.length) {
-    throw new Error("tag-task requires --add or --remove.");
-  }
-  const removeSet = new Set(removals);
-  if (additions.some((tag) => removeSet.has(tag))) {
-    throw new Error("Cannot add and remove the same task tag.");
-  }
+  const edits = parseTagEdits(add, remove);
   const id = String(taskId ?? "").trim();
   if (!id) throw new Error("tag-task requires --task <id>.");
 
   const { events, state } = await transact(ledgerDir, (current) => {
     const task = current.tasks.get(id);
     if (!task) throw new Error(`Unknown task "${id}".`);
-    const existing = new Set(task.tags);
-    const effectiveAdd = additions.filter((tag) => !existing.has(tag));
-    const effectiveRemove = removals.filter((tag) => existing.has(tag));
+    const delta = applyTagEdits(task.tags, edits);
     return {
       events:
-        effectiveAdd.length || effectiveRemove.length
+        delta.add.length || delta.remove.length
           ? [
               {
                 type: "task.tags.updated",
                 actor: "silvermoon",
-                payload: {
-                  taskId: id,
-                  add: effectiveAdd,
-                  remove: effectiveRemove,
-                },
+                payload: { taskId: id, ...delta },
               },
             ]
           : [],

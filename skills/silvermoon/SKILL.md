@@ -253,15 +253,22 @@ silvermoon list-tasks --project demo --workspace . --tag api
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
 silvermoon create-task --project demo --title "Update API docs" --tags api --tags docs
 silvermoon tag-task --project demo --task 1 --add review --remove docs
+silvermoon tag-task --project demo --task 1 --add domain:ipab
+silvermoon tag-task --project demo --task 1 --remove domain:
 ```
 
 `--workspace` matches the task's configured workspace or source repository root,
 not a prefix or the temporary task worktree. Relative paths start at the
 invoking shell's working directory; matching is lexical, with case folding on
-Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with a
-letter or digit, then use letters, digits, `.`, `_` or `-`. Tag lists trim
-surrounding whitespace, lowercase and deduplicate entries; `--tag` matches one
-whole tag. Both filters together require both matches.
+Windows and no symlink resolution. Both filters together require both matches.
+
+普通标签与 `key:value` 共存，每段为 1–64 个 ASCII 字符，以字母或数字开头，
+其余可用字母、数字、`.`、`_`、`-`。只裁掉整串两端空白，经校验后转为小写。
+`--tag` 精确匹配一个完整标签，不能使用通配符；创建和查询都不接受 `key:`。
+Master 的 `--add key:value` 覆盖同键旧值，`--remove key:value` 只删精确匹配值，
+两者都可用 `key:` 清除任意当前值，不影响同名普通标签。创建或添加时同键异值、
+同键同时设置和清除、同键同时增删均报错；重复同值去重，多个删除候选取或。
+`list-tags --json` 按完整标签统计。
 
 在 Windows PowerShell 或其他 Shell 中，可重复选项每次只接收一个值。
 请重复写出选项名（如 `--tags api --tags docs` 或
@@ -298,8 +305,10 @@ Before changing shared Wiki, roles, or templates, re-read the latest CIDs,
 bindings and references and coordinate with other sessions. Use an isolated Wiki
 draft with `--expected-cid`. Before introducing tags into an existing project,
 coordinate a Runner stop, back up a consistent ledger and upgrade all readers
-and writers. Older readers cannot replay tag update events; do not remove
-history to downgrade.
+and writers. Older readers may not recognize tag update events.
+首次写入属性标签也要先确认一致备份可恢复，并升级所有读写端
+（含 Worker、serve、归档恢复工具）及 Runner。旧版无法重放含冒号的历史；
+清除当前属性不能降级，不得删改历史以降级。serve HTTP 协议仍为 v2。
 
 ### 任务优先级
 
