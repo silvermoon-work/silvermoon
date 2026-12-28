@@ -707,6 +707,7 @@ async function proveMechanicalLanding() {
     );
   }
   const directiveTask = await newLanding("directive-resume");
+  await run(1); // Creates a valid session by actually proposing implementation.
   await addDirective({
     ledgerDir,
     taskId: directiveTask,
@@ -714,7 +715,6 @@ async function proveMechanicalLanding() {
     role: "dev",
     text: "fixture directive",
   });
-  await run(1); // Creates a valid session by actually proposing implementation.
   await run(2); // Mechanical fallback, then the same role resumes to raise Andon.
   assert.equal(state().tasks.get(directiveTask).andon.kind, "reported");
   git("switch", "--detach", base);
