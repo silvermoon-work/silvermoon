@@ -840,8 +840,7 @@ async function landedGitHub(
   initialTip,
   tip,
   pr,
-  mergeSha,
-  prChecks,
+  { mergeSha, mergeNumber, prChecks } = {},
 ) {
   if (
     !(await history.has(ctx.candidate)) ||
@@ -864,10 +863,16 @@ async function landedGitHub(
     if (
       parents.length !== 2 ||
       parents[1] !== ctx.candidate ||
-      (mergeSha && parents[0] !== initialTip)
+      ((mergeSha || mergeNumber) && parents[0] !== initialTip)
     )
       stop("evidence-incomplete");
     prNumber = pr.number;
+    if (mergeNumber) {
+      if (prNumber !== mergeNumber) stop("unknown-write");
+      // The exact PR and merge parents prove completion, independently of CI.
+      ctx.fence?.settled();
+      ctx.observed.writeState = "confirmed";
+    }
   } else if (tip !== ctx.candidate) stop("evidence-incomplete");
   ctx.step = "evidence";
   delete ctx.observed.ciState;
@@ -894,16 +899,7 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
   if (pr) ctx.observed.prNumber = pr.number;
   if (head && head !== ctx.candidate) stop("judgment-required");
   if (already)
-    return landedGitHub(
-      ctx,
-      github,
-      history,
-      ref,
-      initialTip,
-      initialTip,
-      pr,
-      null,
-    );
+    return landedGitHub(ctx, github, history, ref, initialTip, initialTip, pr);
   if (ctx.mode === "observe") stop("interrupted");
   if (pr && (pr.state !== "open" || pr.merged || !head || pr.draft !== false))
     stop("judgment-required");
@@ -924,7 +920,7 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
     if (observed && observed !== ctx.candidate) stop("judgment-required");
     return observed;
   }
-  async function readAfterUnknown() {
+  async function readAfterUnknown(merge) {
     // Sample all affected identities without issuing a second write.
     ctx.observed.tip = await history.tip(ref);
     const actual = await github.pull();
@@ -947,20 +943,20 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
         initialTip,
         ctx.observed.tip,
         actual,
-        null,
+        merge,
       );
       ctx.observed.writeState = "confirmed";
       return verified;
     }
     stop("unknown-write");
   }
-  async function write(call) {
+  async function write(call, merge) {
     try {
       return { value: await call() };
     } catch (error) {
       if (!ctx.isUnknown(error)) throw error;
       ctx.observed.writeState = "unknown";
-      return { verified: await readAfterUnknown() };
+      return { verified: await readAfterUnknown(merge) };
     }
   }
 
@@ -1015,7 +1011,10 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
   ctx.observed.ciState = exactChecks.state;
   if (exactChecks.state !== "success")
     stop(exactChecks.state === "failure" ? "ci-failed" : "evidence-incomplete");
-  const result = await write(() => github.merge(pr.number));
+  const result = await write(() => github.merge(pr.number), {
+    mergeNumber: pr.number,
+    prChecks: exactChecks.observations,
+  });
   if (result.verified) return result.verified;
   ctx.observed.writeState = "confirmed";
   ctx.observed.tip = await history.tip(ref);
@@ -1027,8 +1026,7 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
     initialTip,
     ctx.observed.tip,
     await github.detail(pr.number),
-    result.value,
-    exactChecks.observations,
+    { mergeSha: result.value, prChecks: exactChecks.observations },
   );
 }
 

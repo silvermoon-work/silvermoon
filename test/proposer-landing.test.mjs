@@ -1,14 +1,38 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import "./fixtures/ipab-setup.mjs";
+import { computeNextAction } from "../src/dual-loop.mjs";
+import {
+  loadLedgerState,
+  readEvents,
+  withExclusiveLock,
+} from "../src/events.mjs";
+import { persistIpabObject } from "../src/ipab-store.mjs";
+import {
+  createTask,
+  importPreset,
+  initProject,
+  proposeStage,
+  retryStage,
+  setRoleModel,
+} from "../src/operations.mjs";
 import {
   createLandingExecutor,
   landingTarget,
 } from "../src/proposer-landing.mjs";
+import { runMechanicalJob } from "../src/proposer-lifecycle.mjs";
 
 const proposerCid = `bafybei${"a".repeat(52)}`;
 const artifactCid = `bafybei${"b".repeat(52)}`;
@@ -266,6 +290,8 @@ function githubFixture(
     wrongLandedSha = false,
     wrongApp = false,
     loseMerge = false,
+    beforeMergeResponse,
+    mergedPrNumber = 12,
     redirected = false,
     protectionStatus = 200,
     protectionOverride,
@@ -286,7 +312,7 @@ function githubFixture(
   let merged;
   const identity = { full_name: "test-org/landing-test" };
   const pull = () => ({
-    number: 12,
+    number: merged ? mergedPrNumber : 12,
     state: merged || closed ? "closed" : "open",
     base: { ref: branch, sha: f.initial, repo: identity },
     head: { ref: headName, sha, repo: identity },
@@ -347,7 +373,7 @@ function githubFixture(
         assert.equal(url.searchParams.get("head"), `test-org:${headName}`);
         return json(exists ? [pull()] : []);
       }
-      if (path === "/pulls/12") return json(pull());
+      if (path === `/pulls/${pull().number}`) return json(pull());
       const match = /^\/commits\/([a-f0-9]{40})\/check-runs$/u.exec(path);
       if (match) {
         if (truncated)
@@ -393,6 +419,7 @@ function githubFixture(
           sha,
           merge_method: "merge",
         });
+        beforeMergeResponse?.(options.signal);
         if (denyMerge) return json({}, 403);
         git(f.workspace, "switch", "--detach", f.initial);
         git(f.workspace, "merge", "--no-ff", "-m", "protected merge", sha);
@@ -456,16 +483,206 @@ test("GitHub creates an exact head and PR, verifies post-merge CI, and later onl
   assert.ok(calls.length > 2);
 });
 
-test("GitHub reuses the existing PR and re-observes a lost merge response", async (t) => {
+async function mechanicalGitHub(t, f, execute, entry) {
+  const ledgerDir = join(f.root, "ledger");
+  const draft = join(f.root, "implementation");
+  const skillRoot = resolve(import.meta.dirname, "..");
+  await initProject({
+    ledgerDir,
+    slug: "github-fence",
+    goal: "Test a GitHub write",
+  });
+  await importPreset({ ledgerDir, skillRoot, presetRef: "software-dev" });
+  const cid = await persistIpabObject(
+    join(skillRoot, "presets/software-dev-mechanical/proposers/landing"),
+  );
+  const previous = process.env.SILVERMOON_PROPOSER_TARGETS;
+  process.env.SILVERMOON_PROPOSER_TARGETS = JSON.stringify([{ ...entry, cid }]);
+  t.after(() => {
+    if (previous === undefined) delete process.env.SILVERMOON_PROPOSER_TARGETS;
+    else process.env.SILVERMOON_PROPOSER_TARGETS = previous;
+  });
+  await setRoleModel({
+    ledgerDir,
+    harness: "copilot",
+    role: "dev",
+    model: "fixture",
+  });
+  const { id: taskId } = await createTask({
+    ledgerDir,
+    title: "Mechanical GitHub landing",
+    activate: true,
+    workspace: { mode: "dir", path: f.workspace },
+    towerJson: {
+      stages: [
+        { id: "implementation", proposer: "dev", approvers: [] },
+        {
+          id: "landing",
+          proposer: "dev",
+          approvers: ["user"],
+          mechanicalProposer: {
+            cid,
+            bind: {
+              remote: { const: githubRepo },
+              branch: { const: branch },
+              candidate: { input: "implementation" },
+            },
+          },
+        },
+      ],
+    },
+  });
+  await mkdir(draft);
+  await writeFile(join(draft, "index.md"), "Frozen implementation candidate.");
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: f.candidate.sha }),
+  );
+  await proposeStage({
+    ledgerDir,
+    taskId,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  const state = () => loadLedgerState(ledgerDir);
+  const next = () =>
+    computeNextAction(state(), { ledgerDir, adapter: "copilot" });
+  const retry = () =>
+    retryStage({
+      ledgerDir,
+      taskId,
+      stageId: "landing",
+      reason: "Test fresh basis.",
+    });
+  const run = async (decision) => {
+    const [packet] = (await next()).parallelizable;
+    assert.equal(packet.action, "mechanical-propose");
+    const result = await withExclusiveLock(
+      join(ledgerDir, ".runner.lock"),
+      ({ ownerToken }) =>
+        runMechanicalJob(ledgerDir, packet, ownerToken, {
+          githubToken: fixtureToken,
+          landing: execute,
+          runtimeForChecks: () => ({
+            remotes: [],
+            observe: async () => ({ cid }),
+          }),
+        }),
+      { runnerInfo: { adapter: "copilot", concurrency: 1 } },
+    );
+    assert.equal(result.decision, decision);
+    return packet.basisCid;
+  };
+  const report = async () =>
+    JSON.parse(
+      await readFile(
+        join(ledgerDir, "tasks", taskId, "landing", "evidence.json"),
+        "utf8",
+      ),
+    );
+  const events = () =>
+    readEvents(ledgerDir).filter(
+      ({ payload }) =>
+        payload.taskId === taskId && payload.stageId === "landing",
+    );
+  return { next, retry, run, report, events };
+}
+
+test("GitHub lost merge response settles the fence after exact PR proof and proposes with landed CI", async (t) => {
   const f = await fixture(t);
   const { execute, args, writes } = githubFixture(f, { loseMerge: true });
-  let authorized = 0;
-  const report = evidence(
-    await execute({ ...args, beforeWrite: () => authorized++ }),
+  const { run, retry, report, events } = await mechanicalGitHub(
+    t,
+    f,
+    execute,
+    args.entry,
   );
-  assert.equal(authorized, 1);
-  assert.equal(report.landedSha, tip(f));
-  assert.equal(report.checks[0].sha, tip(f));
+  const first = await run("proposed");
+  const landedSha = tip(f);
+  assert.notEqual(landedSha, f.candidate.sha);
+  const firstReport = await report();
+  assert.equal(firstReport.prNumber, 12);
+  assert.equal(firstReport.landedSha, landedSha);
+  assert.equal(firstReport.checks[0].sha, landedSha);
+  await retry();
+  assert.notEqual(await run("proposed"), first);
+  assert.equal((await report()).method, "already-present");
+  assert.equal((await report()).landedSha, landedSha);
+  assert.deepEqual(
+    writes.map(([method]) => method),
+    ["PUT"],
+  );
+  const proposals = events().filter(({ type }) => type === "stage.proposed");
+  assert.deepEqual(
+    proposals.map(({ payload }) => payload.source),
+    ["mechanical", "mechanical"],
+  );
+});
+
+test("GitHub total deadline during merge blocks Worker handoff and writes on a new basis", async (t) => {
+  const f = await fixture(t);
+  const deadline = new AbortController();
+  const originalTimeout = AbortSignal.timeout;
+  const timeout = t.mock.method(AbortSignal, "timeout", (ms) =>
+    ms === 15 * 60_000 ? deadline.signal : originalTimeout(ms),
+  );
+  const { execute, args, writes } = githubFixture(f, {
+    beforeMergeResponse(signal) {
+      deadline.abort(
+        new DOMException("Fixture total deadline", "TimeoutError"),
+      );
+      signal.throwIfAborted();
+    },
+  });
+  const { next, run, retry, events } = await mechanicalGitHub(
+    t,
+    f,
+    execute,
+    args.entry,
+  );
+  const first = await run("blocked");
+  assert.deepEqual((await next()).parallelizable, []);
+  timeout.mock.restore();
+  await retry();
+  assert.notEqual(await run("blocked"), first);
+  assert.deepEqual((await next()).parallelizable, []);
+  assert.deepEqual(
+    events()
+      .filter(({ type }) => type === "mechanical.finished")
+      .map(({ payload }) => [payload.outcome, payload.code]),
+    [
+      ["blocked", "write-unconfirmed"],
+      ["blocked", "write-unconfirmed"],
+    ],
+  );
+  assert.ok(!events().some(({ type }) => type === "stage.proposed"));
+  assert.deepEqual(
+    writes.map(([method]) => method),
+    ["PUT"],
+  );
+  assert.equal(tip(f), f.initial);
+});
+
+test("GitHub lost merge response does not settle against a different PR", async (t) => {
+  const f = await fixture(t);
+  const { execute, args, writes } = githubFixture(f, {
+    loseMerge: true,
+    mergedPrNumber: 13,
+  });
+  const { next, run, events } = await mechanicalGitHub(
+    t,
+    f,
+    execute,
+    args.entry,
+  );
+  await run("blocked");
+  assert.deepEqual((await next()).parallelizable, []);
+  const { payload } = events().find(
+    ({ type }) => type === "mechanical.finished",
+  );
+  assert.equal(payload.code, "write-unconfirmed");
+  assert.notEqual(tip(f), f.initial);
   assert.deepEqual(
     writes.map(([method]) => method),
     ["PUT"],

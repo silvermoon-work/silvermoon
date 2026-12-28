@@ -205,7 +205,11 @@ export async function runMechanicalJob(
   ledger,
   packet,
   owner,
-  { githubToken } = {},
+  {
+    githubToken,
+    landing = executeLanding,
+    runtimeForChecks = checkRuntime,
+  } = {},
 ) {
   let initial;
   let attemptSeq;
@@ -264,7 +268,7 @@ export async function runMechanicalJob(
     let input;
     let failureCode = "authorization-denied";
     try {
-      runtime = checkRuntime();
+      runtime = runtimeForChecks();
       trust = await runtime.observe(packet.proposerCid, signal);
       failureCode = "invalid-bundle";
       const bundle = await loadProposerBundle(packet.proposerCid, { signal });
@@ -290,7 +294,7 @@ export async function runMechanicalJob(
     const reauthorize = async (recheckSignal) => {
       current();
       try {
-        const latestRuntime = checkRuntime();
+        const latestRuntime = runtimeForChecks();
         if (
           canonicalJson(landingTarget(packet.proposerCid, input.params)) !==
             canonicalJson(target) ||
@@ -325,22 +329,26 @@ export async function runMechanicalJob(
         ) {
           result = fallback("judgment-required", "directives");
         } else {
-          result = await executeLanding({
-            ...input,
-            workspace: packet.workspace,
-            target,
-            signal,
-            mode: packet.mode,
-            githubToken,
-            fence,
-            recoveredWriteState:
-              packet.mode === "observe" ? recoveredWriteState : "none",
-            beforeWrite: async () => {
-              if (packet.mode !== "execute") throw authorizationChanged();
-              await reauthorize(signal);
-            },
-          });
-          fence.observe();
+          try {
+            result = await landing({
+              ...input,
+              workspace: packet.workspace,
+              target,
+              signal,
+              mode: packet.mode,
+              githubToken,
+              fence,
+              recoveredWriteState:
+                packet.mode === "observe" ? recoveredWriteState : "none",
+              beforeWrite: async () => {
+                if (packet.mode !== "execute") throw authorizationChanged();
+                await reauthorize(signal);
+              },
+            });
+          } finally {
+            // An unconfirmed write takes precedence over timeout or fallback.
+            fence.observe();
+          }
         }
       } catch (error) {
         stop.signal.throwIfAborted();
