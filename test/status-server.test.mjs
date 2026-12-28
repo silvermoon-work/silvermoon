@@ -1201,7 +1201,7 @@ test("v2 emits a project gate notice when another task closes the prerequisite",
   assert.ok(!JSON.stringify(after).includes("PRIVATE-CLOSURE"));
 });
 
-test("v2 publishes terminal tag edits in SSE and the status snapshot", async (t) => {
+test("publishes terminal tag edits in SSE and the status snapshot", async (t) => {
   const f = fixture(t);
   const slug = "terminal-tags";
   const { ledgerDir, current } = await f.project(slug);
@@ -1449,7 +1449,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.equal(third.hasMore, false);
 });
 
-test("AC-10: built serve v2 exposes attribute snapshots and correlates SSE with history", async (t) => {
+test("AC-10: built serve v3 exposes attribute snapshots and correlates SSE with history", async (t) => {
   const f = fixture(t);
   const slug = "tag-qa";
   await f.project(slug);
@@ -1517,7 +1517,7 @@ test("AC-10: built serve v2 exposes attribute snapshots and correlates SSE with 
   assert.equal((await query(address, statusPath(slug))).status, 401);
   const health = (await get("/api/health")).body;
   assert.equal(health.service, "silvermoon");
-  assert.equal(health.protocolVersion, 2);
+  assert.equal(health.protocolVersion, 3);
   const snapshot = async () => (await get(statusPath(slug))).body;
   const baseline = await snapshot();
   assert.deepEqual(baseline.tags, [
