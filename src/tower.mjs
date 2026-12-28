@@ -1188,7 +1188,10 @@ export function applyEventToRawState(rawState, ev) {
     p.blocksParent !== false
   ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.parentId)));
-  } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
+  } else if (
+    ev.type !== "task.tags.updated" &&
+    (ev.type.startsWith("task.") || ev.type.startsWith("stage."))
+  ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
   }
   switch (ev.type) {

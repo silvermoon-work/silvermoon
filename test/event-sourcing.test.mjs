@@ -765,6 +765,54 @@ describe("task.closed persistence and replay", () => {
       resolution: "obsolete",
       reason,
     });
+
+    const beforeTags = loadLedgerState(ledgerDir);
+    const tagSnapshot = serializeRawState(beforeTags._raw);
+    for (const [id, status] of [
+      [active.id, "closed"],
+      [delivered.id, "completed"],
+    ]) {
+      const prior = beforeTags.tasks.get(id);
+      assert.equal(prior.status, status);
+      for (const [add, remove, changed] of [
+        [["triage"], [], true],
+        [["archive"], ["triage"], true],
+        [[], ["archive"], true],
+        [[], ["archive"], false],
+      ]) {
+        const head = loadLedgerState(ledgerDir).latestSeq;
+        const result = await tagTask({ ledgerDir, taskId: id, add, remove });
+        assert.deepEqual(result, {
+          ok: true,
+          taskId: id,
+          tags: add,
+          changed,
+          seq: changed ? head + 1 : null,
+        });
+        const tail = readEvents(ledgerDir).slice(head);
+        assert.equal(tail.length, changed ? 1 : 0);
+        if (changed) {
+          const [event] = tail;
+          assert.equal(event.type, "task.tags.updated");
+          assert.equal(event.actor, "silvermoon");
+          assert.deepEqual(event.payload, { taskId: id, add, remove });
+          assert.deepEqual(loadLedgerState(ledgerDir).tasks.get(id), {
+            ...prior,
+            tags: add,
+            updatedAt: event.ts,
+          });
+        }
+      }
+    }
+    const taggedEvents = readEvents(ledgerDir);
+    const tagged = loadLedgerState(ledgerDir);
+    assert.deepEqual(reduceEvents(taggedEvents), tagged);
+    assert.deepEqual(
+      reduceEvents(taggedEvents.slice(tagSnapshot.seq), tagSnapshot),
+      tagged,
+    );
+    assert.deepEqual(reduceEvents([], serializeRawState(tagged._raw)), tagged);
+
     await updateStage({
       ledgerDir,
       taskId: delivered.id,

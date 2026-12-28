@@ -2483,6 +2483,7 @@ Master Commands:
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--tags <tag>]...
     tag-task            --task <id> [--add <tag|key:>]... [--remove <tag|key:>]... [--json]
+                        Master only; any task status, including completed and closed.
                         --add key:value replaces the current value for key.
                         --remove key:value removes only an exact match; either option with key: clears key.
                         Do not combine --add and --remove for the same key.

@@ -270,6 +270,11 @@ Master 的 `--add key:value` 覆盖同键旧值，`--remove key:value` 只删精
 同键同时设置和清除、同键同时增删均报错；重复同值去重，多个删除候选取或。
 `list-tags --json` 按完整标签统计。
 
+仅 Master 可用 `tag-task` 整理任意状态的任务（含 `completed` 和
+`closed`）的标签。
+用 `--add` 和 `--remove` 组合替换标签，逐项移除现有标签可清空。
+此操作不改变任务状态、关闭记录、共识或调度。
+
 在 Windows PowerShell 或其他 Shell 中，可重复选项每次只接收一个值。
 请重复写出选项名（如 `--tags api --tags docs` 或
 `--on need-user --on task-terminal`），不要使用逗号拼接，即使加引号也不支持。
@@ -344,11 +349,12 @@ Backlog and active tasks can be closed directly. `task.closed` records the
 decision in the append-only ledger, invalidates active dispatches, and releases
 whole-task dependency waits without adding approval or claiming delivery.
 Closure does not cascade or make dependents wait for the duplicate's main task.
-`closed` cannot be reopened, and a `completed` task cannot be closed. Closing
-without consensus does not satisfy a stage dependency. Use
-`list-tasks --status closed` to find closure records; `--incomplete` excludes
-both `closed` and `completed`. Upgrade all ledger readers, writers and the
-Runner before recording the first `task.closed` event.
+`closed` cannot be reopened, and a `completed` task cannot be closed. Tag
+maintenance remains available for both. Closing without consensus does not
+satisfy a stage dependency. Use `list-tasks --status closed` to find closure
+records; `--incomplete` excludes both `closed` and `completed`. Upgrade all
+ledger readers, writers and the Runner before recording the first `task.closed`
+event.
 
 For review, reject blockers without filing a separate task; leave `non-blocker`
 suggestions with the implementer on rework. Only the reviewer releasing the
