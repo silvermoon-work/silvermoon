@@ -186,6 +186,7 @@ async function proveMechanicalLanding() {
     script,
     `import assert from "node:assert/strict";
     import {execFileSync} from "node:child_process";
+    import {randomUUID} from "node:crypto";
     import {appendFileSync, copyFileSync, existsSync, readFileSync} from "node:fs";
     import {join} from "node:path";
     import {setTimeout} from "node:timers/promises";
@@ -194,7 +195,7 @@ async function proveMechanicalLanding() {
     const state = session.mode === "resume" ? "resumed" : "created";
     appendFileSync(4, JSON.stringify({
       v: 1, dispatchId, kind: "session", state,
-      sessionId: session.sessionId ?? "test-mechanical-handoff-" + taskId,
+      sessionId: session.sessionId ?? randomUUID(),
     }) + "\\n");
     const worker = (command, args, input) => JSON.parse(execFileSync(process.execPath, [
       ${JSON.stringify(join(repo, "bin", "silvermoon.mjs"))}, "worker", "--as", "dev",
