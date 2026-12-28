@@ -711,7 +711,15 @@ test("directives preserve the approved prefix until explicitly targeted and neve
   const other = await f.makeTask("Independent", { activate: false });
   const irrelevant = await directive({ taskId: other.id });
   await retireDirective({ ledgerDir: f.ledger, id: irrelevant.id });
-  await tagTask({ ledgerDir: f.ledger, taskId: f.id, add: ["triage"] });
+  const tag = (option, value) =>
+    f.cli(["tag-task", "--task", f.id, option, value]);
+  tag("--add", "domain:ipab");
+  tag("--add", "domain:silvermoon");
+  assert.deepEqual(f.getTask().tags, ["domain:silvermoon"]);
+  assert.equal(f.wait().gates[0].basisCid, first.basisCid);
+  tag("--remove", "domain:");
+  assert.deepEqual(f.getTask().tags, []);
+  assert.equal(f.getTask().andon.seq, first.seq);
   const noOp = await updateStage({
     ledgerDir: f.ledger,
     taskId: f.id,

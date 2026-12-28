@@ -159,6 +159,33 @@ the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 source repository for a Git worktree), not a path prefix or the temporary
 checkout. Scope filters do not change permissions, dependencies or scheduling.
 
+### 属性型标签
+
+普通标签可与 `key:value` 并存，例如 `domain` 和 `domain:ipab`。每段为
+1–64 个 ASCII 字符，以字母或数字开头，其余可用字母、数字、`.`、`_`、`-`；
+仅去除整串两端的空白，再转为小写。每个任务同键只存一个值。
+
+```sh
+silvermoon create-task --project demo --title "Update API docs" --tags api --tags domain:ipab
+silvermoon tag-task --project demo --task 1 --add domain:silvermoon
+silvermoon list-tasks --project demo --tag domain:silvermoon
+silvermoon tag-task --project demo --task 1 --remove domain:
+```
+
+用创建返回的 ID 替换 `1`。仅 Master 可用 `tag-task`。`--add key:value`
+覆盖旧值；`--remove key:value` 只移除精确匹配的值（可列出多个候选）。
+`--add key:` 和 `--remove key:` 均无条件清除该属性，不影响同名普通标签。
+创建或添加时同键异值、添加时同时设置与清除、同键同时出现在增删两侧，
+均拒绝整次命令；完全相同的重复值去重。
+`create-task --tags` 及 `list-tasks`、`show-status`、`wait-event` 的
+`--tag` 都不接受 `key:`；`--tag` 精确匹配完整标签，不支持通配符。
+`list-tags --json` 按完整标签计数，脚本无需拆分文本里的冒号。
+
+首次写入属性标签前，停止 Runner 和其他写入，备份一致账本并确认可恢复，
+统一升级全部读写端（含 Worker、serve、归档恢复工具）及 Runner。
+属性标签不改变账本版本；旧版不能重放包含属性标签的历史，清除当前属性也不能降级。
+使用本版仍须遵守下文的安灯账本切换边界。
+
 For example, from the `api` repository, use the following commands as needed,
 not as an unconditional script. Replace task `15`, proposal `47` and cursor `48`
 with the values from your project. Approve only a gate your session is

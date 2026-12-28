@@ -140,7 +140,23 @@ v3 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `task.priority.set` 的事件摘要包含改级任务的 `taskId`，`stageId` 为 `null`，
 不含优先级值；收到 SSE `ledger` 通知后重读快照。
 早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
-项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
+任务 `tags` 是当前标签的升序数组，普通标签和属性型标签（如 `domain:ipab`）
+都是完整字符串。每个任务同键至多一个值；`key:` 是 CLI 清除指令，
+不会出现在快照中。`task.tags.updated` 通过历史页和 SSE `ledger`
+提供公开摘要（含任务 ID、序号，不含内部差量）；收到通知后重读快照。
+
+项目 `tags` 是所有任务当前标签的去重升序并集，包含 `completed` 和 `closed`
+任务。
+仅 Master 可用 `tag-task` 为任意状态的任务增删标签；同时使用 `--add` 与
+`--remove` 可替换标签，逐项移除现有标签可清空。更新不改变生命周期或交付记录。
+不再被任何任务使用的标签才会从项目 `tags` 中消失。
+
+首次写入属性标签前，停止 Runner 和其他写入，备份一致账本并确认可恢复，再统一
+升级所有读写端（含 serve、Worker、归档恢复工具）及 Runner。旧版无法重放
+含属性标签的历史，清除当前值也不能降级。旧账本另须遵守
+[安灯升级说明](stage-recovery.zh-CN.md#升级)。
+
+阶段按塔顺序，
 状态为 `pending|checking|blocked|proposed|rejected|approved|skipped`；其中
 `checking` 表示等待 Check，`blocked`
 表示 Check 异常停线。无当前阶段、无 label 或

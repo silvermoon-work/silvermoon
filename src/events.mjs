@@ -30,6 +30,7 @@ import {
   createEmptyRawState,
   deserializeRawState,
   EVENT_SCHEMA_VERSION,
+  projectLedgerState,
   reduceEvents,
   serializeRawState,
   SNAPSHOT_SCHEMA_VERSION,
@@ -299,6 +300,18 @@ export function listSnapshots(ledgerDir) {
 }
 
 export function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
+  return readSnapshotCandidate(ledgerDir, maxSeq, (snapshot) => snapshot);
+}
+
+function readUsableRawSnapshot(ledgerDir, maxSeq) {
+  return readSnapshotCandidate(ledgerDir, maxSeq, (snapshot) =>
+    Array.isArray(snapshot.consensusHistory)
+      ? deserializeRawState(snapshot)
+      : null,
+  );
+}
+
+function readSnapshotCandidate(ledgerDir, maxSeq, decode) {
   const candidates = listSnapshots(ledgerDir)
     .filter((s) => s.seq <= maxSeq)
     .reverse();
@@ -311,7 +324,8 @@ export function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
         Array.isArray(parsed.consumedDispatchIds) &&
         parsed.seq === cand.seq
       ) {
-        return parsed;
+        const snapshot = decode(parsed);
+        if (snapshot) return snapshot;
       }
     } catch {
       // Corrupt snapshot: fall back to earlier snapshot or full replay
@@ -368,15 +382,13 @@ export function loadLedgerState(
   const cap = upToSeq === undefined ? Infinity : upToSeq;
   // Always verify full physical segment boundaries & sequence continuity before filtering!
   const allEvents = readAllEventsVerified(ledgerDir, restoring);
-  const latestSnapshot = useSnapshot
-    ? readLatestSnapshot(ledgerDir, cap)
-    : null;
-  const snapshot = Array.isArray(latestSnapshot?.consensusHistory)
-    ? latestSnapshot
-    : null;
-  const minSeq = snapshot ? snapshot.seq : 0;
+  const raw =
+    (useSnapshot ? readUsableRawSnapshot(ledgerDir, cap) : null) ||
+    createEmptyRawState();
+  const minSeq = raw.latestSeq;
   const deltaEvents = allEvents.filter((e) => e.seq > minSeq && e.seq <= cap);
-  return applyProjectIdentity(ledgerDir, reduceEvents(deltaEvents, snapshot));
+  applyEventsToRawState(raw, deltaEvents);
+  return applyProjectIdentity(ledgerDir, projectLedgerState(raw));
 }
 
 function sleepSync(ms) {
@@ -865,12 +877,8 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
   const sealedName = `${padSeq(startSeq)}-${padSeq(endSeq)}.jsonl`;
   const sealedPath = join(eventsDir, sealedName);
 
-  const latestSnapshot = readLatestSnapshot(ledgerDir, startSeq - 1);
-  const prevSnap = Array.isArray(latestSnapshot?.consensusHistory)
-    ? latestSnapshot
-    : null;
   const rawState =
-    (prevSnap ? deserializeRawState(prevSnap) : null) || createEmptyRawState();
+    readUsableRawSnapshot(ledgerDir, startSeq - 1) || createEmptyRawState();
   if (rawState.latestSeq === startSeq - 1) {
     applyEventsToRawState(rawState, currentEvents);
   } else {

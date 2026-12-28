@@ -90,6 +90,10 @@ Commands:
     show-task          --task <id>
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: --tags accepts plain tags and key:value with one value per key; --tag
+  matches one complete tag. Each segment is 1–64 ASCII letters, digits, ".", "_"
+  or "-", starting with a letter or digit. Tags are trimmed and lowercased.
+  An empty value after ":" is not accepted.
   silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):

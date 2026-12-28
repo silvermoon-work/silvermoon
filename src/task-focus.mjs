@@ -11,9 +11,17 @@ export function parseTaskFocus(flags) {
     throw new Error("Flag --workspace cannot contain a NUL character.");
   }
   const tag = getStrictOptionalString(flags, "tag");
+  let normalizedTag = null;
+  if (tag !== undefined) {
+    try {
+      normalizedTag = normalizeTaskTag(tag);
+    } catch (error) {
+      throw makeError("INVALID_ARGUMENT", `--tag: ${error.message}`);
+    }
+  }
   return {
     workspace: workspace ? normalizeResourceLockKey(workspace) : null,
-    tag: tag === undefined ? null : normalizeTaskTag(tag),
+    tag: normalizedTag,
   };
 }
 

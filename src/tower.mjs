@@ -1365,7 +1365,10 @@ export function applyEventToRawState(rawState, ev) {
     p.blocksParent !== false
   ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.parentId)));
-  } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
+  } else if (
+    ev.type !== "task.tags.updated" &&
+    (ev.type.startsWith("task.") || ev.type.startsWith("stage."))
+  ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
   }
   switch (ev.type) {
@@ -2650,8 +2653,10 @@ export function reduceEvents(events, baseSnapshot = null) {
     (baseSnapshot ? deserializeRawState(baseSnapshot) : null) ||
     createEmptyRawState();
   applyEventsToRawState(raw, events);
+  return projectLedgerState(raw);
+}
 
-  // Return a deterministic derived state view
+export function projectLedgerState(raw) {
   return {
     project: raw.project,
     waitModel: raw.waitModel,
