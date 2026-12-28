@@ -1469,15 +1469,16 @@ test("startup reads only complete records; gaps and incomplete sealed segments f
   assert.equal((await query(address, statusPath("ready"))).status, 503);
 });
 
-test("HTTP redacts POSIX paths after common punctuation in task titles and stage labels", async (t) => {
+test("HTTP preserves technical text in public task titles and stage labels", async (t) => {
   const f = fixture(t);
   const { current } = await f.project("demo");
-  for (const [index, [title, label]] of [
-    ["检查路径：/home/demo/PRIVATE-TITLE/file", "日志:/var/log/PRIVATE-LABEL"],
-    ["日志:/var/log/PRIVATE-TITLE", "检查路径：/home/demo/PRIVATE-LABEL/file"],
-    ["位置（/home/demo/PRIVATE-TITLE）", "位置，/var/log/PRIVATE-LABEL"],
-    ["compare docs/serve.zh-CN.md", "设计 / 发布"],
-  ].entries()) {
+  const metadata = [
+    ["检查路径：/home/demo/app/file", "日志:/var/log/demo"],
+    ["查阅 https://example.com", "检查 C:\\work\\app"],
+    ["处理 token:refresh 和 src/status-view.mjs", "设计 / 发布"],
+    ["支持属性型标签（key:value）与同属性覆盖清除", "验证 key:value"],
+  ];
+  for (const [index, [title, label]] of metadata.entries()) {
     appendFileSync(
       current,
       eventRow(index + 2, "task.created", {
@@ -1493,12 +1494,7 @@ test("HTTP redacts POSIX paths after common punctuation in task titles and stage
   assert.ok(!JSON.stringify(body).includes("PRIVATE-"));
   assert.deepEqual(
     body.tasks.map(({ title, stages }) => [title, stages[0].label]),
-    [
-      ["[redacted]", "[redacted]"],
-      ["[redacted]", "[redacted]"],
-      ["[redacted]", "[redacted]"],
-      ["compare docs/serve.zh-CN.md", "设计 / 发布"],
-    ],
+    metadata,
   );
 });
 

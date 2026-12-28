@@ -7,6 +7,7 @@ import {
   projectStatusTasks,
   replayStatusEvents,
 } from "../src/status-view.mjs";
+import { resolveGateScope } from "../src/task-wait-view.mjs";
 import { reduceEvents } from "../src/tower.mjs";
 
 function ledger() {
@@ -31,6 +32,7 @@ function create(
     dependsOn,
     stages = [stage()],
     title = "设计",
+    kind,
     blocksParent,
     tags = ["api"],
   } = {},
@@ -38,6 +40,7 @@ function create(
   return add("task.created", {
     id: String(id),
     title,
+    kind,
     description: "PRIVATE-DESCRIPTION",
     tags,
     parentId,
@@ -253,12 +256,10 @@ test("status gates distinguish approval, dispatch issues, review models, depende
   assert.ok(!JSON.stringify(gates()).includes("PRIVATE"));
 });
 
-test("summaries use event-time roles and omit private content; metadata redaction also applies to the tower", () => {
+test("status and summaries omit private content; summaries use event-time roles", () => {
   const { events, add } = ledger();
-  create(add, 1, {
-    title: "demo C:\\PRIVATE-WORKTREE\\file",
-    stages: [stage({ label: "Bearer PRIVATE-TOKEN" })],
-  });
+  create(add, 1);
+  propose(add, 1);
   const added = add(
     "directive.added",
     { scope: "task", taskId: "1", text: "PRIVATE-DIRECTIVE" },
@@ -285,10 +286,67 @@ test("summaries use event-time roles and omit private content; metadata redactio
       ["later", null, null],
     ],
   );
-  const view = projectStatusTasks(raw, completed).tasks[0];
-  assert.equal(view.title, "[redacted]");
-  assert.equal(view.stages[0].label, "[redacted]");
+  assert.ok(
+    !JSON.stringify(projectStatusTasks(raw, completed)).includes("PRIVATE"),
+  );
   assert.ok(!JSON.stringify(summaries).includes("PRIVATE"));
+});
+
+test("public task metadata preserves technical text and replaces control and format characters", () => {
+  const { events, add } = ledger();
+  const title = "支持属性型标签（key:value）与同属性覆盖清除";
+  create(add, 4, {
+    title,
+    kind: "ops\u0000/token:refresh",
+    stages: [stage({ label: "检查\u202eC:\\work\\app\t路径" })],
+  });
+  create(add, 5, {
+    title: "检查\nsrc/status-view.mjs\r和 /api/v1/status",
+  });
+  const { raw, completed } = replayStatusEvents(events);
+  assert.deepEqual(
+    projectStatusTasks(raw, completed).tasks.map((task) => [
+      task.title,
+      task.kind,
+      task.stages[0].label,
+    ]),
+    [
+      [title, "ops /token:refresh", "检查 C:\\work\\app 路径"],
+      ["检查 src/status-view.mjs 和 /api/v1/status", "task", null],
+    ],
+  );
+});
+
+test("public task metadata still rejects non-string values", () => {
+  const { events, add } = ledger();
+  create(add, 1, { title: 42 });
+  const { raw, completed } = replayStatusEvents(events);
+  assert.throws(
+    () => projectStatusTasks(raw, completed),
+    /Invalid display metadata/,
+  );
+});
+
+test("wait guidance still redacts sensitive-looking diagnostics in blockers and gates", () => {
+  const { events, add } = ledger();
+  create(add, 1);
+  const { raw, completed } = replayStatusEvents(events);
+  for (const [adapter, expected] of [
+    ["copilot", "Bind a model for arch on copilot with set-role-model."],
+    ["token:example", "[redacted]"],
+    ["/home/demo/example", "[redacted]"],
+  ]) {
+    const scope = resolveGateScope(adapter);
+    const [task] = projectStatusTasks(raw, completed, scope).tasks;
+    assert.deepEqual(
+      task.gates.map(({ nextStep }) => nextStep),
+      [expected],
+    );
+    assert.deepEqual(
+      task.blockers.map(({ nextStep }) => nextStep),
+      [expected],
+    );
+  }
 });
 
 test("status replay rejects invalid calendar dates before UTC conversion", () => {

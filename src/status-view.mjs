@@ -24,9 +24,13 @@ function taskId(value) {
   return identifier(value, /^[1-9][0-9]*$/);
 }
 
-function display(value) {
+function displayText(value) {
   if (typeof value !== "string") throw new Error("Invalid display metadata.");
-  const text = value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+}
+
+function redactDiagnostic(value) {
+  const text = displayText(value);
   return /[a-z]:[\\/]|\\\\|\/\/|(?:^|[\s\p{Ps}\p{Pi}\p{Pf}"'`=:：,，;；、<>!?！？。])\/[^\s/]|(?:^|\W)(?:bearer\s+\S|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,})|(?:authorization|owner[-_ ]?token|(?:api[-_ ]?)?(?:key|token)|password|secret)\s*[:=]\s*\S/iu.test(
     text,
   )
@@ -189,7 +193,7 @@ export function projectStatusTasks(
       const stageStatus = deriveStageStatus(task, index);
       return {
         stageId: identifier(stage.stageId, STAGE_ID_RE),
-        label: stage.label == null ? null : display(stage.label),
+        label: stage.label == null ? null : displayText(stage.label),
         status: stageStatus,
         skipped: stage.skipped,
         proposer: identifier(stage.proposer, ROLE_ID_RE),
@@ -202,8 +206,8 @@ export function projectStatusTasks(
     });
     return {
       id: taskId(id),
-      title: display(title),
-      kind: display(kind),
+      title: displayText(title),
+      kind: displayText(kind),
       status,
       priority: task.priority,
       tags,
@@ -265,7 +269,7 @@ function publicWaitView(raw, task, gateScope) {
     proposalId: proposalId(proposal),
     blockSeq: proposalId(blockSeq),
     action,
-    nextStep: nextStep == null ? null : display(nextStep),
+    nextStep: nextStep == null ? null : redactDiagnostic(nextStep),
   });
   return {
     ...view,
