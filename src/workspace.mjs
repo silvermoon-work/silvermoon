@@ -43,6 +43,37 @@ export function samePath(a, b) {
   );
 }
 
+// On Windows only the native resolver expands 8.3 names.
+export const realWorkspacePath =
+  process.platform === "win32" ? realpathSync.native : realpathSync;
+
+export function inspectWorkspacePath(field, path, options = {}) {
+  return inspectStoragePath(field, path, {
+    ...options,
+    resolvePhysical: realWorkspacePath,
+  });
+}
+
+function sameRecordedPhysicalPath(recorded, expected) {
+  if (samePath(recorded, expected)) return true;
+  if (
+    process.platform !== "win32" ||
+    typeof recorded !== "string" ||
+    !isAbsolute(recorded)
+  )
+    return false;
+  try {
+    // Older records may retain 8.3 names, but must not follow a new redirect.
+    return (
+      samePath(realpathSync(recorded), recorded) &&
+      samePath(realWorkspacePath(recorded), expected)
+    );
+  } catch (cause) {
+    if (cause.code === "ENOENT" || cause.code === "ENOTDIR") return false;
+    throw cause;
+  }
+}
+
 export function getTaskWorktreePath(worktreeDir, slug, taskId) {
   if (!isCanonicalTaskId(taskId) || typeof slug !== "string") {
     throw new Error(
@@ -129,12 +160,12 @@ export function gitText(repo, args, options) {
 }
 
 export function repository(path) {
-  const repoPath = realpathSync(path);
+  const repoPath = realWorkspacePath(path);
   const root = gitText(repoPath, ["rev-parse", "--show-toplevel"]);
-  if (!samePath(realpathSync(root), repoPath)) {
+  if (!samePath(realWorkspacePath(root), repoPath)) {
     throw mismatch(path, "configured source is not the Git working tree root");
   }
-  const gitCommonDir = realpathSync(
+  const gitCommonDir = realWorkspacePath(
     gitText(repoPath, [
       "rev-parse",
       "--path-format=absolute",
@@ -307,11 +338,11 @@ export function worktreeContext(ledgerDir, task, projectSlug, storage) {
   assertStorage(storage, ["configHome", "dataDir", "worktreeDir", "ledger"]);
   const worktreeDir = storage.paths.worktreeDir.path;
   const worktreePath = getTaskWorktreePath(worktreeDir, projectSlug, task.id);
-  const location = inspectStoragePath("worktreeDir", worktreePath, {
+  const location = inspectWorkspacePath("worktreeDir", worktreePath, {
     noLinksBelow: worktreeDir,
   });
-  const ledgerRealPath = realpathSync(ledgerDir);
-  const worktreeDirRealPath = inspectStoragePath(
+  const ledgerRealPath = realWorkspacePath(ledgerDir);
+  const worktreeDirRealPath = inspectWorkspacePath(
     "worktreeDir",
     worktreeDir,
   ).physical;
@@ -352,12 +383,25 @@ export function readWorktreeRecord(ctx) {
       "repoPath",
       "gitCommonDir",
       "worktreeDirRealPath",
-      "worktreePath",
       "worktreeRealPath",
     ].includes(key)
-      ? samePath(meta[key], expected)
-      : meta[key] === expected;
-    if (!equal)
+      ? sameRecordedPhysicalPath(meta[key], expected)
+      : key === "worktreePath"
+        ? samePath(meta[key], expected)
+        : meta[key] === expected;
+    if (
+      !equal &&
+      !(
+        key === "worktreeRealPath" &&
+        process.platform === "win32" &&
+        !ctx.exists &&
+        // A removed checkout can only be resolved through its existing parent.
+        samePath(
+          meta[key],
+          inspectStoragePath("worktreeDir", ctx.worktreePath).physical,
+        )
+      )
+    )
       throw mismatch(ctx.worktreePath, `recorded ${key} does not match`);
   }
   if (
@@ -388,7 +432,7 @@ export function matchingRegistration(ctx) {
       ({ entry }) =>
         samePath(entry.path, ctx.worktreePath) ||
         samePath(
-          inspectStoragePath("registered worktree", entry.path).physical,
+          inspectWorkspacePath("registered worktree", entry.path).physical,
           ctx.worktreeRealPath,
         ),
     );
@@ -423,14 +467,14 @@ export function verifyWorktree(ctx, registration, meta) {
       "directory and Git registration were not both found",
     );
   const root = gitText(worktreePath, ["rev-parse", "--show-toplevel"]);
-  const common = realpathSync(
+  const common = realWorkspacePath(
     gitText(worktreePath, [
       "rev-parse",
       "--path-format=absolute",
       "--git-common-dir",
     ]),
   );
-  const gitDir = realpathSync(
+  const gitDir = realWorkspacePath(
     gitText(worktreePath, ["rev-parse", "--absolute-git-dir"]),
   );
   const dotGit = join(ctx.worktreeRealPath, ".git");
@@ -439,13 +483,13 @@ export function verifyWorktree(ctx, registration, meta) {
     .replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
   const branch = gitText(worktreePath, ["symbolic-ref", "HEAD"]);
   if (
-    !samePath(realpathSync(root), ctx.worktreeRealPath) ||
+    !samePath(realWorkspacePath(root), ctx.worktreeRealPath) ||
     !samePath(common, expected.gitCommonDir) ||
     !samePath(dirname(gitDir), join(common, "worktrees")) ||
     !lstatSync(dotGit).isFile() ||
-    !samePath(realpathSync(resolve(gitDir, backlink)), dotGit) ||
+    !samePath(realWorkspacePath(resolve(gitDir, backlink)), dotGit) ||
     branch !== registration.branch ||
-    (meta && !samePath(meta.gitDir, gitDir))
+    (meta && !sameRecordedPhysicalPath(meta.gitDir, gitDir))
   ) {
     throw mismatch(worktreePath, "Git directory identity or branch changed");
   }

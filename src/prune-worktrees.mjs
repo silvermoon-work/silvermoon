@@ -1,6 +1,6 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { containsPath, inspectStoragePath, requireLedger } from "./config.mjs";
+import { containsPath, requireLedger } from "./config.mjs";
 import {
   assertLedgerInitialized,
   getLedgerLockPath,
@@ -14,10 +14,12 @@ import {
   getTaskWorktreePath,
   git,
   gitText,
+  inspectWorkspacePath,
   integrationRef,
   matchingRegistration,
   mismatch,
   readWorktreeRecord,
+  realWorkspacePath,
   verifyWorktree,
   withRepositoryLock,
   workspaceError,
@@ -205,7 +207,7 @@ function assertPruneIsolated(repo) {
 function checkOtherUsers(state, task, ctx, storage, cwd) {
   if (
     containsPath(ctx.worktreePath, cwd) ||
-    containsPath(ctx.worktreeRealPath, realpathSync(cwd))
+    containsPath(ctx.worktreeRealPath, realWorkspacePath(cwd))
   ) {
     throw workspaceError("IN_USE", `Invoke from outside ${ctx.worktreePath}.`);
   }
@@ -222,7 +224,7 @@ function checkOtherUsers(state, task, ctx, storage, cwd) {
       );
     }
     for (const path of paths) {
-      const { physical } = inspectStoragePath("other task workspace", path);
+      const { physical } = inspectWorkspacePath("other task workspace", path);
       if (
         containsPath(ctx.worktreeRealPath, physical) ||
         (other.workspace.mode === "dir" &&

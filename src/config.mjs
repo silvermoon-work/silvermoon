@@ -267,7 +267,7 @@ export function resolveStorage({
 export function inspectStoragePath(
   field,
   path,
-  { write = false, noLinksBelow = null } = {},
+  { write = false, noLinksBelow = null, resolvePhysical = realpathSync } = {},
 ) {
   const { root } = parse(path);
   const segments = relative(root, path).split(sep).filter(Boolean);
@@ -275,7 +275,7 @@ export function inspectStoragePath(
   let physical;
   let exists = true;
   try {
-    physical = realpathSync(root);
+    physical = resolvePhysical(root);
     for (const segment of segments) {
       const parent = current;
       current = join(current, segment);
@@ -308,7 +308,7 @@ export function inspectStoragePath(
       }
       if (stat.isSymbolicLink()) {
         try {
-          physical = realpathSync(current);
+          physical = resolvePhysical(current);
           stat = lstatSync(physical);
         } catch (cause) {
           throw storageError(
@@ -320,7 +320,7 @@ export function inspectStoragePath(
           );
         }
       } else {
-        physical = realpathSync(current);
+        physical = resolvePhysical(current);
       }
       if (!stat.isDirectory()) {
         throw Object.assign(new Error(`not a directory: ${current}`), {
@@ -330,7 +330,7 @@ export function inspectStoragePath(
     }
     if (exists) {
       accessSync(path, constants.X_OK | (write ? constants.W_OK : 0));
-      physical = realpathSync(path);
+      physical = resolvePhysical(path);
     }
     return { physical, exists };
   } catch (cause) {

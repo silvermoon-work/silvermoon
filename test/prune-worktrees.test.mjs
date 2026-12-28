@@ -421,6 +421,15 @@ test("TC-PRN-11/14/15: final check, Git failures, and durable recovery do not re
   });
   assert.equal(failedRemove.status, "failed");
   assert.equal(phase(f), "removing");
+  if (process.platform === "win32") {
+    writeFileSync(
+      f.meta,
+      JSON.stringify({
+        ...record(f),
+        worktreeRealPath: realpathSync(f.target),
+      }),
+    );
+  }
   const interrupted = f.prune([], {
     preload: fault({ writePhase: "prunePending" }),
   });
