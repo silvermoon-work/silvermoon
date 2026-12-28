@@ -139,6 +139,8 @@ test("legacy disk prefixes cannot be hidden by a valid snapshot or restored from
       return manifest;
     },
   );
+  const residual = `${current}.tmp-cutover`;
+  writeFileSync(residual, "PRIVATE-CUTOVER");
   for (const [caseId, index, type, version, diagnostic] of [
     ["vone", 0, "project.initialized", 1, "1"],
     ["missing", 0, "project.initialized", undefined, "missing"],
@@ -174,6 +176,7 @@ test("legacy disk prefixes cannot be hidden by a valid snapshot or restored from
     );
     assert.equal(readFileSync(current, "utf8"), bytes);
     assert.deepEqual(readFileSync(snapshot), snapshotBytes);
+    assert.equal(readFileSync(residual, "utf8"), "PRIVATE-CUTOVER");
     writeFileSync(getCurrentSegmentPath(extracted), bytes);
     const archive = join(root, `${caseId}.tar.gz`);
     await writeArchive(archive, extracted, {

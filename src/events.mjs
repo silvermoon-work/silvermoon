@@ -910,7 +910,6 @@ export async function transact(
     withExclusiveLock(
       lockPath,
       async () => {
-        cleanupResidualTempFiles(ledgerDir);
         const state = loadLedgerState(ledgerDir, {
           useSnapshot: !migrateWaits,
         });
@@ -920,6 +919,7 @@ export async function transact(
             "This ledger uses legacy waits. Stop writers and run migrate-dependencies --dry-run first.",
           );
         }
+        cleanupResidualTempFiles(ledgerDir);
         const outcome = await fn(state);
         const pending = Array.isArray(outcome?.events) ? outcome.events : [];
         if (
