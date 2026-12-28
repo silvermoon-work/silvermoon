@@ -181,6 +181,7 @@ Master Commands:
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--tags <tag>]...
     tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+                        Master only; any task status, including completed and closed.
     set-task-deps       --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
     migrate-dependencies (--dry-run | --expected-seq <seq>) [--json]

@@ -29,6 +29,7 @@ import {
   getLatestSeq,
   initProject,
   pauseRunner,
+  tagTask,
 } from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
 import { withExclusiveLock } from "../src/events.mjs";
@@ -1059,6 +1060,80 @@ test("v2 emits a project gate notice when another task closes the prerequisite",
     [["dependency", "3"]],
   );
   assert.ok(!JSON.stringify(after).includes("PRIVATE-CLOSURE"));
+});
+
+test("v2 publishes terminal tag edits in SSE and the status snapshot", async (t) => {
+  const f = fixture(t);
+  const slug = "terminal-tags";
+  const { ledgerDir, current } = await f.project(slug);
+  appendFileSync(
+    current,
+    eventRow(2, "task.created", boardTask(1)) +
+      eventRow(3, "task.closed", {
+        taskId: "1",
+        resolution: "obsolete",
+        targetTaskId: null,
+        reason: "Retired",
+      }) +
+      eventRow(4, "task.created", {
+        ...boardTask(2),
+        towerSpec: { stages: [{ ...boardStage, approvers: [] }] },
+      }) +
+      eventRow(5, "stage.proposed", { taskId: "2", stageId: "design" }, "arch"),
+  );
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  const get = () => query(address, statusPath(slug));
+  const before = await get();
+  assert.equal(before.status, 200);
+  assert.deepEqual(before.body.tags, ["api"]);
+  const updates = [];
+  for (const [taskId, status] of [
+    ["1", "closed"],
+    ["2", "completed"],
+  ]) {
+    assert.equal(
+      before.body.tasks.find(({ id }) => id === taskId).status,
+      status,
+    );
+    updates.push(
+      await tagTask({
+        ledgerDir,
+        taskId,
+        add: ["archive"],
+        remove: ["api"],
+      }),
+    );
+  }
+  await until(
+    () => payloads(client, "ledger").length === 2,
+    "terminal tag updates delivered",
+  );
+  const after = await get();
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.body.tags, ["archive"]);
+  assert.deepEqual(
+    after.body.tasks,
+    before.body.tasks.map((task) => ({ ...task, tags: ["archive"] })),
+  );
+  const recent = after.body.recentEvents.slice(-2);
+  assert.deepEqual(
+    recent.map(({ seq, type, taskId }) => ({ seq, type, taskId })),
+    updates.map(({ seq, taskId }) => ({
+      seq,
+      type: "task.tags.updated",
+      taskId,
+    })),
+  );
+  assert.deepEqual(
+    payloads(client, "ledger"),
+    recent.map((event) => ({
+      slug,
+      seq: event.seq,
+      historyId: after.body.historyId,
+      event,
+    })),
+  );
 });
 
 test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging share one event projection", async (t) => {

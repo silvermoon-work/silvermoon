@@ -135,7 +135,13 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `task.priority.set` 的事件摘要包含改级任务的 `taskId`，`stageId` 为 `null`，
 不含优先级值；收到 SSE `ledger` 通知后重读快照。
 早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
-项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
+项目 `tags` 是所有任务当前标签的升序并集，包含 `completed` 和 `closed` 任务。
+仅 Master 可用 `tag-task` 为任意状态的任务增删标签；同时使用 `--add` 与
+`--remove` 可替换标签，逐项移除现有标签可清空。更新不改变生命周期或交付记录。
+收到 `task.tags.updated` 的 SSE `ledger` 通知后重读快照；不再被任何任务使用的
+标签会从项目 `tags` 中消失。
+
+阶段按塔顺序，
 状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
 无有效提案时，对应字段为 `null`。阶段进度只计有效 `approved`，分母排除跳过项，
 零分母不显示为已完成。

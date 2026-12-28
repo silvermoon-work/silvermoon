@@ -945,6 +945,110 @@ test("Terminal wait keeps a completed transition even if reopened in the same ba
   );
 });
 
+test("Terminal tag edits reach CLI views and tag waits without a new terminal transition", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const closed = await f.add("Closed", { tags: ["old"] });
+  const completed = await f.add("Completed", {
+    tags: ["old"],
+    activate: true,
+    towerJson: tower(),
+  });
+  await closeTask({
+    ledgerDir: f.ledger,
+    taskId: closed.id,
+    resolution: `duplicate-to:${completed.id}`,
+    reason: "Duplicate",
+  });
+  await makeProposal(f)(completed.id);
+  const head = loadLedgerState(f.ledger).latestSeq;
+  for (const { id } of [closed, completed]) {
+    const args = [
+      "tag-task",
+      "--task",
+      id,
+      "--add",
+      "archive",
+      "--remove",
+      "old",
+    ];
+    assert.notEqual(f.raw("worker", "--as", "dev", ...args).status, 0);
+  }
+  assert.equal(loadLedgerState(f.ledger).latestSeq, head);
+  for (const [task, status] of [
+    [closed, "closed"],
+    [completed, "completed"],
+  ]) {
+    assert.deepEqual(
+      f.cli(
+        "tag-task",
+        "--task",
+        task.id,
+        "--add",
+        "archive",
+        "--remove",
+        "old",
+      ).tags,
+      ["archive"],
+    );
+    const { task: shown } = f.cli("show-task", "--task", task.id);
+    assert.equal(shown.status, status);
+    assert.deepEqual(shown.tags, ["archive"]);
+  }
+  assert.deepEqual(f.cli("list-tags").tags, [{ tag: "archive", count: 2 }]);
+  const expected = [
+    [closed.id, ["archive"]],
+    [completed.id, ["archive"]],
+  ];
+  const pairs = ({ tasks }) => tasks.map(({ id, tags }) => [id, tags]).sort();
+  for (const [command, ...flags] of [
+    ["list-tasks"],
+    ["show-status", "--adapter", "copilot"],
+  ]) {
+    assert.deepEqual(pairs(f.cli(command, ...flags)), expected);
+    assert.deepEqual(pairs(f.cli(command, ...flags, "--tag", "old")), []);
+    assert.deepEqual(
+      pairs(f.cli(command, ...flags, "--tag", "archive")),
+      expected,
+    );
+  }
+  const wait = (tag, on) =>
+    f.cli(
+      "wait-event",
+      "--tag",
+      tag,
+      "--on",
+      on,
+      "--after-seq",
+      String(head),
+      "--timeout-ms",
+      "5",
+    );
+  assert.deepEqual(
+    wait("old", "task-change")
+      .tasks.map(({ id, changes }) => [id, changes])
+      .sort(),
+    [
+      [closed.id, ["left"]],
+      [completed.id, ["left"]],
+    ],
+  );
+  const entered = wait("archive", "task-change");
+  assert.deepEqual(
+    entered.tasks.map(({ id, inScope, status, changes }) => [
+      id,
+      inScope,
+      status,
+      changes,
+    ]),
+    [
+      [closed.id, true, "closed", ["entered"]],
+      [completed.id, true, "completed", ["entered"]],
+    ],
+  );
+  assert.equal(wait("archive", "task-terminal").outcome, "timeout");
+});
+
 test("Task-change observes indirect unblocking from an out-of-scope prerequisite", async (t) => {
   const f = await fixture(t);
   await f.setupModel();
@@ -1212,6 +1316,7 @@ test("Built CLI follows the Skill workflow, discovers counts and keeps Worker ta
   for (const token of [
     "runner-status",
     "tag-task",
+    "Master only; any task status, including completed and closed.",
     "list-tags",
     "--tags",
     "--tag ",
