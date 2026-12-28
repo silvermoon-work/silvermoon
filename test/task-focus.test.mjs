@@ -31,6 +31,7 @@ import {
   readEvents,
   setRoleModel,
   setTaskDeps,
+  stageBasis,
   waitForSelection,
   withExclusiveLock,
 } from "../lib/core.mjs";
@@ -1084,12 +1085,20 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
     }
   }
   assert.deepEqual(ids(batch), [gate.id, complete.id]);
+  const completedState = loadLedgerState(f.ledger);
   assert.deepEqual(batch.tasks[1], {
     id: complete.id,
     inScope: true,
     status: "completed",
     stageId: null,
     stageStatus: null,
+    basisCid: stageBasis(
+      completedState._raw,
+      completedState.tasks.get(complete.id),
+      0,
+    ),
+    mechanical: { state: "unconfigured", attemptSeq: null },
+    proposalSource: "llm",
     changes: [],
     lastChangeSeq: null,
     terminalSeq: terminal.proposalId,
