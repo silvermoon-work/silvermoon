@@ -2520,17 +2520,17 @@ export function applyEventToRawState(rawState, ev) {
         "Task dependencies must reference another task; stage order already defines internal waits.",
       );
     }
-    if (
-      [
-        "task.stage.inserted",
-        "task.stage.updated",
-        "task.tower.configured",
-      ].includes(ev.type)
-    ) {
-      const stages = rawState.tasks.get(changedId)?.tower?.stages;
-      if (stages?.some((s) => s.mechanicalProposer))
-        validateMechanicalPredecessors(stages);
-    }
+  }
+  if (
+    [
+      "task.stage.inserted",
+      "task.stage.updated",
+      "task.tower.configured",
+    ].includes(ev.type)
+  ) {
+    const stages = rawState.tasks.get(changedId)?.tower?.stages;
+    if (stages?.some((s) => s.mechanicalProposer))
+      validateMechanicalPredecessors(stages);
   }
   const terminalChanges = trackMilestones
     ? propagateMilestones(

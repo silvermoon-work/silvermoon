@@ -213,6 +213,8 @@ Master Commands:
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
                         Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
+                        Runs once per basis; recover read-only after writer exit. For handoff,
+                        idempotency, authorization and upgrades: https://github.com/silvermoon-work/silvermoon/blob/main/docs/mechanical-proposer.zh-CN.md
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:

@@ -38,6 +38,7 @@ import {
   writeSnapshot,
 } from "../src/events.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
+import { mechanicalIdentity } from "../src/proposer-state.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
 import { createStatusProjects } from "../src/status-projects.mjs";
 import { digestToken, startStatusServer } from "../src/status-server.mjs";
@@ -227,6 +228,143 @@ function eventRow(
     payload = { ...payload, basisCid: boardBasis(payload.taskId) };
   return `${JSON.stringify({ eventSchemaVersion: 2, seq, type, ts, actor, payload })}\n`;
 }
+
+test("v4 CLI, wait, HTTP and SSE agree on a mechanical fallback without public diagnostics", async (t) => {
+  const f = fixture(t);
+  const slug = "mechanical-observation";
+  const { current, ledgerDir } = await f.project(slug);
+  const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
+  const task = boardTask(1);
+  const stage = (id, fields = {}) => ({
+    id,
+    deliverable: id,
+    proposer: "dev",
+    approvers: [],
+    ...fields,
+  });
+  task.towerSpec.stages = [
+    stage("implementation"),
+    stage("landing", {
+      mechanicalProposer: {
+        cid,
+        bind: {
+          remote: { const: "https://github.com/example/private-target.git" },
+          branch: { const: "main" },
+          candidate: { input: "implementation" },
+        },
+      },
+    }),
+  ];
+  appendFileSync(
+    current,
+    eventRow(2, "mechanical.enabled", { version: 1 }) +
+      eventRow(3, "task.created", task),
+  );
+  const before = loadLedgerState(ledgerDir);
+  appendFileSync(
+    current,
+    eventRow(
+      4,
+      "stage.proposed",
+      {
+        taskId: "1",
+        stageId: "implementation",
+        source: "llm",
+        basisCid: stageBasis(before._raw, before.tasks.get("1"), 0),
+        artifactCid: cid,
+      },
+      "dev",
+    ),
+  );
+  const state = loadLedgerState(ledgerDir);
+  const identity = mechanicalIdentity(state._raw, state.tasks.get("1"), 1);
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  const status = async () => (await query(address, statusPath(slug))).body;
+  assert.equal((await query(address, "/api/health")).body.protocolVersion, 4);
+  assert.equal((await status()).tasks[0].stages[1].mechanical.state, "ready");
+  appendFileSync(current, eventRow(5, "mechanical.started", identity));
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 5),
+    "mechanical start streamed",
+  );
+  assert.equal((await status()).tasks[0].stages[1].mechanical.state, "running");
+  const candidate = "6".repeat(40);
+  appendFileSync(
+    current,
+    eventRow(6, "mechanical.finished", {
+      ...identity,
+      attemptSeq: 5,
+      outcome: "fallback",
+      code: "merge-conflict",
+      diagnostic: {
+        code: "merge-conflict",
+        step: "prepare",
+        observed: { candidate, writeState: "none" },
+      },
+    }),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 6),
+    "mechanical fallback streamed",
+  );
+  const runJson = async (...args) =>
+    JSON.parse(
+      (
+        await run(
+          process.execPath,
+          [cli, ...args, "--project", slug, "--json"],
+          { env: f.env },
+        )
+      ).stdout,
+    );
+  const shown = await runJson("show-task", "--task", "1");
+  const waited = await runJson(
+    "wait-event",
+    "--task",
+    "1",
+    "--on",
+    "task-change",
+    "--after-seq",
+    "5",
+    "--timeout-ms",
+    "50",
+  );
+  const snapshot = await status();
+  const history = (await query(address, `${historyPath(slug)}?afterSeq=5`))
+    .body;
+  const streamed = payloads(client, "ledger").find(
+    ({ seq }) => seq === 6,
+  ).event;
+  const projection = ({ basisCid, mechanical, proposalSource }) => ({
+    basisCid,
+    mechanical,
+    proposalSource,
+  });
+  assert.deepEqual(
+    projection(waited.tasks[0]),
+    projection(snapshot.tasks[0].stages[1]),
+  );
+  assert.deepEqual(
+    projection(shown.task.stages[1]),
+    projection(waited.tasks[0]),
+  );
+  assert.equal(waited.tasks[0].lastChangeSeq, 6);
+  assert.deepEqual(waited.tasks[0].changes, ["mechanical"]);
+  assert.equal(streamed.basisCid, identity.basisCid);
+  assert.equal(streamed.attemptSeq, 5);
+  assert.equal(streamed.outcome, "fallback");
+  assert.deepEqual(history.events, [streamed]);
+  assert.deepEqual(snapshot.recentEvents.at(-1), streamed);
+  assert.equal(
+    shown.task.stages[1].mechanicalHandoff.diagnostic.observed.candidate,
+    candidate,
+  );
+  assert.doesNotMatch(
+    JSON.stringify({ snapshot, history, streamed, waited }),
+    /private-target|66666666|diagnostic.*candidate/u,
+  );
+});
 
 const boardStage = {
   id: "design",

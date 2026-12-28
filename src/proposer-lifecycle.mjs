@@ -24,6 +24,7 @@ import {
   mechanicalMode,
   validDiagnostic,
 } from "./proposer-state.mjs";
+import { proposerWriteFence } from "./proposer-write-fence.mjs";
 import { inspectRunner } from "./runner-status.mjs";
 import { currentStop, stageBasis, stageDirectives } from "./stage-basis.mjs";
 import {
@@ -307,6 +308,12 @@ export async function runMechanicalJob(
     };
     if (!result) {
       try {
+        const fence = proposerWriteFence(
+          ledger,
+          target.remote.replace(/^(https:\/\/github\.com\/.+)\.git$/u, "$1"),
+          attemptSeq,
+        );
+        const recoveredWriteState = fence.observe();
         if (packet.mode === "revalidate") {
           result = fallback("previous-attempt", "recovery");
         } else if (
@@ -325,11 +332,15 @@ export async function runMechanicalJob(
             signal,
             mode: packet.mode,
             githubToken,
+            fence,
+            recoveredWriteState:
+              packet.mode === "observe" ? recoveredWriteState : "none",
             beforeWrite: async () => {
               if (packet.mode !== "execute") throw authorizationChanged();
               await reauthorize(signal);
             },
           });
+          fence.observe();
         }
       } catch (error) {
         stop.signal.throwIfAborted();
@@ -338,9 +349,11 @@ export async function runMechanicalJob(
         result =
           error.code === "MECHANICAL_AUTHORIZATION"
             ? denied("authorization-changed")
-            : deadline.aborted
-              ? fallback("ci-timeout", "checks", { writeState: "unknown" })
-              : denied("mechanical-internal");
+            : error.code === "MECHANICAL_WRITE_UNCONFIRMED"
+              ? denied("write-unconfirmed")
+              : deadline.aborted
+                ? fallback("ci-timeout", "checks", { writeState: "unknown" })
+                : denied("mechanical-internal");
       }
     }
     const checkedResult =

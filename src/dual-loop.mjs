@@ -20,6 +20,7 @@ import {
   mechanicalHandoff,
   mechanicalIdentity,
   mechanicalMode,
+  mechanicalProjection,
 } from "./proposer-state.mjs";
 import { currentStop, stageBasis } from "./stage-basis.mjs";
 import { taskPriorityRank } from "./task-priority.mjs";
@@ -619,12 +620,19 @@ export async function computeNextAction(
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
+    const projection = mechanicalProjection(
+      state._raw,
+      task,
+      stageIdx,
+      stageStatus,
+    );
     const mechanical = entries.find(
       ({ action }) => action === "mechanical-propose",
     );
     if (mechanical) {
       parallelizable.push({
         ...mechanicalIdentity(state._raw, task, stageIdx),
+        ...projection,
         ...mechanical,
         dispatchId: `mech_${randomUUID()}`,
         workspace: resolveWorkspaceRuntime(ledgerDir, task, {
@@ -640,7 +648,7 @@ export async function computeNextAction(
         action: "check",
         taskId: task.id,
         stageId: stage.stageId,
-        basisCid: stageBasis(state._raw, task, stageIdx),
+        ...projection,
         dispatchId: `dsp_${randomUUID()}`,
         expectedProposalId: stage.currentProposalId,
         dispatchEpoch: task.dispatchEpoch,
@@ -759,7 +767,7 @@ export async function computeNextAction(
                   r.decision === "rejected",
               )?.reason ?? null)
             : null;
-      const basisCid = stageBasis(state._raw, task, stageIdx);
+      const { basisCid } = projection;
       const handoff =
         action === "propose" ? mechanicalHandoff(task, stage, basisCid) : null;
 
@@ -798,7 +806,7 @@ export async function computeNextAction(
             state._raw.consensusHistory,
           ),
           workspaceRevision: task.workspaceRevision,
-          basisCid,
+          ...projection,
           ...(handoff && { mechanicalHandoff: handoff }),
           ...getDirectiveDispatchState(state, task.id, role, stage.stageId),
           wikiCid: bindingOverrides?.wikiCid ?? state.wiki?.cid ?? null,

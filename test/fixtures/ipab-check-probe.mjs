@@ -35,6 +35,9 @@ import {
 } from "../../src/ipab-store.mjs";
 import { writeBundleManifest } from "../../src/bundle.mjs";
 import {
+  addDirective,
+  approveStage,
+  closeTask,
   createTask,
   importPreset,
   initProject,
@@ -53,6 +56,7 @@ import {
 import { resolveObject } from "../../src/objects.mjs";
 import { archiveProject, restoreProject } from "../../src/project-archive.mjs";
 import { resolveStorage } from "../../src/config.mjs";
+import { currentStop } from "../../src/stage-basis.mjs";
 import { deriveStageStatus } from "../../src/tower.mjs";
 import { assertWorktreeIdle } from "../../src/workspace.mjs";
 
@@ -138,10 +142,12 @@ async function proveMechanicalLanding() {
   const home = join(root, "mechanical-home");
   const ledgerDir = join(home, "projects", project);
   const launched = join(root, "adapter-launched");
+  const handoffs = join(root, "adapter-handoffs");
   const shims = join(root, "shims");
   const barrier = join(root, "push-barrier");
   const paused = join(root, "push-paused");
   const done = join(root, "push-exited");
+  const release = join(root, "push-release");
   const pushes = join(root, "push-count");
   await Promise.all([mkdir(work), mkdir(draft), mkdir(home), mkdir(shims)]);
   const git = (...args) =>
@@ -170,10 +176,38 @@ async function proveMechanicalLanding() {
   git("commit", "--allow-empty", "-m", "Unreviewed worktree HEAD");
   await writeFile(join(draft, "index.md"), "Reviewed implementation.");
   await writeFile(join(draft, "candidate.json"), JSON.stringify({ sha }));
-  const script = join(root, "unexpected-adapter.mjs");
+  const script = join(root, "mechanical-probe-adapter.mjs");
   await writeFile(
     script,
-    `import {writeFileSync} from "node:fs"; writeFileSync(${JSON.stringify(launched)}, "unexpected");`,
+    `import assert from "node:assert/strict";
+    import {execFileSync} from "node:child_process";
+    import {appendFileSync, copyFileSync, readFileSync} from "node:fs";
+    import {join} from "node:path";
+    const pkt = JSON.parse(readFileSync(0, "utf8"));
+    const { mechanicalHandoff, dispatchId, session, taskId, stageId, rejectionReason } = pkt;
+    const state = session.mode === "resume" ? "resumed" : "created";
+    appendFileSync(4, JSON.stringify({
+      v: 1, dispatchId, kind: "session", state,
+      sessionId: session.sessionId ?? "test-mechanical-handoff-" + taskId,
+    }) + "\\n");
+    const worker = (command, args, input) => JSON.parse(execFileSync(process.execPath, [
+      ${JSON.stringify(join(repo, "bin", "silvermoon.mjs"))}, "worker", "--as", "dev",
+      command, "--task", taskId, "--stage", stageId, ...args, "--json",
+    ], { encoding: "utf8", input }));
+    if (stageId === "implementation") {
+      const { deliverableDir } = worker("prepare-draft", []);
+      for (const name of ["index.md", "candidate.json"])
+        copyFileSync(join(${JSON.stringify(draft)}, name), join(deliverableDir, name));
+      worker("propose-stage", ["--from", deliverableDir]);
+    } else if (mechanicalHandoff.code === "interrupted") {
+      assert.equal(mechanicalHandoff.diagnostic.observed.writeState, "unknown");
+      appendFileSync(${JSON.stringify(launched)}, session.mode + "\\n");
+    } else {
+      if (mechanicalHandoff.code === "proposal-returned") assert.match(rejectionReason, /deliverable\\.candidate/u);
+      if (mechanicalHandoff.code === "judgment-required") assert.match(JSON.stringify(pkt.activeDirectives), /fixture directive/u);
+      appendFileSync(${JSON.stringify(handoffs)}, JSON.stringify({ taskId, mode: session.mode, code: mechanicalHandoff.code, attemptSeq: mechanicalHandoff.attemptSeq }) + "\\n");
+      worker("andon", ["--reason", "-"], "Fixture operator judgment required");
+    }`,
   );
   await writeFile(
     join(shims, "git"),
@@ -183,21 +217,27 @@ async function proveMechanicalLanding() {
     const args = process.argv.slice(2);
     const env = { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} };
     const attempt = args.includes("push") && args.includes(${JSON.stringify(remote)});
-    const run = () => spawnSync("git", args, { env, stdio: "inherit" }).status ?? 1;
-    if (!attempt) process.exit(run());
-    appendFileSync(${JSON.stringify(pushes)}, "push\\n");
+    const run = (stdio = "inherit") => spawnSync("git", args, { env, stdio }).status ?? 1;
     const barrier = ${JSON.stringify(barrier)};
-    if (!existsSync(barrier)) process.exit(run());
-    const phase = readFileSync(barrier, "utf8");
+    const phase = existsSync(barrier) ? readFileSync(barrier, "utf8") : null;
+    if (attempt) appendFileSync(${JSON.stringify(pushes)}, "push\\n");
+    const observe = ["observe", "revoke"].includes(phase) && args.includes("ls-remote") && args.includes(${JSON.stringify(remote)});
+    if (!(observe || (attempt && phase))) process.exit(run());
     if (phase === "after" && run() !== 0) process.exit(1);
     const parent = process.ppid;
-    writeFileSync(${JSON.stringify(paused)}, phase);
+    writeFileSync(${JSON.stringify(paused)}, String(process.pid));
     const wait = setInterval(() => {
+      if (phase === "revoke") {
+        if (existsSync(${JSON.stringify(release)})) process.exit(run());
+        return;
+      }
       if (process.ppid === parent) return;
+      if (phase === "live" && !existsSync(${JSON.stringify(release)})) return;
       clearInterval(wait);
+      if (phase === "live" && run("ignore") !== 0) process.exit(1);
       writeFileSync(${JSON.stringify(done)}, phase);
     }, 20);
-    setTimeout(() => process.exit(1), 15000).unref();
+    setTimeout(() => process.exit(1), phase === "live" ? 90000 : 15000).unref();
   `,
     { mode: 0o700 },
   );
@@ -205,7 +245,11 @@ async function proveMechanicalLanding() {
     join(home, "config.json"),
     JSON.stringify({
       adapters: {
-        mechanicalProbe: { executable: process.execPath, args: [script] },
+        mechanicalProbe: {
+          executable: process.execPath,
+          args: [script],
+          sessionProtocol: 1,
+        },
       },
     }),
   );
@@ -215,6 +259,19 @@ async function proveMechanicalLanding() {
   const check = await persistIpabObject(
     join(repo, "presets", "software-dev", "checks", "landing"),
   );
+  const mechanicalProposer = {
+    cid: proposer,
+    bind: {
+      remote: { const: remote },
+      branch: { const: "main" },
+      candidate: { input: "implementation" },
+    },
+  };
+  const historyCheck = {
+    key: "history",
+    cid: check,
+    bind: { remote: { const: remote }, branch: { const: "main" } },
+  };
   await cli("trust", "approve", check);
   await initProject({
     ledgerDir,
@@ -226,7 +283,7 @@ async function proveMechanicalLanding() {
     ledgerDir,
     title: "Mechanical landing",
     activate: true,
-    workspace: { mode: "dir", path: work },
+    workspace: { mode: "git-worktree", path: work, baseRef: "main" },
     towerJson: {
       stages: [
         { id: "implementation", proposer: "dev", approvers: [] },
@@ -234,21 +291,8 @@ async function proveMechanicalLanding() {
           id: "landing",
           proposer: "dev",
           approvers: [],
-          checks: [
-            {
-              key: "history",
-              cid: check,
-              bind: { remote: { const: remote }, branch: { const: "main" } },
-            },
-          ],
-          mechanicalProposer: {
-            cid: proposer,
-            bind: {
-              remote: { const: remote },
-              branch: { const: "main" },
-              candidate: { input: "implementation" },
-            },
-          },
+          checks: [historyCheck],
+          mechanicalProposer,
         },
       ],
     },
@@ -267,6 +311,8 @@ async function proveMechanicalLanding() {
       ),
     ),
     SILVERMOON_HOME: home,
+    XDG_STATE_HOME: join(home, "state"),
+    LOCALAPPDATA: join(home, "state"),
     PATH: `${shims}:${process.env.PATH}`,
     SILVERMOON_CHECK_TRUST_ROOT: publicRoot,
     SILVERMOON_CHECK_REMOTES: JSON.stringify([remote]),
@@ -281,7 +327,7 @@ async function proveMechanicalLanding() {
       },
     ]),
   };
-  const launch = () =>
+  const launch = (steps = 2, extra = [], extraEnv = {}) =>
     execute(
       process.execPath,
       [
@@ -292,12 +338,13 @@ async function proveMechanicalLanding() {
         "--adapter",
         "mechanicalProbe",
         "--max-steps",
-        "2",
+        String(steps),
+        ...extra,
         "--json",
       ],
-      { env, timeout: 120_000, windowsHide: true },
+      { env: { ...env, ...extraEnv }, timeout: 120_000, windowsHide: true },
     );
-  const run = async () => JSON.parse((await launch()).stdout);
+  const run = async (steps) => JSON.parse((await launch(steps)).stdout);
   const state = () => loadLedgerState(ledgerDir);
   const task = () => state().tasks.get(id);
   const branch = () => git("--git-dir", remote, "rev-parse", "refs/heads/main");
@@ -308,6 +355,11 @@ async function proveMechanicalLanding() {
       stageId: "landing",
       reason: "Probe recovered basis",
     });
+  const previewSeq = state().latestSeq;
+  await launch(2, ["--dry-run"]);
+  assert.equal(state().latestSeq, previewSeq);
+  assert.equal(existsSync(pushes), false);
+  assert.equal(existsSync(launched), false);
   await run();
   assert.equal(branch(), base);
   assert.equal(task().andon.kind, "mechanical-governance");
@@ -319,6 +371,30 @@ async function proveMechanicalLanding() {
     );
   const writes = async () =>
     (await readFile(pushes, "utf8")).trim().split("\n").length;
+  async function awaitPause(pending) {
+    while (
+      !existsSync(paused) &&
+      pending.child.exitCode === null &&
+      pending.child.signalCode === null
+    )
+      await setTimeout(50);
+    assert.ok(existsSync(paused), "Runner did not reach isolated Git boundary");
+  }
+  async function awaitWriterExit(phase) {
+    const pid = Number(await readFile(paused, "utf8"));
+    for (let i = 0; i < 200; i++) {
+      try {
+        process.kill(-pid, 0);
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+        assert.equal(await readFile(done, "utf8"), phase);
+        await rm(barrier);
+        return;
+      }
+      await setTimeout(25);
+    }
+    assert.fail(`Isolated ${phase} Git writer did not exit`);
+  }
   async function interrupt(phase) {
     await writeFile(barrier, phase);
     await rm(paused, { force: true });
@@ -326,26 +402,55 @@ async function proveMechanicalLanding() {
     const pending = launch();
     const killed = assert.rejects(pending, { signal: "SIGTERM" });
     void killed.catch(() => {});
-    while (
-      !existsSync(paused) &&
-      pending.child.exitCode === null &&
-      pending.child.signalCode === null
-    )
-      await setTimeout(50);
-    assert.ok(
-      existsSync(paused),
-      "Runner did not reach isolated push boundary",
-    );
+    await awaitPause(pending);
     assert.equal(pending.child.kill(), true);
     await killed;
-    for (let i = 0; i < 200 && !existsSync(done); i++) await setTimeout(25);
-    assert.equal(await readFile(done, "utf8"), phase);
-    await rm(barrier);
+    if (phase !== "live") await awaitWriterExit(phase);
     return begins().at(-1);
   }
   await retry();
+  const beforeStart = state().latestSeq;
+  await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
+    const pending = launch();
+    const killed = assert.rejects(pending, { signal: "SIGTERM" });
+    void killed.catch(() => {});
+    while (
+      !existsSync(join(ledgerDir, ".runner.lock")) &&
+      pending.child.exitCode === null &&
+      pending.child.signalCode === null
+    )
+      await setTimeout(25);
+    assert.ok(existsSync(join(ledgerDir, ".runner.lock")));
+    assert.equal(state().latestSeq, beforeStart);
+    assert.equal(existsSync(pushes), false);
+    assert.equal(pending.child.kill(), true);
+    await killed;
+  });
+  assert.equal(state().latestSeq, beforeStart);
+  await writeFile(barrier, "revoke");
+  const revoking = launch();
+  void revoking.catch(() => {});
+  await awaitPause(revoking);
+  await cli("trust", "revoke", proposer);
+  await writeFile(release, "continue");
+  await revoking;
+  const revoked = begins().at(-1);
+  assert.equal(
+    task().mechanicalAttempts[revoked.payload.basisCid].code,
+    "authorization-changed",
+  );
+  assert.equal(existsSync(pushes), false);
+  await Promise.all([rm(barrier), rm(paused), rm(release)]);
+  await cli("trust", "approve", proposer);
+  await retry();
   const before = await interrupt("before");
   assert.equal(branch(), base);
+  assert.equal((await interrupt("observe")).seq, before.seq);
+  assert.equal(await writes(), 1);
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].outcome,
+    undefined,
+  );
   await run();
   assert.equal(branch(), base);
   assert.equal(await writes(), 1);
@@ -354,6 +459,28 @@ async function proveMechanicalLanding() {
     task().mechanicalAttempts[before.payload.basisCid].code,
     "interrupted",
   );
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].diagnostic.observed
+      .writeState,
+    "unknown",
+  );
+  assert.equal(existsSync(launched), false);
+  await setRoleModel({
+    ledgerDir,
+    harness: "mechanicalProbe",
+    role: "dev",
+    model: "fixture",
+  });
+  await run();
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
+  assert.equal(currentStop(state()._raw, task(), 1).kind, "dispatch-stalled");
+  assert.equal(
+    readEventsAfter(ledgerDir, 0).filter(
+      ({ type }) => type === "stage.dispatch.failed",
+    ).length,
+    2,
+  );
+  assert.equal(await writes(), 1);
   await retry();
   const after = await interrupt("after");
   assert.equal(branch(), sha);
@@ -385,9 +512,46 @@ async function proveMechanicalLanding() {
   assert.equal(recovered.check.decision, "PASS");
   assert.equal(await writes(), 2);
   assert.equal(branch(), sha);
-  assert.equal(existsSync(launched), false);
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
+  git("--git-dir", remote, "update-ref", "refs/heads/main", base, sha);
+  await retry();
+  const live = await interrupt("live");
+  assert.equal(branch(), base);
+  await run();
+  const stopped = task().mechanicalAttempts[live.payload.basisCid];
+  assert.equal(stopped.outcome, "blocked");
+  assert.equal(stopped.code, "write-unconfirmed");
+  assert.equal(existsSync(done), false);
+  assert.equal(branch(), base);
+  assert.equal(await writes(), 3);
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
   const storage = resolveStorage({ env });
   const file = join(root, "mechanical.tar.gz");
+  await assert.rejects(
+    archiveProject({ storage, project, out: file, keepSource: true }),
+    {
+      code: "RUNNER_UNCERTAIN",
+    },
+  );
+  await writeFile(release, "continue");
+  await awaitWriterExit("live");
+  assert.equal(branch(), sha);
+  await retry();
+  await run();
+  assert.equal(task().status, "completed");
+  assert.equal(await writes(), 3);
+  console.log(
+    JSON.stringify({
+      before: before.seq,
+      beforeStart,
+      revoked: revoked.seq,
+      after: after.seq,
+      live: live.seq,
+      blocked: stopped.finishedSeq,
+      writes: await writes(),
+      fallbacks: 2,
+    }),
+  );
   await archiveProject({ storage, project, out: file, keepSource: true });
   await restoreProject({ storage, from: file, slug: "mechanical-restored" });
   const restored = loadLedgerState(
@@ -397,8 +561,183 @@ async function proveMechanicalLanding() {
   await resolveObject(join(home, "projects", "mechanical-restored"), proposer, {
     fresh: true,
   });
+
+  const badCheck = await persistIpabObject(
+    join(repo, "presets", "software-dev", "checks", "deliverable"),
+  );
+  await cli("trust", "approve", badCheck);
+  const newLanding = async (label, checks = [], approvers = []) => {
+    const { id: gateTaskId } = await createTask({
+      ledgerDir,
+      title: `Mechanical ${label}`,
+      activate: true,
+      workspace: { mode: "dir", path: work },
+      towerJson: {
+        stages: [
+          { id: "implementation", proposer: "dev", approvers: [] },
+          {
+            id: "landing",
+            proposer: "dev",
+            approvers,
+            checks,
+            mechanicalProposer,
+          },
+        ],
+      },
+    });
+    return gateTaskId;
+  };
+  for (const [decision, checks, approvers] of [
+    ["no-gate", [], []],
+    ["PASS", [historyCheck], ["user"]],
+    ["FAIL", [{ key: "wrong-files", cid: badCheck, bind: {} }], []],
+    ["ERROR", [historyCheck], []],
+  ]) {
+    const gateTaskId = await newLanding(decision, checks, approvers);
+    await proposeStage({
+      ledgerDir,
+      taskId: gateTaskId,
+      stageId: "implementation",
+      role: "dev",
+      fromDir: draft,
+    });
+    if (decision === "no-gate") {
+      const hook = join(root, "interrupt-view.mjs");
+      const view = join(ledgerDir, "tasks", gateTaskId, "landing");
+      const journal = join(ledgerDir, ".object-views.json");
+      await writeFile(
+        hook,
+        `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const rename = fs.renameSync;
+        fs.renameSync = (src, dest) => {
+          if (dest === ${JSON.stringify(view)} && fs.existsSync(${JSON.stringify(journal)}))
+            process.kill(process.pid, "SIGKILL");
+          return rename(src, dest);
+        };
+        syncBuiltinESMExports();
+      `,
+      );
+      await assert.rejects(
+        launch(1, [], { NODE_OPTIONS: `--import=${hook}` }),
+        { signal: "SIGKILL" },
+      );
+      assert.equal(existsSync(journal), true);
+      assert.equal(existsSync(join(view, "evidence.json")), false);
+      const committedSeq = state().latestSeq;
+      assert.equal(state().tasks.get(gateTaskId).status, "completed");
+      await run(1);
+      assert.equal(state().latestSeq, committedSeq);
+      assert.equal(existsSync(journal), false);
+      assert.equal(existsSync(join(view, "evidence.json")), true);
+    } else await run(1);
+    const stage = () => state().tasks.get(gateTaskId).tower.stages[1];
+    const proposed = stage().proposals.at(-1);
+    assert.equal(proposed.source, "mechanical");
+    if (decision === "no-gate") {
+      assert.equal(stage().currentConsensusId, proposed.proposalId);
+    } else {
+      assert.equal(stage().currentConsensusId, null);
+      if (decision === "ERROR") await cli("trust", "revoke", check);
+      await run(1);
+      const task = state().tasks.get(gateTaskId);
+      assert.equal(stage().proposals.at(-1).check.decision, decision);
+      assert.equal(stage().currentConsensusId, null);
+      if (decision === "PASS") {
+        await approveStage({
+          ledgerDir,
+          taskId: gateTaskId,
+          stageId: "landing",
+          approver: "user",
+          actor: "silvermoon",
+          proposalId: proposed.proposalId,
+          confirmation: "Isolated fixture human gate",
+        });
+        assert.ok(stage().currentConsensusId > proposed.proposalId);
+      } else {
+        assert.equal(
+          deriveStageStatus(task, 1),
+          decision === "FAIL" ? "rejected" : "blocked",
+        );
+        if (decision === "ERROR")
+          assert.equal(task.andon.kind, "execution-error");
+        else {
+          await run(1);
+          assert.equal(state().tasks.get(gateTaskId).andon.kind, "reported");
+        }
+        await closeTask({
+          ledgerDir,
+          taskId: gateTaskId,
+          resolution: "wont-fix",
+          reason: "End negative fixture case",
+        });
+      }
+    }
+    console.log(
+      JSON.stringify({
+        decision,
+        taskId: gateTaskId,
+        attemptSeq: proposed.attemptSeq,
+        proposalId: proposed.proposalId,
+        consensusId: stage().currentConsensusId,
+        writes: await writes(),
+      }),
+    );
+  }
+  const directiveTask = await newLanding("directive-resume");
+  await addDirective({
+    ledgerDir,
+    taskId: directiveTask,
+    stageId: "landing",
+    role: "dev",
+    text: "fixture directive",
+  });
+  await run(1); // Creates a valid session by actually proposing implementation.
+  await run(2); // Mechanical fallback, then the same role resumes to raise Andon.
+  assert.equal(state().tasks.get(directiveTask).andon.kind, "reported");
+  git("switch", "--detach", base);
+  await writeFile(join(work, "conflict.txt"), "reviewed\n");
+  git("add", "conflict.txt");
+  git("commit", "-m", "Reviewed conflicting commit");
+  const conflicted = git("rev-parse", "HEAD");
+  git("switch", "--detach", sha);
+  await writeFile(join(work, "conflict.txt"), "remote\n");
+  git("add", "conflict.txt");
+  git("commit", "-m", "Independent conflicting target");
+  const conflictingTip = git("rev-parse", "HEAD");
+  git("push", remote, "HEAD:refs/heads/main");
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: conflicted }),
+  );
+  const conflictTask = await newLanding("conflict-cold");
+  await proposeStage({
+    ledgerDir,
+    taskId: conflictTask,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  await run(2);
+  assert.equal(state().tasks.get(conflictTask).andon.kind, "reported");
+  assert.equal(branch(), conflictingTip);
+  const handoffRecords = (await readFile(handoffs, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(
+    handoffRecords.map(({ code, mode }) => [code, mode]),
+    [
+      ["proposal-returned", "new"],
+      ["judgment-required", "resume"],
+      ["merge-conflict", "new"],
+    ],
+  );
+  console.log(JSON.stringify({ handoffs: handoffRecords }));
+  assert.equal(await writes(), 3);
   console.log(
-    "Real IPAB + Git: distinct CID authorization, process exits before/after remote write, zero repeat writes, frozen FF, independent Check, archive/restore; zero adapter launches.",
+    "Real IPAB + Git: separate CID authorization, pre/post-write recovery, live old writer stop, no overlapping or repeated writes, counted fallback, independent Check and archive/restore.",
   );
 }
 

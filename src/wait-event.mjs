@@ -33,7 +33,6 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
     }
     const stages = (task.tower?.stages ?? []).map((stage, i) => ({
       stageId: stage.stageId,
-      ...mechanicalProjection(raw, task, i, deriveStageStatus(task, i)),
       status: deriveStageStatus(task, i),
       proposal: stage.currentProposalId,
       consensus: stage.currentConsensusId,
@@ -50,11 +49,40 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
     const current = stages.find(
       (s) => s.status !== "skipped" && s.status !== "approved",
     );
+    const projections = stages.map(({ status }, i) =>
+      mechanicalProjection(raw, task, i, status),
+    );
+    const projected =
+      projections[
+        current
+          ? stages.indexOf(current)
+          : stages.findLastIndex((s) => s.status !== "skipped")
+      ];
     tasks.set(task.id, {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
-      progress: selected.has("task-change") ? JSON.stringify(stages) : null,
+      basisCid: projected?.basisCid ?? null,
+      mechanical: projected?.mechanical ?? null,
+      proposalSource: projected?.proposalSource ?? null,
+      progress: selected.has("task-change")
+        ? JSON.stringify(
+            stages.map((stage, i) =>
+              projections[i].mechanical.state === "unconfigured"
+                ? { ...stage, ...projections[i] }
+                : stage,
+            ),
+          )
+        : null,
+      mechanicalProgress: selected.has("task-change")
+        ? JSON.stringify(
+            projections.flatMap((stage, i) =>
+              stage.mechanical.state === "unconfigured"
+                ? []
+                : [{ stageId: stages[i].stageId, ...stage }],
+            ),
+          )
+        : null,
       waits:
         selected.has("task-change") && raw.waitModel === 2
           ? JSON.stringify(taskWaitView(raw, task, { adapter, maxRejections }))
@@ -143,6 +171,8 @@ function updateTaskMatches(previous, next, selected, matches, seq) {
       else {
         if (before.status !== after.status) changes.push("status");
         if (before.progress !== after.progress) changes.push("stage");
+        if (before.mechanicalProgress !== after.mechanicalProgress)
+          changes.push("mechanical");
         if (changes.length === 0 && before.waits !== after.waits)
           changes.push("wait");
       }
@@ -300,6 +330,9 @@ export async function waitForSelection(
               status: task.status,
               stageId: task.stageId,
               stageStatus: task.stageStatus,
+              basisCid: task.basisCid,
+              mechanical: task.mechanical,
+              proposalSource: task.proposalSource,
             }
           : { ...match, inScope: false };
       });

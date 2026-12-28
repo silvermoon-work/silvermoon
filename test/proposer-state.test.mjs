@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +7,7 @@ import "./fixtures/ipab-setup.mjs";
 import { computeNextAction } from "../src/dual-loop.mjs";
 import { startDispatch } from "../src/dispatch-launch.mjs";
 import {
+  getCurrentSegmentPath,
   loadLedgerState,
   readEvents,
   transact,
@@ -25,6 +26,7 @@ import {
   replayStatusEvents,
 } from "../src/status-view.mjs";
 import { reduceEvents } from "../src/tower.mjs";
+import { waitForSelection } from "../src/wait-event.mjs";
 
 const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
 const taskId = "1";
@@ -189,6 +191,22 @@ test("first mechanical attempt is model-free, fenced against concurrent writers 
     mechanicalMode(refresh().task, refresh().stage, start.id.basisCid),
     "observe",
   );
+  const wait = (afterSeq) =>
+    waitForSelection(ledger, {
+      adapter: "copilot",
+      afterSeq,
+      focus: {},
+      on: ["task-change", "need-user"],
+      timeoutMs: 100,
+    });
+  const running = (await wait(begin.seq - 1)).tasks[0];
+  assert.deepEqual(running.changes, ["mechanical"]);
+  assert.equal(running.basisCid, start.id.basisCid);
+  assert.deepEqual(running.mechanical, {
+    state: "running",
+    attemptSeq: begin.seq,
+  });
+  assert.equal(running.proposalSource, null);
   const proposal = { ...start.id, artifactCid: cid, proposer: "dev" };
   await assert.rejects(
     send(event("stage.proposed", { ...proposal, source: "llm" }, "dev")),
@@ -212,7 +230,7 @@ test("first mechanical attempt is model-free, fenced against concurrent writers 
     refresh().task.mechanicalAttempts[start.id.basisCid].proposalId,
     result.events[0].seq,
   );
-  await send(
+  const rejection = await send(
     event("stage.rejected", {
       taskId,
       stageId,
@@ -234,6 +252,50 @@ test("first mechanical attempt is model-free, fenced against concurrent writers 
     mechanicalMode(refresh().task, refresh().stage, start.id.basisCid),
     null,
   );
+  const batch = await wait(begin.seq);
+  assert.ok(
+    batch.gates.every(({ reason }) => reason !== "user-approval"),
+    "approval gate was cleared in the same scan",
+  );
+  assert.equal(batch.tasks[0].mechanical.state, "fallback");
+  assert.equal(batch.tasks[0].proposalSource, "mechanical");
+  const llm = await send(
+    event(
+      "stage.proposed",
+      {
+        taskId,
+        stageId,
+        basisCid: start.id.basisCid,
+        contractRevision: start.id.contractRevision,
+        upstreamConsensusId: start.id.upstreamConsensusId,
+        proposer: "dev",
+        artifactCid: cid,
+        source: "llm",
+        attemptSeq: begin.seq,
+      },
+      "dev",
+    ),
+  );
+  const pending = await wait(rejection.events[0].seq);
+  assert.equal(pending.tasks[0].mechanical.state, "fallback");
+  assert.equal(pending.tasks[0].proposalSource, "llm");
+  await send(
+    event("stage.approved", {
+      taskId,
+      stageId,
+      basisCid: start.id.basisCid,
+      proposalId: llm.events[0].seq,
+      approver: "user",
+      confirmation: "Confirmed",
+    }),
+  );
+  const approved = await wait(llm.events[0].seq);
+  assert.equal(approved.tasks[0].mechanical.state, "fallback");
+  assert.equal(approved.tasks[0].proposalSource, "llm");
+  assert.deepEqual(
+    refresh().stage.proposals.map(({ source }) => source),
+    ["mechanical", "llm"],
+  );
   const rawEvents = readEvents(ledger);
   assert.equal(
     rawEvents.findIndex(({ type }) => type === "mechanical.enabled") + 1,
@@ -254,6 +316,59 @@ test("first mechanical attempt is model-free, fenced against concurrent writers 
     loadLedgerState(ledger, { useSnapshot: false }).tasks,
   );
 });
+
+for (const mutation of ["update", "insert", "skip"]) {
+  test(`invalid mechanical predecessor via ${mutation} fails trial and full/incremental replay`, async (t) => {
+    const { ledger, send } = await setup(t);
+    const inserted = {
+      taskId,
+      index: 1,
+      stage: {
+        id: "intermediate",
+        deliverable: "intermediate",
+        proposer: "dev",
+        approvers: [],
+      },
+    };
+    if (mutation === "update") {
+      await send(
+        event("task.stage.updated", {
+          taskId,
+          stageId,
+          stage: { mechanicalProposer: null },
+        }),
+      );
+      await send(event("task.stage.inserted", inserted));
+    }
+    const bad =
+      mutation === "update"
+        ? event("task.stage.updated", {
+            taskId,
+            stageId,
+            stage: { mechanicalProposer },
+          })
+        : mutation === "insert"
+          ? event("task.stage.inserted", inserted)
+          : event("task.tower.configured", {
+              taskId,
+              skip: ["implementation"],
+            });
+    const state = loadLedgerState(ledger);
+    const events = readEvents(ledger);
+    writeSnapshot(ledger, state._raw);
+    const code = { code: "PROPOSER_BIND_PREDECESSOR" };
+    await assert.rejects(send(bad), code);
+    assert.deepEqual(readEvents(ledger), events);
+    const corrupt = { ...events.at(-1), ...bad, seq: state.latestSeq + 1 };
+    assert.throws(() => reduceEvents([...events, corrupt]), code);
+    await appendFile(
+      getCurrentSegmentPath(ledger),
+      `${JSON.stringify(corrupt)}\n`,
+    );
+    assert.throws(() => loadLedgerState(ledger), code);
+    assert.throws(() => loadLedgerState(ledger, { useSnapshot: false }), code);
+  });
+}
 
 test("fallback diagnostics are bounded; A→B→A revalidates without reviving the handoff", async (t) => {
   const { ledger, send, refresh } = await setup(t);
@@ -344,4 +459,66 @@ test("fallback diagnostics are bounded; A→B→A revalidates without reviving t
     "execute",
   );
   assert.equal(after.task.andon, undefined);
+});
+
+test("new upstream consensus with the same artifact rejects a late result and grants a fresh first attempt", async (t) => {
+  const { send, refresh } = await setup(t);
+  const old = refresh();
+  const started = (await send(event("mechanical.started", old.id))).events[0];
+  const upstreamBasis = stageBasis(old.state._raw, old.task, 0);
+  await send(
+    event("stage.retried", {
+      taskId,
+      stageId: "implementation",
+      previousBasisCid: upstreamBasis,
+      reason: "Reconfirm the same candidate",
+    }),
+  );
+  const next = refresh();
+  await send(
+    event(
+      "stage.proposed",
+      {
+        taskId,
+        stageId: "implementation",
+        source: "llm",
+        proposer: "dev",
+        basisCid: stageBasis(next.state._raw, next.task, 0),
+        contractRevision: 1,
+        upstreamConsensusId: null,
+        artifactCid: cid,
+      },
+      "dev",
+    ),
+  );
+  const current = refresh();
+  assert.notEqual(current.id.upstreamConsensusId, old.id.upstreamConsensusId);
+  assert.notEqual(current.id.basisCid, old.id.basisCid);
+  assert.deepEqual(
+    current.task.tower.stages[0].proposals.map(
+      ({ artifactCid }) => artifactCid,
+    ),
+    [cid, cid],
+  );
+  await send(event("mechanical.started", current.id));
+  await assert.rejects(
+    send(
+      event("mechanical.finished", {
+        ...old.id,
+        attemptSeq: started.seq,
+        outcome: "fallback",
+        code: diagnostic.code,
+        diagnostic,
+      }),
+    ),
+    { code: "MECHANICAL_STALE" },
+  );
+  assert.equal(
+    mechanicalMode(refresh().task, refresh().stage, current.id.basisCid),
+    "observe",
+  );
+  assert.equal(
+    mechanicalHandoff(refresh().task, refresh().stage, current.id.basisCid),
+    null,
+  );
 });

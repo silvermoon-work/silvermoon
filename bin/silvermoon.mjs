@@ -64,7 +64,7 @@ import {
   recommendModel,
   rejectStage as rejectStage2,
   retryStage,
-  repairObjectViews,
+  repairObjectViews as repairObjectViews2,
   resolveAdapter as resolveAdapter2,
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir2,
@@ -662,6 +662,7 @@ function startRunnerUsage(ledgerDir, adapter, evalId) {
 // src/cli/runner.mjs
 import {
   BUILTIN_ADAPTER_NAMES,
+  OBJECT_VIEW_JOURNAL,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   authorizeCheckRelease,
@@ -687,6 +688,7 @@ import {
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
+  repairObjectViews,
   clearActiveDispatch,
   canRetryWorkerDispatch,
   settleWorkerDispatch,
@@ -944,6 +946,10 @@ async function runRunnerCli(argv = process.argv.slice(2), {
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        if (lstatSync3(join3(ledgerDir, OBJECT_VIEW_JOURNAL), {
+          throwIfNoEntry: false
+        }))
+          await repairObjectViews(ledgerDir);
         const sessions = openRunnerSessions({
           ledgerDir,
           storage,
@@ -1049,7 +1055,7 @@ async function runRunnerCli(argv = process.argv.slice(2), {
                 await error.whenThreadExits;
               }
               if (isInternalAction(pkt.action)) {
-                if (pkt.workspace.mode === "git-worktree")
+                if (pkt.action === "check" && pkt.workspace.mode === "git-worktree")
                   clearWorktreeInUse(ledgerDir, pkt);
                 if (error) throw error;
                 dispatches[ordinal] = {
@@ -1415,6 +1421,7 @@ async function runRunnerCli(argv = process.argv.slice(2), {
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
+                  if (pkt.action === "mechanical-propose") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
@@ -2536,6 +2543,8 @@ Master Commands:
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
                         Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
+                        Runs once per basis; recover read-only after writer exit. For handoff,
+                        idempotency, authorization and upgrades: https://github.com/silvermoon-work/silvermoon/blob/main/docs/mechanical-proposer.zh-CN.md
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:
@@ -3140,7 +3149,7 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
         break;
       }
       case "repair-object-views": {
-        await repairObjectViews(getLedger(flags));
+        await repairObjectViews2(getLedger(flags));
         printOutput3(flags, { ok: true });
         break;
       }

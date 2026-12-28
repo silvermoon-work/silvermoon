@@ -165,7 +165,7 @@ function childEnv() {
   };
 }
 
-function git(cwd, args, { signal, alternate, header }) {
+function git(cwd, args, { signal, alternate, header, onSpawn }) {
   signal.throwIfAborted();
   const env = childEnv();
   if (alternate) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternate;
@@ -216,6 +216,13 @@ function git(cwd, args, { signal, alternate, header }) {
         // The process may already be gone; wait for its close event.
       }
     }
+    let fenceError;
+    try {
+      onSpawn?.(child.pid);
+    } catch (error) {
+      fenceError = error;
+      kill();
+    }
     signal.addEventListener("abort", kill, { once: true });
     if (signal.aborted) kill();
     child.stdout.on("data", (chunk) => {
@@ -236,7 +243,8 @@ function git(cwd, args, { signal, alternate, header }) {
     });
     child.on("close", (code) => {
       signal.removeEventListener("abort", kill);
-      if (signal.aborted) reject(signal.reason);
+      if (fenceError) reject(fenceError);
+      else if (signal.aborted) reject(signal.reason);
       else if (failed || code === null)
         reject(new LandingStop("external-unavailable"));
       else {
@@ -441,11 +449,12 @@ function makeHistory(ctx, directory, remote, header) {
     async parents(sha) {
       return (await checked(["show", "-s", "--format=%P", sha])).split(" ");
     },
-    async push(ref, alternate, createOnly) {
+    async push(ref, alternate, expectedTip) {
       await source();
       await checkLocalWritePolicy();
       await ctx.authorizeWrite();
       if (local && localIdentity(remote) !== identity) deny("target-denied");
+      ctx.fence?.start();
       const result = await ctx.runGit(
         directory,
         [
@@ -459,24 +468,33 @@ function makeHistory(ctx, directory, remote, header) {
                 "--receive-pack=git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=false receive-pack",
               ]
             : []),
-          // An empty lease is an absent-ref CAS: it cannot update any existing head.
-          ...(createOnly ? [`--force-with-lease=${ref}:`] : []),
+          // A nonempty lease is used only after proving this exact tip is an
+          // ancestor of the candidate. An empty lease only permits creation.
+          `--force-with-lease=${ref}:${expectedTip}`,
           "--",
           remote,
           `${ctx.candidate}:${ref}`,
         ],
-        { alternate, header },
+        { alternate, header, onSpawn: local ? ctx.fence?.spawned : undefined },
       );
+      if (
+        (!local || process.platform === "win32") &&
+        (result.code === 0 || result.permission || result.rejected)
+      )
+        ctx.fence?.settled();
       checkTransportPermission(result);
       if (/\t\[remote rejected\]/mu.test(result.text)) deny("policy-denied");
+      if (/\[rejected\] \(stale info\)/mu.test(result.text))
+        stop("judgment-required");
       if (result.code !== 0) return null;
       const observed = result.text
         .split("\n")
         .find(
           (line) =>
             line.startsWith(`=\t${ctx.candidate}:${ref}\t`) ||
-            line.startsWith(` \t${ctx.candidate}:${ref}\t`) ||
-            line.startsWith(`*\t${ctx.candidate}:${ref}\t`),
+            line.startsWith(
+              `${expectedTip ? " " : "*"}\t${ctx.candidate}:${ref}\t`,
+            ),
         );
       if (!observed) invalidObservation();
       return observed[0] === "=" ? "already-present" : "updated";
@@ -527,6 +545,7 @@ function makeGitHub(ctx, target, owner, repo, token, fetch) {
     const write = method !== "GET";
     if (write) await ctx.authorizeWrite();
     const signal = ctx.requestSignal();
+    if (write) ctx.fence?.start();
     let response;
     try {
       response = await fetch(`${scope}${path}`, {
@@ -546,6 +565,8 @@ function makeGitHub(ctx, target, owner, repo, token, fetch) {
         stop(write ? "unknown-write" : "external-unavailable");
       throw error;
     }
+    if (write && (response.ok || [401, 403, 404].includes(response.status)))
+      ctx.fence?.settled();
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
       if ([401, 403].includes(response.status)) deny("permission-denied");
@@ -948,8 +969,7 @@ async function githubLanding(ctx, github, history, ref, initialTip, already) {
     await github.policy();
     if ((await stable()) || (await github.pull())) stop("judgment-required");
     const result = await write(async () => {
-      if (!(await history.push(headRef, alternate, true)))
-        stop("unknown-write");
+      if (!(await history.push(headRef, alternate, ""))) stop("unknown-write");
     });
     if (result.verified) return result.verified;
     if ((await stable()) !== ctx.candidate) stop("unknown-write");
@@ -1030,9 +1050,11 @@ export function createLandingExecutor({
     signal,
     mode = "execute",
     beforeWrite,
+    fence,
+    recoveredWriteState = "none",
     githubToken = env.SILVERMOON_PROPOSER_GITHUB_TOKEN,
   }) {
-    const observed = { writeState: "none" };
+    const observed = { writeState: recoveredWriteState };
     let writeGuardFailed = false;
     let directory;
     const started = now();
@@ -1042,6 +1064,7 @@ export function createLandingExecutor({
       mode,
       workspace,
       observed,
+      fence,
       signal: task,
       step: "input",
       remaining: () => Math.min(budgetMs, 15 * 60_000) - (now() - started),
@@ -1176,7 +1199,7 @@ export function createLandingExecutor({
       if ((await history.tip(ref)) !== initialTip) stop("judgment-required");
       let updated;
       try {
-        updated = await history.push(ref, alternate, false);
+        updated = await history.push(ref, alternate, initialTip);
         observed.writeState =
           updated === "updated" ? "confirmed" : updated ? "none" : "unknown";
       } catch (error) {

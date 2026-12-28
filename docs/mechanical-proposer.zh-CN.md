@@ -52,6 +52,18 @@ Worker、不用 LLM token，也不跳过 Check 或审批。已达成的目标只
 不保证外部 exactly-once；写结果不明时不得盲重放。同一基座的返工始终交回原
 Worker。环境修复后，Master 用 `retry-stage` 产生新基座；这不会重置外部状态。
 
+写入前 Runner 在账本目录的 `.proposer-writers` 留下按目标仓库隔离的写入记录。
+POSIX 本地 Git 记录专用进程组；只有确认该组已退出才可只读恢复，已尝试但未结算的
+写入以 `unknown` 而不是 `none` 表示。远端请求无明确结束证明、进程组仍活跃、
+或记录不完整时触发 `write-unconfirmed` 安灯，不派接手 Worker，也不因更换
+`basisCid`
+解除目标隔离。若无法自动确认，管理员须先核实所有本地与远端写者已经退出
+及权威目标状态；确认后在停止 Runner 的情况下处理对应记录，再执行 `retry-stage`。
+不要因超时、进程 PID 变化或仅看到旧 tip 而清除记录。迁移或恢复归档不得跳过此核实。
+
+`git-ff` 先证明预期旧 tip 是冻结候选的祖先，再用该完整 SHA 作为远端更新条件。
+目标被删除或被并发更新时，不能重新创建、回退或覆盖它。
+
 `show-task`、`show-status`、`next-action` 和 `wait-event` 可核对基座、机械状态
 与提案来源。`serve` v4 只公开状态、枚举与 ID，不公开现场诊断或授权材料。
 

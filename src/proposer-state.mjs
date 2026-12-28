@@ -25,6 +25,7 @@ const BLOCKED = new Set([
   "invalid-bundle",
   "authorization-denied",
   "authorization-changed",
+  "write-unconfirmed",
   "mechanical-internal",
 ]);
 const STEPS = new Set([
@@ -327,7 +328,9 @@ export function mechanicalProjection(raw, task, index, status) {
         ? "unconfigured"
         : !current
           ? "ready"
-          : current.outcome === "proposed" && status === "rejected"
+          : current.outcome === "proposed" &&
+              (status === "rejected" ||
+                (proposal && proposal.proposalId !== current.proposalId))
             ? "fallback"
             : (current.outcome ?? "running"),
       attemptSeq: current?.attemptSeq ?? null,

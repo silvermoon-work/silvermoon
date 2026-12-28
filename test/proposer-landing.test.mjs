@@ -61,6 +61,7 @@ async function fixture(t, { conflict = false } = {}) {
     git(workspace, "commit", "-m", text);
     return git(workspace, "rev-parse", "HEAD");
   };
+  await commit("earlier");
   const original = await commit("initial");
   const candidateSha = await commit("reviewed");
   git(workspace, "switch", "--detach", original);
@@ -198,6 +199,33 @@ test("real Git detects conflict and interrupted attempts without advancing refs"
   });
   assert.equal(tip(f), f.initial);
 });
+
+for (const race of ["delete", "replace"]) {
+  test(`real Git fast-forward cannot ${race === "delete" ? "recreate a deleted target" : "overwrite a competing target"}`, async (t) => {
+    const f = await fixture(t);
+    const execute = createLandingExecutor({ scratchRoot: f.scratchRoot });
+    const ref = `refs/heads/${branch}`;
+    // The competing commit is also an ancestor of the candidate. A plain
+    // fast-forward would accept it, but it is not the tip we authorized.
+    const other = git(f.remote, "rev-parse", `${f.initial}^`);
+    let writes = 0;
+    const result = await execute({
+      ...f,
+      ...binding(f.remote),
+      beforeWrite: () => {
+        writes++;
+        if (race === "delete") git(f.remote, "update-ref", "-d", ref);
+        else git(f.remote, "update-ref", ref, other);
+      },
+    });
+    assert.equal(writes, 1);
+    assert.equal(result.outcome, "fallback");
+    assert.equal(result.diagnostic.code, "judgment-required");
+    if (race === "delete")
+      assert.throws(() => git(f.remote, "show-ref", "--verify", ref));
+    else assert.equal(tip(f), other);
+  });
+}
 
 test("real Git refuses local target aliases and propagates beforeWrite revocation", async (t) => {
   const f = await fixture(t);

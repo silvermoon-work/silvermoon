@@ -13,6 +13,7 @@ import { copilotSessionProfile } from "../../adapters/copilot-session.mjs";
 import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
+  OBJECT_VIEW_JOURNAL,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   authorizeCheckRelease,
@@ -38,6 +39,7 @@ import {
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
+  repairObjectViews,
   clearActiveDispatch,
   canRetryWorkerDispatch,
   settleWorkerDispatch,
@@ -318,6 +320,12 @@ export async function runRunnerCli(
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        if (
+          lstatSync(join(ledgerDir, OBJECT_VIEW_JOURNAL), {
+            throwIfNoEntry: false,
+          })
+        )
+          await repairObjectViews(ledgerDir);
         const sessions = openRunnerSessions({
           ledgerDir,
           storage,
@@ -432,7 +440,10 @@ export async function runRunnerCli(
                 await error.whenThreadExits;
               }
               if (isInternalAction(pkt.action)) {
-                if (pkt.workspace.mode === "git-worktree")
+                if (
+                  pkt.action === "check" &&
+                  pkt.workspace.mode === "git-worktree"
+                )
                   clearWorktreeInUse(ledgerDir, pkt);
                 if (error) throw error;
                 dispatches[ordinal] = {
@@ -913,6 +924,9 @@ export async function runRunnerCli(
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
+                  // Landing reads immutable Git objects; its external writer
+                  // is fenced separately and must be recoverable after a crash.
+                  if (pkt.action === "mechanical-propose") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
