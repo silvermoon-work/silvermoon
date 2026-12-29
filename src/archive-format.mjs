@@ -235,13 +235,59 @@ function sourceStat(path) {
   return lstatSync(path, { bigint: true });
 }
 
-function sameFile(a, b) {
+function sameFile(a, b, allowCtimeAdvance = false) {
   return (
+    a.isFile() &&
+    b.isFile() &&
     a.dev === b.dev &&
     a.ino === b.ino &&
+    a.nlink === b.nlink &&
+    a.mode === b.mode &&
     a.size === b.size &&
+    a.birthtimeNs === b.birthtimeNs &&
     a.mtimeNs === b.mtimeNs &&
-    a.ctimeNs === b.ctimeNs
+    (a.ctimeNs === b.ctimeNs || (allowCtimeAdvance && a.ctimeNs < b.ctimeNs))
+  );
+}
+
+function currentFile(path, stat) {
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return current !== undefined && sameFile(stat, current);
+}
+
+function openedFile(path, fd, before) {
+  const opened = fstatSync(fd, { bigint: true });
+  // Windows can advance ctime on a read-only open without changing the file.
+  return sameFile(before, opened, process.platform === "win32") &&
+    currentFile(path, opened)
+    ? opened
+    : null;
+}
+
+function unchangedFile(path, fd, opened, hash) {
+  const after = fstatSync(fd, { bigint: true });
+  if (!currentFile(path, after)) return false;
+  if (sameFile(opened, after)) return true;
+  if (
+    process.platform !== "win32" ||
+    opened.atimeNs >= after.atimeNs ||
+    !sameFile(opened, after, true)
+  )
+    return false;
+
+  // Windows can also update ctime as access metadata is written back. Accept
+  // that transition only after a stable reread confirms the exact bytes.
+  const reread = createHash("sha256");
+  let size = 0;
+  for (const chunk of readBytes(fd, 0, Number(after.size))) {
+    size += chunk.length;
+    reread.update(chunk);
+  }
+  return (
+    size === Number(after.size) &&
+    reread.digest("hex") === hash.copy().digest("hex") &&
+    sameFile(after, fstatSync(fd, { bigint: true })) &&
+    currentFile(path, after)
   );
 }
 
@@ -256,16 +302,27 @@ function* readBytes(fd, offset, remaining) {
   }
 }
 
-async function* sourceBytes(path, expectedSize) {
+async function* sourceBytes(path, expectedSize, hash) {
   const stat = sourceStat(path);
   if (!stat.isFile() || stat.nlink !== 1n || stat.size !== BigInt(expectedSize))
     throw archiveError(
       "STORAGE_UNSAFE",
       "Project file changed or is not a private regular file.",
     );
-  const fd = openSync(path, readFlags);
+  let fd;
   try {
-    if (!sameFile(stat, fstatSync(fd, { bigint: true })))
+    fd = openSync(path, readFlags);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code))
+      throw archiveError(
+        "STORAGE_UNSAFE",
+        "Project file changed while opening it.",
+      );
+    throw error;
+  }
+  try {
+    const opened = openedFile(path, fd, stat);
+    if (!opened)
       throw archiveError(
         "STORAGE_UNSAFE",
         "Project file changed while opening it.",
@@ -275,7 +332,7 @@ async function* sourceBytes(path, expectedSize) {
       size += chunk.length;
       yield chunk;
     }
-    if (size !== expectedSize || !sameFile(stat, sourceStat(path)))
+    if (size !== expectedSize || !unchangedFile(path, fd, opened, hash))
       throw archiveError(
         "STORAGE_UNSAFE",
         "Project file changed during backup.",
@@ -378,7 +435,8 @@ export async function scanLedger(root, { objects } = {}) {
         const size = Number(stat.size);
         addSize(child, size);
         const hash = createHash("sha256");
-        for await (const chunk of sourceBytes(full, size)) hash.update(chunk);
+        for await (const chunk of sourceBytes(full, size, hash))
+          hash.update(chunk);
         entries.push({ path, kind: "file", size, sha256: hash.digest("hex") });
       }
     }
@@ -435,6 +493,7 @@ export async function writeArchive(path, root, manifest, { objects } = {}) {
       for await (const chunk of sourceBytes(
         archiveSource(root, entry.path.split("/"), objects),
         entry.size,
+        hash,
       )) {
         hash.update(chunk);
         yield chunk;
@@ -548,8 +607,8 @@ export async function verifyArchive(
   const framing = Buffer.alloc(10);
   const trailer = Buffer.alloc(8);
   try {
-    if (!sameFile(stat, fstatSync(fd, { bigint: true })))
-      invalid("Archive changed while opening it.");
+    const opened = openedFile(path, fd, stat);
+    if (!opened) invalid("Archive changed while opening it.");
     if (
       readSync(fd, framing, 0, 10, 0) !== 10 ||
       readSync(fd, trailer, 0, 8, Number(stat.size) - 8) !== 8 ||
@@ -560,7 +619,17 @@ export async function verifyArchive(
     )
       invalid("Unsupported gzip framing.");
     const inflate = createInflateRaw();
-    const input = Readable.from(readBytes(fd, 10, Number(stat.size) - 18));
+    const hash =
+      process.platform === "win32"
+        ? createHash("sha256").update(framing)
+        : null;
+    function* compressedBytes() {
+      for (const chunk of readBytes(fd, 10, Number(stat.size) - 18)) {
+        hash?.update(chunk);
+        yield chunk;
+      }
+    }
+    const input = Readable.from(compressedBytes());
     const pump = pipeline(input, inflate).then(
       () => null,
       (error) => error,
@@ -636,9 +705,10 @@ export async function verifyArchive(
           await reader.finish(trailer);
           const streamError = await pump;
           if (streamError) throw streamError;
+          hash?.update(trailer);
           if (
             inflate.bytesWritten !== Number(stat.size) - 18 ||
-            !sameFile(stat, sourceStat(path))
+            !unchangedFile(path, fd, opened, hash)
           )
             invalid(
               "Trailing compressed data or archive changed during verification.",
