@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   existsSync,
   linkSync,
   lstatSync,
@@ -12,6 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -24,6 +25,7 @@ import {
   restoreProject,
   updateWiki,
 } from "../lib/core.mjs";
+import { scanLedger } from "../src/archive-format.mjs";
 import { resolveStorage } from "../src/config.mjs";
 import { installFault, invoke, tempRoot } from "./storage-fixture.mjs";
 
@@ -324,6 +326,127 @@ test("rejects a ledger file replaced by a directory after reading from its open 
   assert.deepEqual(readdirSync(f.projects), ["demo"]);
   assert.equal(existsSync(output), false);
 });
+
+test("archive checks file identity, privacy and modification time across open and read", async (t) => {
+  const f = await backupFixture(t);
+  const source = join(f.ledger, "changing-file");
+  const replacement = join(f.root, "replacement");
+  const alias = join(f.root, "alias");
+  const output = join(f.root, "backup.tgz");
+  const contents = "original bytes";
+
+  for (const [change, message] of [
+    ["replace-on-open", /changed while opening/],
+    ["symlink-on-open", /changed while opening/],
+    ["link-on-open", /changed while opening/],
+    ["size-during-read", /changed during backup/],
+    ["mtime-during-read", /changed during backup/],
+  ]) {
+    writeFileSync(source, contents);
+    writeFileSync(replacement, contents);
+    const preload = installFault(
+      f.root,
+      (fs, _cp, { source, replacement, alias, change }) => {
+        const open = fs.openSync;
+        const read = fs.readSync;
+        let opened = 0;
+        let watched;
+        fs.openSync = (path, ...args) => {
+          // Change the file in the archive-writing pass, after the scan.
+          if (path !== source || ++opened !== 2) return open(path, ...args);
+          if (change === "replace-on-open") {
+            fs.renameSync(replacement, source);
+          } else if (change === "symlink-on-open") {
+            fs.unlinkSync(source);
+            fs.symlinkSync(replacement, source, "file");
+          }
+          const fd = open(path, ...args);
+          if (change === "link-on-open") fs.linkSync(source, alias);
+          watched = fd;
+          return fd;
+        };
+        fs.readSync = (fd, ...args) => {
+          const bytes = read(fd, ...args);
+          if (fd === watched && bytes > 0) {
+            watched = undefined;
+            if (change === "size-during-read") fs.appendFileSync(source, "!");
+            if (change === "mtime-during-read")
+              fs.utimesSync(source, 1_000_000_000, 1_000_000_000);
+          }
+          return bytes;
+        };
+      },
+      { source, replacement, alias, change },
+    );
+    const result = f.archive(["--keep-source", "--out", output], { preload });
+    assert.equal(result.exit, 1, JSON.stringify(result));
+    assert.equal(result.code, "STORAGE_UNSAFE", JSON.stringify(result));
+    assert.match(result.message, message);
+    assert.equal(existsSync(output), false);
+    assert.equal(
+      readFileSync(source, "utf8"),
+      change === "size-during-read" ? `${contents}!` : contents,
+    );
+    if (change === "symlink-on-open") unlinkSync(source);
+    if (change === "link-on-open") unlinkSync(alias);
+  }
+});
+
+test(
+  "Windows read-time ctime drift requires the same bytes on a stable reread",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const root = tempRoot(t, "archive-ctime");
+    const source = join(root, "source");
+    const { fstatSync, lstatSync, readSync } = fs;
+    for (const replaceBytes of [false, true]) {
+      writeFileSync(source, "original");
+      let opened;
+      let afterRead = false;
+      const stamp = (stat) => {
+        stat.mtimeNs = opened.mtimeNs;
+        stat.ctimeNs = opened.ctimeNs + 1n;
+        stat.atimeNs = opened.atimeNs + 1n;
+        return stat;
+      };
+      t.mock.method(fs, "fstatSync", (fd, options) => {
+        const stat = fstatSync(fd, options);
+        opened ??= stat;
+        return afterRead ? stamp(stat) : stat;
+      });
+      t.mock.method(fs, "lstatSync", (path, options) => {
+        const stat = lstatSync(path, options);
+        return afterRead && path === source ? stamp(stat) : stat;
+      });
+      t.mock.method(fs, "readSync", (fd, ...args) => {
+        const bytes = readSync(fd, ...args);
+        if (!afterRead && bytes > 0) {
+          afterRead = true;
+          if (replaceBytes) writeFileSync(source, "modified");
+        }
+        return bytes;
+      });
+      syncBuiltinESMExports();
+      try {
+        if (replaceBytes) {
+          await assert.rejects(scanLedger(root), {
+            code: "STORAGE_UNSAFE",
+            message: "Project file changed during backup.",
+          });
+        } else {
+          const [entry] = await scanLedger(root);
+          assert.equal(
+            entry.sha256,
+            createHash("sha256").update("original").digest("hex"),
+          );
+        }
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    }
+  },
+);
 
 test("restore requires a readable regular archive file", async (t) => {
   const f = await backupFixture(t);
