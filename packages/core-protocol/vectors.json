@@ -1,0 +1,141 @@
+[
+  {
+    "name": "单次查询不推进版本",
+    "initial": {
+      "name": "旧名",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    },
+    "method": "query",
+    "params": { "type": "squad.get" },
+    "result": {
+      "name": "旧名",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    },
+    "final": {
+      "name": "旧名",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    }
+  },
+  {
+    "name": "单次写入",
+    "initial": {
+      "name": "旧名",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    },
+    "method": "apply",
+    "params": {
+      "actor": { "kind": "assistant" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "action": { "type": "squad.setName", "name": "新名" }
+    },
+    "result": null,
+    "final": {
+      "name": "新名",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 1
+    }
+  },
+  {
+    "name": "按查询位置冻结答案，只发布最后的状态",
+    "initial": {
+      "name": "甲",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    },
+    "method": "batch",
+    "params": {
+      "actor": { "kind": "assistant" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        { "kind": "query", "query": { "type": "squad.get" } },
+        {
+          "kind": "apply",
+          "action": { "type": "squad.setName", "name": "乙" }
+        },
+        { "kind": "query", "query": { "type": "squad.get" } },
+        { "kind": "apply", "action": { "type": "squad.setName", "name": "丙" } }
+      ]
+    },
+    "result": [
+      {
+        "name": "甲",
+        "description": "",
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "rev": 0
+      },
+      {
+        "name": "乙",
+        "description": "",
+        "generation": "11111111-1111-4111-8111-111111111111",
+        "rev": 1
+      }
+    ],
+    "final": {
+      "name": "丙",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 2
+    }
+  },
+  {
+    "name": "重复创建时撤销整批并丢弃中间答案",
+    "initial": {
+      "name": "甲",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    },
+    "method": "batch",
+    "params": {
+      "actor": { "kind": "assistant" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "operations": [
+        {
+          "kind": "apply",
+          "action": { "type": "task.create", "taskId": "42" }
+        },
+        { "kind": "query", "query": { "type": "task.get", "taskId": "42" } },
+        { "kind": "apply", "action": { "type": "task.create", "taskId": "42" } }
+      ]
+    },
+    "error": { "code": "ALREADY_EXISTS", "index": 2, "message": "任务已存在" },
+    "final": {
+      "name": "甲",
+      "description": "",
+      "generation": "11111111-1111-4111-8111-111111111111",
+      "rev": 0
+    }
+  },
+  {
+    "name": "拒绝回滚前的写请求",
+    "initial": {
+      "name": "甲",
+      "description": "",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "rev": 0
+    },
+    "method": "apply",
+    "params": {
+      "actor": { "kind": "assistant" },
+      "expectedGeneration": "11111111-1111-4111-8111-111111111111",
+      "action": { "type": "squad.setName", "name": "乙" }
+    },
+    "error": { "code": "STALE", "message": "世代已变化" },
+    "final": {
+      "name": "甲",
+      "description": "",
+      "generation": "22222222-2222-4222-8222-222222222222",
+      "rev": 0
+    }
+  }
+]
