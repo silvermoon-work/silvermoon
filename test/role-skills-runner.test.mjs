@@ -238,6 +238,56 @@ function worktreeState(cwd) {
   };
 }
 
+test("worktree reuse accepts equivalent repository root spellings but rejects subdirectories", async (t) => {
+  const { root, ledgerDir, task } = await setup(t, { worktree: true });
+  const storage = resolveStorage({
+    homeDir: join(root, "home"),
+    ledgerOption: ledgerDir,
+  });
+  const original = loadLedgerState(ledgerDir).tasks.get(task.id);
+  const configured = original.workspace.path;
+  const canonical = realpathSync.native(configured);
+  const paths = [configured];
+  if (relative(configured, canonical)) paths.push(canonical);
+  else if (win) t.diagnostic("TEMP has no distinct 8.3 spelling");
+  mkdirSync(join(configured, "subdirectory"));
+
+  const ensure = (path) =>
+    resolveWorkspaceRuntime(
+      ledgerDir,
+      { ...original, workspace: { ...original.workspace, path } },
+      { ensure: true, storage },
+    );
+  const registrations = () =>
+    success(
+      run("git", ["worktree", "list", "--porcelain"], { cwd: canonical }),
+    );
+  const before = registrations();
+  for (const path of paths) {
+    await assert.rejects(async () => ensure(join(path, "subdirectory")), {
+      code: "WORKSPACE_MISMATCH",
+      message: /configured source is not the Git working tree root/,
+    });
+  }
+  assert.equal(registrations(), before);
+  const initial = await ensure(configured);
+  const metaPath = join(ledgerDir, "tasks", task.id, ".worktree-meta.json");
+  const metadata = readFileSync(metaPath, "utf8");
+  const registered = registrations();
+  for (const path of paths) assert.equal((await ensure(path)).cwd, initial.cwd);
+  assert.equal(readFileSync(metaPath, "utf8"), metadata);
+  assert.equal(registrations(), registered);
+
+  if (paths.length > 1) {
+    const legacy = JSON.parse(metadata);
+    legacy.ledgerRealPath = realpathSync(ledgerDir);
+    legacy.worktreeRealPath = realpathSync(initial.cwd);
+    writeFileSync(metaPath, JSON.stringify(legacy));
+    assert.equal((await ensure(canonical)).cwd, initial.cwd);
+    assert.deepEqual(JSON.parse(readFileSync(metaPath, "utf8")), legacy);
+  }
+});
+
 test("the three real adapters transport the same full prompt to isolated local harnesses", async (t) => {
   const { root, ledgerDir, task } = await setup(t, { worktree: true });
   const storage = resolveStorage({
@@ -296,7 +346,10 @@ test("the three real adapters transport the same full prompt to isolated local h
         },
       );
       const captured = decode(success(result));
-      assert.equal(relative(cwd, captured.cwd), "");
+      assert.equal(
+        relative(realpathSync.native(cwd), realpathSync.native(captured.cwd)),
+        "",
+      );
       if (name === "copilot") {
         assert.equal(captured.stdin, prompt);
         assert.deepEqual(captured.args, [

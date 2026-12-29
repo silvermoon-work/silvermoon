@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
@@ -333,7 +334,9 @@ test("TC-PRN-06: successful Git status with a scan warning blocks preview and re
 });
 
 test("TC-PRN-11/14/15: final check, Git failures, and durable recovery do not repeat removal", async (t) => {
-  const f = await worktreeFixture(t);
+  const f = await worktreeFixture(t, {
+    externalParent: process.platform === "win32" ? tmpdir() : undefined,
+  });
   run(f);
   await f.close();
   const removeCalls = join(f.root, "remove-calls");
@@ -421,6 +424,16 @@ test("TC-PRN-11/14/15: final check, Git failures, and durable recovery do not re
   });
   assert.equal(failedRemove.status, "failed");
   assert.equal(phase(f), "removing");
+  const legacyCheckout = realpathSync(f.target);
+  if (legacyCheckout !== record(f).worktreeRealPath) {
+    writeFileSync(
+      f.meta,
+      JSON.stringify({
+        ...record(f),
+        worktreeRealPath: legacyCheckout,
+      }),
+    );
+  }
   const interrupted = f.prune([], {
     preload: fault({ writePhase: "prunePending" }),
   });
