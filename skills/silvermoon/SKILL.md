@@ -70,9 +70,9 @@ dual-loop Runner (`silvermoon run`).
      registered custom ID) to `next-action`, `show-status`, and
      `silvermoon run`.
 
-Runner may retain a verified local harness session per task and role. Ordinary
-`reopen-stage` renews dispatch authority but preserves a compatible session. To
-discard one explicitly, stop the owner and start `run` with
+Runner may retain a verified local harness session per task and role. A stage
+basis change revokes old dispatch authority but preserves a compatible session.
+To discard one explicitly, stop the owner and start `run` with
 `--reset-session <taskId>:<role>`. Use `--session-mode off` for a cold baseline.
 The current ledger and structured role note remain the cold-start source.
 
@@ -120,10 +120,16 @@ The current ledger and structured role note remain the cold-start source.
      Never reopen the waiting stage merely to clear a dependency.
    - `missing-role-model`: bind the missing `(harness, role)` via
      `set-role-model`.
-   - `worker-blocked` / `dispatch-stalled`: inspect the blocker in `show-status`
-     or `wait-event --on need-user`. After verifying the target, use
-     `reopen-stage --task <id> --stage <stage> --reason <file|->`. Reopening
-     requires fresh consensus without rewriting the audit history.
+   - `andon` / `dispatch-stalled`: inspect the evidence in `show-status` or
+     `wait-event --on need-user`. Correct the inputs (for example
+     `add-directive --scope task --task <id> --stage <stage> --text <file|->`).
+     For external repair without input changes, use
+     `retry-stage --task <id> --stage <stage> --reason <file|->`. A changed
+     `basisCid` resumes the stage automatically and requires fresh consensus
+     without rewriting the audit history, including on cascaded stages.
+
+   安灯版本只读写 v2 账本；旧 v1 项目先在旧版停写并备份，保留隔离归档，在
+   独立新项目重建所需任务和审批。不要改写或混用旧事件。
 
    After resolving a gate, start the Runner with
    `silvermoon run --project <slug> --adapter <id> --if-not-running`
@@ -133,14 +139,16 @@ The current ledger and structured role note remain the cold-start source.
 7. **Steer & maintain knowledge**:
    - Send guidance via `add-directive --scope task|project --text <file|->`.
    - Directives remain visible in every matching Worker session until retired.
-     `[NEW]` has not been acknowledged by that task and role; `[ACTIVE]` has
-     been acknowledged but still applies. Both must be followed.
+     `[NEW]` has not been acknowledged by that task, stage and role; `[ACTIVE]`
+     has been acknowledged but still applies. Both must be followed.
    - Retire obsolete project or task guidance without a `--role` restriction via
      Master-only `retire-directive --id <dir-N>` (use the ID returned by
      `add-directive`). Retirement appends `directive.retired`, keeps the
-     original history, and hides the directive from future sessions. It does not
-     cancel in-flight work or undo its watermark. Add a new directive if you
-     need to reissue retired guidance.
+     original history, and hides the directive from future sessions. It
+     invalidates work on affected inputs without rolling back the directive
+     watermark or terminating a Worker process. Ordinary directives do not
+     invalidate approved stages. Add a new directive to reissue retired
+     guidance.
    - Promote durable cross-task knowledge via isolated Wiki drafts: run
      `prepare-wiki-draft`, edit only affected parts inside `<draftDir>`, then
      commit with `update-wiki --from <draftDir> --expected-cid <baseCid>` (never
@@ -204,10 +212,10 @@ Branches, ledger data, and legacy `.worktree` checkouts are not removed.
 
 桌面看板或多设备监控使用 `silvermoon serve` 的只读 HTTP/SSE 接口，不直接读取
 账本文件。`GET /api/health` 应返回 `service: "silvermoon"` 与
-`protocolVersion: 2`；使用项目 `status` 快照（含任务有效优先级 `priority`）、
+`protocolVersion: 4`；使用项目 `status` 快照（含任务有效优先级 `priority`）、
 项目 `events` 分页补齐和
 `/api/events` 实时通知。见
-[v2 中文协议、鉴权与重连样本](https://github.com/silvermoon-work/silvermoon/blob/main/docs/serve.zh-CN.md)。
+[v3 中文协议、鉴权与重连样本](https://github.com/silvermoon-work/silvermoon/blob/main/docs/serve.zh-CN.md)。
 
 Use one project ledger and one Runner across sessions and repositories. It does
 not matter which session starts it: use `run --if-not-running` when work needs
@@ -253,15 +261,27 @@ silvermoon list-tasks --project demo --workspace . --tag api
 silvermoon show-status --project demo --adapter copilot --workspace . --tag api
 silvermoon create-task --project demo --title "Update API docs" --tags api --tags docs
 silvermoon tag-task --project demo --task 1 --add review --remove docs
+silvermoon tag-task --project demo --task 1 --add domain:ipab
+silvermoon tag-task --project demo --task 1 --remove domain:
 ```
 
 `--workspace` matches the task's configured workspace or source repository root,
 not a prefix or the temporary task worktree. Relative paths start at the
 invoking shell's working directory; matching is lexical, with case folding on
-Windows and no symlink resolution. Tags are 1–64 ASCII characters: start with a
-letter or digit, then use letters, digits, `.`, `_` or `-`. Tag lists trim
-surrounding whitespace, lowercase and deduplicate entries; `--tag` matches one
-whole tag. Both filters together require both matches.
+Windows and no symlink resolution. Both filters together require both matches.
+
+普通标签与 `key:value` 共存，每段为 1–64 个 ASCII 字符，以字母或数字开头，
+其余可用字母、数字、`.`、`_`、`-`。只裁掉整串两端空白，经校验后转为小写。
+`--tag` 精确匹配一个完整标签，不能使用通配符；创建和查询都不接受 `key:`。
+Master 的 `--add key:value` 覆盖同键旧值，`--remove key:value` 只删精确匹配值，
+两者都可用 `key:` 清除任意当前值，不影响同名普通标签。创建或添加时同键异值、
+同键同时设置和清除、同键同时增删均报错；重复同值去重，多个删除候选取或。
+`list-tags --json` 按完整标签统计。
+
+仅 Master 可用 `tag-task` 整理任意状态的任务（含 `completed` 和
+`closed`）的标签。
+用 `--add` 和 `--remove` 组合替换标签，逐项移除现有标签可清空。
+此操作不改变任务状态、关闭记录、共识或调度。
 
 在 Windows PowerShell 或其他 Shell 中，可重复选项每次只接收一个值。
 请重复写出选项名（如 `--tags api --tags docs` 或
@@ -298,8 +318,11 @@ Before changing shared Wiki, roles, or templates, re-read the latest CIDs,
 bindings and references and coordinate with other sessions. Use an isolated Wiki
 draft with `--expected-cid`. Before introducing tags into an existing project,
 coordinate a Runner stop, back up a consistent ledger and upgrade all readers
-and writers. Older readers cannot replay tag update events; do not remove
-history to downgrade.
+and writers. Older readers may not recognize tag update events.
+首次写入属性标签也要先确认一致备份可恢复，并升级所有读写端
+（含 Worker、serve、归档恢复工具）及 Runner。旧版无法重放含冒号的历史；
+清除当前属性不能降级，不得删改历史以降级。属性标签不改变安灯的 v2 账本边界
+或 serve 的 v3 HTTP 协议。
 
 ### 任务优先级
 
@@ -335,11 +358,12 @@ Backlog and active tasks can be closed directly. `task.closed` records the
 decision in the append-only ledger, invalidates active dispatches, and releases
 whole-task dependency waits without adding approval or claiming delivery.
 Closure does not cascade or make dependents wait for the duplicate's main task.
-`closed` cannot be reopened, and a `completed` task cannot be closed. Closing
-without consensus does not satisfy a stage dependency. Use
-`list-tasks --status closed` to find closure records; `--incomplete` excludes
-both `closed` and `completed`. Upgrade all ledger readers, writers and the
-Runner before recording the first `task.closed` event.
+`closed` cannot be reopened, and a `completed` task cannot be closed. Tag
+maintenance remains available for both. Closing without consensus does not
+satisfy a stage dependency. Use `list-tasks --status closed` to find closure
+records; `--incomplete` excludes both `closed` and `completed`. Upgrade all
+ledger readers, writers and the Runner before recording the first `task.closed`
+event.
 
 For review, reject blockers without filing a separate task; leave `non-blocker`
 suggestions with the implementer on rework. Only the reviewer releasing the
@@ -453,12 +477,12 @@ arguments are **not** accepted (and `--*-file` suffixes are not used).
 - **Master CLI `<file|->` options**: `init-project --goal`,
   `export-preset --description`, `create-task --description`,
   `add-directive --text`, `approve-stage --confirmation` / `--comment`,
-  `reject-stage --reason` / `--confirmation`, `reopen-stage --reason`,
+  `reject-stage --reason` / `--confirmation`, `retry-stage --reason`,
   `deactivate-task --reason`, `close-task --reason`, `pause-runner --reason`,
   `set-role-model --reason`, `set-soul --from` (`set-soul --text` was removed),
   `set-preferences --from`, and `--patch` on both commands.
 - **Worker CLI `<file|->` options**: `create-task --description`,
-  `approve-stage --comment`, `reject-stage --reason`, `block-stage --reason`.
+  `approve-stage --comment`, `reject-stage --reason`, `andon --reason`.
 - **Single-stdin invariant**: At most **one** parameter per command invocation
   may use `-` (stdin). Passing `-` to two parameters in the same command (e.g.
   `reject-stage --reason - --confirmation -` or

@@ -19,22 +19,25 @@ Tailnet IP、配置 Bearer Token，并限制 Tailnet ACL 只允许获准设备�
 等效文件 ACL），也可用 `--token -` 通过 stdin 读到 EOF。凭据最多 4096 字节，
 只能有一个可选的末尾 LF/CRLF；不应放进 URL、日志或命令参数。轮换凭据需重启。
 
-## v2 只读协议
+## v4 只读协议
 
 所有接口均为 HTTP/1.1 `GET`，配置 Token 时每个请求（含健康检查和 SSE 握手）
 均须带 `Authorization: Bearer <token>`。仅项目历史接口接受查询参数。
 
 | 路径                         | 成功响应                                                                |
 | ---------------------------- | ----------------------------------------------------------------------- |
-| `/api/health`                | `{"ok":true,"service":"silvermoon","protocolVersion":2}`                |
+| `/api/health`                | `{"ok":true,"service":"silvermoon","protocolVersion":4}`                |
 | `/api/projects`              | `{"ok":true,"projects":[{"slug":"demo"}]}`；按 slug 排序，无项目为 `[]` |
 | `/api/projects/:slug/status` | 权威快照，见下例；目录有该 slug 不代表快照可读                          |
 | `/api/projects/:slug/events` | 当前代的近期事件或游标补齐分页                                          |
 | `/api/events`                | `text/event-stream`；所有可发现项目的实时刷新提示                       |
 
-v2 客户端必须校验健康响应的服务标识及版本、各接口必需字段及其类型。只有
+v4 客户端必须校验健康响应的服务标识及版本、各接口必需字段及其类型。只有
 `ok: true` 的旧服务、缺数组或类型不符不是空项目；不可达、不可读、不兼容也
-应分别显示。可忽略未知字段；v2 保留旧 `ok`、项目、Runner 和现有 SSE 字段。
+应分别显示。可忽略未知字段；v4 保留 `ok`、项目、Runner 和现有 SSE 字段，
+新增机械提案状态、来源和治理停线；客户端不得把 v2 或 v3 当作 v4 使用。旧账本的项目状态返回
+`503 PROJECT_UNAVAILABLE`，
+不影响其他项目；切换见[升级说明](stage-recovery.zh-CN.md#升级)。
 
 项目根仍可枚举时，已列出的合法项目候选即使暂时无法检查（例如目录权限
 不足），也保留其 slug；该项目的 `status` 和 `events` 返回
@@ -42,6 +45,12 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `recovered`，不应当成 `removed` 或空项目。
 
 ### 权威快照
+
+阶段的 `mechanical.state` 为 `unconfigured`、`ready`、`running`、`proposed`、
+`fallback` 或 `blocked`；`attemptSeq` 为首次占用的事件号（未知时为 `null`）。
+`proposalSource` 为 `mechanical`、`llm` 或 `null`。历史和 SSE 保留提案来源及
+机械尝试关联。治理停线的 `kind` 是 `mechanical-governance` 或
+`mechanical-internal`。诊断、观测正文、目标参数和信任材料不进入 HTTP/SSE。
 
 ```json
 {
@@ -78,7 +87,11 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
           "skipped": false,
           "proposer": "arch",
           "approvers": ["user"],
-          "currentProposalId": 3
+          "currentProposalId": 3,
+          "basisCid": "bafkreihgzuc5ngtaiomsphnym6riyawic2tanhmf6tnc3qv7bomhm52mki",
+          "mechanical": { "state": "unconfigured", "attemptSeq": null },
+          "proposalSource": "llm",
+          "andonSeq": null
         }
       ]
     }
@@ -135,8 +148,26 @@ v2 客户端必须校验健康响应的服务标识及版本、各接口必需�
 `task.priority.set` 的事件摘要包含改级任务的 `taskId`，`stageId` 为 `null`，
 不含优先级值；收到 SSE `ledger` 通知后重读快照。
 早期 v2 服务可能不返回该字段；缺失表示服务未提供，不等于任务优先级为 `normal`。
-项目 `tags` 是所有任务当前标签的升序并集。阶段按塔顺序，
-状态为 `pending|proposed|rejected|approved|skipped`；无当前阶段、无 label 或
+任务 `tags` 是当前标签的升序数组，普通标签和属性型标签（如 `domain:ipab`）
+都是完整字符串。每个任务同键至多一个值；`key:` 是 CLI 清除指令，
+不会出现在快照中。`task.tags.updated` 通过历史页和 SSE `ledger`
+提供公开摘要（含任务 ID、序号，不含内部差量）；收到通知后重读快照。
+
+项目 `tags` 是所有任务当前标签的去重升序并集，包含 `completed` 和 `closed`
+任务。
+仅 Master 可用 `tag-task` 为任意状态的任务增删标签；同时使用 `--add` 与
+`--remove` 可替换标签，逐项移除现有标签可清空。更新不改变生命周期或交付记录。
+不再被任何任务使用的标签才会从项目 `tags` 中消失。
+
+首次写入属性标签前，停止 Runner 和其他写入，备份一致账本并确认可恢复，再统一
+升级所有读写端（含 serve、Worker、归档恢复工具）及 Runner。旧版无法重放
+含属性标签的历史，清除当前值也不能降级。旧账本另须遵守
+[安灯升级说明](stage-recovery.zh-CN.md#升级)。
+
+阶段按塔顺序，
+状态为 `pending|checking|blocked|proposed|rejected|approved|skipped`；其中
+`checking` 表示等待 Check，`blocked`
+表示 Check 异常停线。无当前阶段、无 label 或
 无有效提案时，对应字段为 `null`。阶段进度只计有效 `approved`，分母排除跳过项，
 零分母不显示为已完成。
 
@@ -192,13 +223,20 @@ Runner 状态可为
 前置条件自动达成；`"action"` 指明需操作，不用一概重开阶段。
 
 门禁不受 UI 筛选或并发槽限制。仅 `user-approval` 计审批红点；
-`worker-blocked`、`dispatch-stalled`、`missing-role-model`、`max-rejections`、
+`andon`、`dispatch-stalled`、`missing-role-model`、`max-rejections`、
 不可达的 `dependency`、`no-active-tasks` 另行展示。空项目及全终态无
 `no-active-tasks`。人工门禁按 `id` 去重排序，
 没有关联时字段为 `null`；`message` 是固定提示，不是私有阻塞原因。可信运行锁
 提供 `gateScope.adapter`，此时 `modelChecks:"evaluated"`；否则为
 `{adapter:null,modelChecks:"unknown"}`，不能据此断言无配置阻塞。`gateScope`
 还报告有效 `maxRejections` 及 `maxRejectionsSource`。
+
+阶段的 `basisCid` 是输入标识，不是可下载制品；跳过阶段为 `null`。当前停线通过
+`andonSeq` 关联来源事件（熔断为第二次 `stage.dispatch.failed`）；无停线时为
+`null`。安灯门禁还报告 `basisCid`、`action`、`kind` 和 `andonSeq`。
+`stage.andon`、`stage.retried`、定向指令、配置变更及关闭等都以安全事件摘要
+通知。历史安灯不代表当前停线；基座变更后读取快照确认清灯，不等待单独解除事件。
+HTTP/SSE 不发送安灯理由、指令正文、路径或原始错误。
 
 收到 `ledger`、`gates` 或 `runner` 通知均应将项目快照标脏并重读，不只刷新
 事件的 `taskId`。前置任务结束可使没有自身事件的等待方解锁；`gates` 只是
@@ -275,7 +313,7 @@ data: {"slug":"demo","historyId":"28c8ecf0-088f-42ea-94b3-d0261730ff86","latestS
 未知；`taskIds` 是去重、按字符串排序的受影响 ID 提示，可为超集或空数组；完整帧
 会超过 8 KiB 时用 `taskIds:null`，表示复核整个项目。`execution` 不带 SSE `id`，
 不推进 `latestSeq`、历史游标或 `recentEvents`；同水位的多帧不能按 seq 去重。
-旧 v2 客户端可忽略未知字段和命名事件。健康本机上，稳定变化自启动确认、首次退出或
+v4 客户端可忽略未知字段和命名事件。健康本机上，稳定变化自启动确认、首次退出或
 失信可检测起通常在 1 秒内可读且写出通知；仅靠租约过期时为最后续租后 60 秒加
 1 秒。不包含网络、客户端重读及渲染，不保证捕获两次采样间完整消失的短态。
 

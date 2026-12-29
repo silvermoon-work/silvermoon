@@ -110,7 +110,7 @@ it("keeps all active directives visible across rework with per-task and per-role
       ...options,
     });
   const p1 = await write("active-p1", {
-    dispatchPreconditions: await dispatch(),
+    ackDirectiveSeq: (await dispatch()).directiveWatermarkSeq,
   });
   const scoped = await addDirective({
     ledgerDir,
@@ -124,6 +124,12 @@ it("keeps all active directives visible across rework with per-task and per-role
     text: "QA rule",
   });
   await addDirective({ ledgerDir, taskId: other.id, text: "Other task rule" });
+  assert.equal(
+    loadLedgerState(ledgerDir).tasks.get(task.id).tower.stages[0]
+      .currentProposalId,
+    null,
+  );
+  const updated = await write("active-updated");
   const review = await dispatch();
   assert.deepEqual(
     review.activeDirectives.map(({ seq, acknowledged }) => [seq, acknowledged]),
@@ -145,7 +151,8 @@ it("keeps all active directives visible across rework with per-task and per-role
       reason: "Revise example",
       ...options,
     });
-  await reject(p1.proposalId);
+  await assert.rejects(() => reject(p1.proposalId));
+  await reject(updated.proposalId);
   const mixed = await dispatch();
   assert.deepEqual(
     mixed.activeDirectives.map(({ seq, acknowledged }) => [seq, acknowledged]),
@@ -188,7 +195,9 @@ it("keeps all active directives visible across rework with per-task and per-role
     getDirectiveDispatchState(state, other.id, "qa").pendingDirectives,
     crossTask.pendingDirectives,
   );
-  const p2 = await write("active-p2", { dispatchPreconditions: mixed });
+  const p2 = await write("active-p2", {
+    ackDirectiveSeq: mixed.directiveWatermarkSeq,
+  });
   await reject(p2.proposalId);
   const rework = await dispatch();
   assert.ok(rework.activeDirectives.every((d) => d.acknowledged));
@@ -200,7 +209,13 @@ it("keeps all active directives visible across rework with per-task and per-role
   );
 
   await retireDirective({ ledgerDir, id: scoped.id });
-  const p3 = await write("active-p3", { dispatchPreconditions: rework });
+  await assert.rejects(
+    () => write("active-stale", { dispatchPreconditions: rework }),
+    { code: "STALE_DISPATCH" },
+  );
+  const p3 = await write("active-p3", {
+    ackDirectiveSeq: (await dispatch()).directiveWatermarkSeq,
+  });
   await reject(p3.proposalId);
   const retired = await dispatch();
   assert.deepEqual(
@@ -527,16 +542,7 @@ describe("Phase 4.2 — Consensus Identity, Approver Policy, Stale Dispatch & Co
       approvers: ["arch"],
       reopen: true,
     });
-    assert.ok(
-      reduced.currentConsensusId !== null,
-      "Remaining approver already approved -> consensus reached",
-    );
-    assert.notEqual(
-      reduced.currentConsensusId,
-      oldConsensusId,
-      "MUST mint brand-new consensusId, never reuse old",
-    );
-    assert.equal(reduced.currentConsensusId, reduced.seq);
+    assert.equal(reduced.currentConsensusId, null);
 
     // Downstream s2 MUST be invalidated!
     let st = loadLedgerState(ledgerDir);
@@ -551,17 +557,34 @@ describe("Phase 4.2 — Consensus Identity, Approver Policy, Stale Dispatch & Co
     });
     assert.equal(expanded.currentConsensusId, null);
 
-    // Only "dev" needs to approve (arch's approval on p1 is preserved!)
-    const c2 = await approveStage({
+    const p2 = await proposeStage({
+      ledgerDir,
+      role: "pm",
+      taskId: t.id,
+      stageId: "s1",
+      fromDir: makeDraft(join(tmpRoot, "ap1"), "s1"),
+    });
+    assert.equal(p2.artifactCid, p1.artifactCid);
+    assert.notEqual(p2.proposalId, p1.proposalId);
+    const preliminary = await approveStage({
       ledgerDir,
       actor: "dev",
       approver: "dev",
       taskId: t.id,
       stageId: "s1",
-      proposalId: p1.proposalId,
+      proposalId: p2.proposalId,
+    });
+    assert.equal(preliminary.currentConsensusId, null);
+    const c2 = await approveStage({
+      ledgerDir,
+      actor: "arch",
+      approver: "arch",
+      taskId: t.id,
+      stageId: "s1",
+      proposalId: p2.proposalId,
     });
     assert.equal(c2.currentConsensusId, c2.seq);
-    assert.notEqual(c2.currentConsensusId, reduced.currentConsensusId);
+    assert.notEqual(c2.currentConsensusId, oldConsensusId);
   });
 
   it("rejects stale in-flight dispatches with STALE_DISPATCH and preserves draftDir", async () => {
@@ -737,9 +760,9 @@ describe("Phase 4.2 — Consensus Identity, Approver Policy, Stale Dispatch & Co
     });
 
     const st = loadLedgerState(ledgerDir);
-    assert.equal(getPendingDirectives(st, tA.id, "pm").length, 0);
+    assert.equal(getPendingDirectives(st, tA.id, "pm", "s1").length, 0);
     assert.equal(
-      getPendingDirectives(st, tB.id, "pm").length,
+      getPendingDirectives(st, tB.id, "pm", "s1").length,
       1,
       "Acknowledging on Task A MUST NOT swallow Task B's directive",
     );

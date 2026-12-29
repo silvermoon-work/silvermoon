@@ -34,10 +34,11 @@ import {
   openRunnerSessions,
   parseSessionPolicy,
   readEvents,
-  reopenStage,
+  retryStage,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
+  stageBasis,
   transact,
 } from "../src/core.mjs";
 import { recordDispatchLaunch } from "../src/dispatch-comparisons.mjs";
@@ -563,7 +564,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
     "Verified fixes: B1; open: B2",
   );
   assert.deepEqual(runner().dispatches, []);
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -572,7 +573,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
   const repropose = step();
   const review = step();
   assert.equal(eventFor(review).payload.reason, "Verified fixes: B2; open: R1");
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -820,7 +821,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   const publish = async (packet, owner) => {
     const {
       events: [matchedEvent],
-    } = await transact(ledgerDir, () => ({
+    } = await transact(ledgerDir, (state) => ({
       events: [
         {
           type: "stage.proposed",
@@ -828,9 +829,21 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
           payload: {
             taskId: packet.taskId,
             stageId: packet.stageId,
+            basisCid: stageBasis(state._raw, state.tasks.get(packet.taskId), 0),
             dispatchId: packet.dispatchId,
+            dispatchFence: {
+              roleCid: state.roles.get(packet.role).cid,
+              dispatchEpoch: task.dispatchEpoch,
+              towerRevision: task.towerRevision,
+              workspaceRevision: task.workspaceRevision,
+              contractRevision: 1,
+              approvalPolicyRevision: 1,
+              expectedProposalId: null,
+            },
             artifactCid: "index-fixture",
             proposer: packet.role,
+            contractRevision: 1,
+            upstreamConsensusId: null,
           },
         },
       ],
@@ -862,7 +875,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
   write({ ...ready, turnCount: 3 });
   const near = open({ ...policy, maxDispatches: 4 }).claim(
-    { ...pkt, latestReopen: { reason: "Finish rework" } },
+    { ...pkt, stageId: "next-stage" },
     profile,
     task,
   );

@@ -113,7 +113,7 @@ export const repairObjectViews = (ledger) =>
     return { events: [] };
   });
 
-export async function publishObjectViews(ledger, plan) {
+export async function publishObjectViews(ledger, plan, { beforeCommit } = {}) {
   const journal = join(ledger, OBJECT_VIEW_JOURNAL);
   let entries = [];
   let event;
@@ -131,7 +131,8 @@ export async function publishObjectViews(ledger, plan) {
         return outcome;
       },
       {
-        beforeCommit: ({ events }) => {
+        beforeCommit: async ({ events }) => {
+          await beforeCommit?.();
           event = events[0];
           const temp = `${journal}.${randomUUID()}.tmp`;
           try {

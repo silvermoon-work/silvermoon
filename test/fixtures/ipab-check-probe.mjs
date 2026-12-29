@@ -35,13 +35,19 @@ import {
 } from "../../src/ipab-store.mjs";
 import { writeBundleManifest } from "../../src/bundle.mjs";
 import {
+  addDirective,
+  closeTask,
   createTask,
   importPreset,
   initProject,
+  pauseRunner,
   proposeStage,
-  reopenStage,
+  resumeRunner,
+  retryStage,
   setRoleModel,
+  setRunnerConcurrency,
   setTaskDeps,
+  setTaskPriority,
   setWorkspace,
 } from "../../src/operations.mjs";
 import {
@@ -51,6 +57,9 @@ import {
   withExclusiveLock,
 } from "../../src/events.mjs";
 import { resolveObject } from "../../src/objects.mjs";
+import { archiveProject, restoreProject } from "../../src/project-archive.mjs";
+import { resolveStorage } from "../../src/config.mjs";
+import { currentStop } from "../../src/stage-basis.mjs";
 import { deriveStageStatus } from "../../src/tower.mjs";
 import { assertWorktreeIdle } from "../../src/workspace.mjs";
 
@@ -60,6 +69,7 @@ if (!entry || !isAbsolute(entry))
 const approvalOnly = process.argv.includes("--approval-only");
 const recoveryOnly = process.argv.includes("--recovery-only");
 const landingResultOnly = process.argv.includes("--landing-result-only");
+const mechanicalOnly = process.argv.includes("--mechanical-only");
 const supplementalOnly =
   approvalOnly ||
   recoveryOnly ||
@@ -124,6 +134,732 @@ async function startHost() {
     await setTimeout(300);
   }
   throw new Error("Isolated host did not become healthy.");
+}
+
+async function proveMechanicalLanding() {
+  const repo = join(import.meta.dirname, "..", "..");
+  const project = "mechanical-probe";
+  const work = join(root, "work");
+  const remote = join(root, "bare");
+  const draft = join(root, "mechanical-candidate");
+  const home = join(root, "mechanical-home");
+  const ledgerDir = join(home, "projects", project);
+  const launched = join(root, "adapter-launched");
+  const handoffs = join(root, "adapter-handoffs");
+  const mixedLaunches = join(root, "mixed-adapter-launches");
+  const releaseAdapter = join(root, "release-mixed-adapter");
+  const shims = join(root, "shims");
+  const barrier = join(root, "push-barrier");
+  const paused = join(root, "push-paused");
+  const done = join(root, "push-exited");
+  const release = join(root, "push-release");
+  const pushes = join(root, "push-count");
+  await Promise.all([mkdir(work), mkdir(draft), mkdir(home), mkdir(shims)]);
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.hooksPath=" + join(root, "no-hooks"),
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Mechanical Test",
+        "-c",
+        "user.email=mechanical@example.invalid",
+        ...args,
+      ],
+      { cwd: work, encoding: "utf8", windowsHide: true },
+    ).trim();
+  git("init", "--initial-branch=main");
+  git("init", "--bare", "--initial-branch=main", remote);
+  git("commit", "--allow-empty", "-m", "Base");
+  git("push", remote, "HEAD:refs/heads/main");
+  const base = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "Frozen candidate");
+  const sha = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "Unreviewed worktree HEAD");
+  await writeFile(join(draft, "index.md"), "Reviewed implementation.");
+  await writeFile(join(draft, "candidate.json"), JSON.stringify({ sha }));
+  const script = join(root, "mechanical-probe-adapter.mjs");
+  await writeFile(
+    script,
+    `import assert from "node:assert/strict";
+    import {execFileSync} from "node:child_process";
+    import {randomUUID} from "node:crypto";
+    import {appendFileSync, copyFileSync, existsSync, readFileSync} from "node:fs";
+    import {join} from "node:path";
+    import {setTimeout} from "node:timers/promises";
+    const pkt = JSON.parse(readFileSync(0, "utf8"));
+    const { mechanicalHandoff, dispatchId, session, taskId, stageId, rejectionReason } = pkt;
+    const state = session.mode === "resume" ? "resumed" : "created";
+    appendFileSync(4, JSON.stringify({
+      v: 1, dispatchId, kind: "session", state,
+      sessionId: session.sessionId ?? randomUUID(),
+    }) + "\\n");
+    const worker = (command, args, input) => JSON.parse(execFileSync(process.execPath, [
+      ${JSON.stringify(join(repo, "bin", "silvermoon.mjs"))}, "worker", "--as", "dev",
+      command, "--task", taskId, "--stage", stageId, ...args, "--json",
+    ], { encoding: "utf8", input }));
+    if (stageId === "implementation") {
+      if (pkt.taskTitle.startsWith("Mixed ")) {
+        appendFileSync(${JSON.stringify(mixedLaunches)}, taskId + "\\n");
+        if (pkt.taskTitle === "Mixed independent")
+          while (!existsSync(${JSON.stringify(releaseAdapter)})) await setTimeout(50);
+      }
+      const { deliverableDir } = worker("prepare-draft", []);
+      for (const name of ["index.md", "candidate.json"])
+        copyFileSync(join(${JSON.stringify(draft)}, name), join(deliverableDir, name));
+      worker("propose-stage", ["--from", deliverableDir]);
+    } else if (mechanicalHandoff.code === "interrupted") {
+      assert.equal(mechanicalHandoff.diagnostic.observed.writeState, "unknown");
+      appendFileSync(${JSON.stringify(launched)}, session.mode + "\\n");
+    } else {
+      if (mechanicalHandoff.code === "proposal-returned") assert.match(rejectionReason, /deliverable\\.candidate/u);
+      if (mechanicalHandoff.code === "judgment-required") assert.match(JSON.stringify(pkt.activeDirectives), /fixture directive/u);
+      appendFileSync(${JSON.stringify(handoffs)}, JSON.stringify({ taskId, mode: session.mode, code: mechanicalHandoff.code, attemptSeq: mechanicalHandoff.attemptSeq }) + "\\n");
+      worker("andon", ["--reason", "-"], "Fixture operator judgment required");
+    }`,
+  );
+  await writeFile(
+    join(shims, "git"),
+    `#!/usr/bin/env node
+    const { spawnSync } = require("node:child_process");
+    const { readFileSync, writeFileSync, existsSync, appendFileSync } = require("node:fs");
+    const args = process.argv.slice(2);
+    const env = { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} };
+    const attempt = args.includes("push") && args.includes(${JSON.stringify(remote)});
+    const run = (stdio = "inherit") => spawnSync("git", args, { env, stdio }).status ?? 1;
+    const barrier = ${JSON.stringify(barrier)};
+    const phase = existsSync(barrier) ? readFileSync(barrier, "utf8") : null;
+    if (attempt) appendFileSync(${JSON.stringify(pushes)}, "push\\n");
+    const observe = ["observe", "revoke", "scheduler"].includes(phase) && args.includes("ls-remote") && args.includes(${JSON.stringify(remote)});
+    if (!(observe || (attempt && phase))) process.exit(run());
+    if (phase === "after" && run() !== 0) process.exit(1);
+    const parent = process.ppid;
+    writeFileSync(${JSON.stringify(paused)}, String(process.pid));
+    const wait = setInterval(() => {
+      if (phase === "revoke") {
+        if (existsSync(${JSON.stringify(release)})) process.exit(run());
+        return;
+      }
+      if (process.ppid === parent) return;
+      if (phase === "live" && !existsSync(${JSON.stringify(release)})) return;
+      clearInterval(wait);
+      if (phase === "live" && run("ignore") !== 0) process.exit(1);
+      writeFileSync(${JSON.stringify(done)}, phase);
+    }, 20);
+    setTimeout(() => process.exit(1), phase === "live" ? 90000 : 15000).unref();
+  `,
+    { mode: 0o700 },
+  );
+  await writeFile(
+    join(home, "config.json"),
+    JSON.stringify({
+      adapters: {
+        mechanicalProbe: {
+          executable: process.execPath,
+          args: [script],
+          sessionProtocol: 1,
+        },
+      },
+    }),
+  );
+  const proposer = await persistIpabObject(
+    join(repo, "presets", "software-dev-mechanical", "proposers", "landing"),
+  );
+  const check = await persistIpabObject(
+    join(repo, "presets", "software-dev", "checks", "landing"),
+  );
+  const mechanicalProposer = {
+    cid: proposer,
+    bind: {
+      remote: { const: remote },
+      branch: { const: "main" },
+      candidate: { input: "implementation" },
+    },
+  };
+  const historyCheck = {
+    key: "history",
+    cid: check,
+    bind: { remote: { const: remote }, branch: { const: "main" } },
+  };
+  await cli("trust", "approve", check);
+  await initProject({
+    ledgerDir,
+    slug: project,
+    goal: "Mechanical integration",
+  });
+  await importPreset({ ledgerDir, presetRef: "software-dev", skillRoot: repo });
+  const { id } = await createTask({
+    ledgerDir,
+    title: "Mechanical landing",
+    activate: true,
+    workspace: { mode: "git-worktree", path: work, baseRef: "main" },
+    towerJson: {
+      stages: [
+        { id: "implementation", proposer: "dev", approvers: [] },
+        {
+          id: "landing",
+          proposer: "dev",
+          approvers: [],
+          checks: [historyCheck],
+          mechanicalProposer,
+        },
+      ],
+    },
+  });
+  await proposeStage({
+    ledgerDir,
+    taskId: id,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith("SILVERMOON_"),
+      ),
+    ),
+    SILVERMOON_HOME: home,
+    XDG_STATE_HOME: join(root, "mechanical-session-state"),
+    LOCALAPPDATA: join(root, "mechanical-session-state"),
+    PATH: `${shims}:${process.env.PATH}`,
+    SILVERMOON_CHECK_TRUST_ROOT: publicRoot,
+    SILVERMOON_CHECK_REMOTES: JSON.stringify([remote]),
+    SILVERMOON_PROPOSER_TARGETS: JSON.stringify([
+      {
+        cid: proposer,
+        operation: "landing/v1",
+        remote,
+        branch: "main",
+        mode: "git-ff",
+        requiredChecks: [],
+      },
+    ]),
+  };
+  const launch = (steps = 2, extra = [], extraEnv = {}) =>
+    execute(
+      process.execPath,
+      [
+        join(repo, "bin", "silvermoon.mjs"),
+        "run",
+        "--ledger",
+        ledgerDir,
+        "--adapter",
+        "mechanicalProbe",
+        "--max-steps",
+        String(steps),
+        ...extra,
+        "--json",
+      ],
+      { env: { ...env, ...extraEnv }, timeout: 120_000, windowsHide: true },
+    );
+  const run = async (steps) => JSON.parse((await launch(steps)).stdout);
+  const state = () => loadLedgerState(ledgerDir);
+  const task = () => state().tasks.get(id);
+  const branch = () => git("--git-dir", remote, "rev-parse", "refs/heads/main");
+  const retry = () =>
+    retryStage({
+      ledgerDir,
+      taskId: id,
+      stageId: "landing",
+      reason: "Probe recovered basis",
+    });
+  const previewSeq = state().latestSeq;
+  await launch(2, ["--dry-run"]);
+  assert.equal(state().latestSeq, previewSeq);
+  assert.equal(existsSync(pushes), false);
+  assert.equal(existsSync(launched), false);
+  await run();
+  assert.equal(branch(), base);
+  assert.equal(task().andon.kind, "mechanical-governance");
+  assert.equal(task().andon.code, "authorization-denied");
+  await cli("trust", "approve", proposer);
+  const begins = () =>
+    readEventsAfter(ledgerDir, 0).filter(
+      ({ type }) => type === "mechanical.started",
+    );
+  const writes = async () =>
+    (await readFile(pushes, "utf8")).trim().split("\n").length;
+  async function awaitPause(pending) {
+    while (
+      !existsSync(paused) &&
+      pending.child.exitCode === null &&
+      pending.child.signalCode === null
+    )
+      await setTimeout(50);
+    assert.ok(existsSync(paused), "Runner did not reach isolated Git boundary");
+  }
+  async function awaitWriterExit(phase) {
+    const pid = Number(await readFile(paused, "utf8"));
+    for (let i = 0; i < 200; i++) {
+      try {
+        process.kill(-pid, 0);
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+        assert.equal(await readFile(done, "utf8"), phase);
+        await rm(barrier);
+        return;
+      }
+      await setTimeout(25);
+    }
+    assert.fail(`Isolated ${phase} Git writer did not exit`);
+  }
+  async function interrupt(phase) {
+    await writeFile(barrier, phase);
+    await rm(paused, { force: true });
+    await rm(done, { force: true });
+    const pending = launch();
+    const killed = assert.rejects(pending, { signal: "SIGTERM" });
+    void killed.catch(() => {});
+    await awaitPause(pending);
+    assert.equal(pending.child.kill(), true);
+    await killed;
+    if (phase !== "live") await awaitWriterExit(phase);
+    return begins().at(-1);
+  }
+  await retry();
+  const beforeStart = state().latestSeq;
+  await withExclusiveLock(getLedgerLockPath(ledgerDir), async () => {
+    const pending = launch();
+    const killed = assert.rejects(pending, { signal: "SIGTERM" });
+    void killed.catch(() => {});
+    while (
+      !existsSync(join(ledgerDir, ".runner.lock")) &&
+      pending.child.exitCode === null &&
+      pending.child.signalCode === null
+    )
+      await setTimeout(25);
+    assert.ok(existsSync(join(ledgerDir, ".runner.lock")));
+    assert.equal(state().latestSeq, beforeStart);
+    assert.equal(existsSync(pushes), false);
+    assert.equal(pending.child.kill(), true);
+    await killed;
+  });
+  assert.equal(state().latestSeq, beforeStart);
+  await writeFile(barrier, "revoke");
+  const revoking = launch();
+  void revoking.catch(() => {});
+  await awaitPause(revoking);
+  await cli("trust", "revoke", proposer);
+  await writeFile(release, "continue");
+  await revoking;
+  const revoked = begins().at(-1);
+  assert.equal(
+    task().mechanicalAttempts[revoked.payload.basisCid].code,
+    "authorization-changed",
+  );
+  assert.equal(existsSync(pushes), false);
+  await Promise.all([rm(barrier), rm(paused), rm(release)]);
+  await cli("trust", "approve", proposer);
+  await retry();
+  const before = await interrupt("before");
+  assert.equal(branch(), base);
+  assert.equal((await interrupt("observe")).seq, before.seq);
+  assert.equal(await writes(), 1);
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].outcome,
+    undefined,
+  );
+  await run();
+  assert.equal(branch(), base);
+  assert.equal(await writes(), 1);
+  assert.equal(begins().at(-1).seq, before.seq);
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].code,
+    "interrupted",
+  );
+  assert.equal(
+    task().mechanicalAttempts[before.payload.basisCid].diagnostic.observed
+      .writeState,
+    "unknown",
+  );
+  assert.equal(existsSync(launched), false);
+  await setRoleModel({
+    ledgerDir,
+    harness: "mechanicalProbe",
+    role: "dev",
+    model: "fixture",
+  });
+  await run();
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
+  assert.equal(currentStop(state()._raw, task(), 1).kind, "dispatch-stalled");
+  assert.equal(
+    readEventsAfter(ledgerDir, 0).filter(
+      ({ type }) => type === "stage.dispatch.failed",
+    ).length,
+    2,
+  );
+  assert.equal(await writes(), 1);
+  await retry();
+  const after = await interrupt("after");
+  assert.equal(branch(), sha);
+  await run();
+  assert.equal(task().status, "completed");
+  assert.equal(await writes(), 2);
+  assert.equal(begins().at(-1).seq, after.seq);
+  assert.equal(branch(), sha);
+  const landing = task().tower.stages[1];
+  const proposal = landing.proposals.at(-1);
+  assert.equal(proposal.source, "mechanical");
+  assert.equal(proposal.attemptSeq, after.seq);
+  assert.equal(proposal.check.decision, "PASS");
+  const firstEvidence = JSON.parse(
+    await readFile(
+      join(
+        await resolveObject(ledgerDir, proposal.artifactCid),
+        "evidence.json",
+      ),
+      "utf8",
+    ),
+  );
+  assert.equal(firstEvidence.candidate, sha);
+  assert.equal(firstEvidence.landedSha, sha);
+  await retry();
+  await run();
+  const recovered = task().tower.stages[1].proposals.at(-1);
+  assert.equal(recovered.attemptSeq, begins().at(-1).seq);
+  assert.equal(recovered.check.decision, "PASS");
+  assert.equal(await writes(), 2);
+  assert.equal(branch(), sha);
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
+  git("--git-dir", remote, "update-ref", "refs/heads/main", base, sha);
+  await retry();
+  const live = await interrupt("live");
+  assert.equal(branch(), base);
+  await run();
+  const stopped = task().mechanicalAttempts[live.payload.basisCid];
+  assert.equal(stopped.outcome, "blocked");
+  assert.equal(stopped.code, "write-unconfirmed");
+  assert.equal(existsSync(done), false);
+  assert.equal(branch(), base);
+  assert.equal(await writes(), 3);
+  assert.equal((await readFile(launched, "utf8")).trim().split("\n").length, 2);
+  const storage = resolveStorage({ env });
+  const file = join(root, "mechanical.tar.gz");
+  await assert.rejects(
+    archiveProject({ storage, project, out: file, keepSource: true }),
+    {
+      code: "RUNNER_UNCERTAIN",
+    },
+  );
+  await writeFile(release, "continue");
+  await awaitWriterExit("live");
+  assert.equal(branch(), sha);
+  await retry();
+  await run();
+  assert.equal(task().status, "completed");
+  assert.equal(await writes(), 3);
+  console.log(
+    JSON.stringify({
+      before: before.seq,
+      beforeStart,
+      revoked: revoked.seq,
+      after: after.seq,
+      live: live.seq,
+      blocked: stopped.finishedSeq,
+      writes: await writes(),
+      fallbacks: 2,
+    }),
+  );
+  await archiveProject({ storage, project, out: file, keepSource: true });
+  await restoreProject({ storage, from: file, slug: "mechanical-restored" });
+  const restored = loadLedgerState(
+    join(home, "projects", "mechanical-restored"),
+  ).tasks.get(id);
+  assert.deepEqual(restored.mechanicalAttempts, task().mechanicalAttempts);
+  await resolveObject(join(home, "projects", "mechanical-restored"), proposer, {
+    fresh: true,
+  });
+
+  const badCheck = await persistIpabObject(
+    join(repo, "presets", "software-dev", "checks", "deliverable"),
+  );
+  await cli("trust", "approve", badCheck);
+  const newLanding = async (label, checks = [], approvers = []) => {
+    const { id: gateTaskId } = await createTask({
+      ledgerDir,
+      title: `Mechanical ${label}`,
+      activate: true,
+      workspace: { mode: "dir", path: work },
+      towerJson: {
+        stages: [
+          { id: "implementation", proposer: "dev", approvers: [] },
+          {
+            id: "landing",
+            proposer: "dev",
+            approvers,
+            checks,
+            mechanicalProposer,
+          },
+        ],
+      },
+    });
+    return gateTaskId;
+  };
+  for (const [decision, checks, approvers] of [
+    ["no-gate", [], []],
+    ["PASS", [historyCheck], ["user"]],
+    ["FAIL", [{ key: "wrong-files", cid: badCheck, bind: {} }], []],
+    ["ERROR", [historyCheck], []],
+  ]) {
+    const gateTaskId = await newLanding(decision, checks, approvers);
+    await proposeStage({
+      ledgerDir,
+      taskId: gateTaskId,
+      stageId: "implementation",
+      role: "dev",
+      fromDir: draft,
+    });
+    if (decision === "no-gate") {
+      const hook = join(root, "interrupt-view.mjs");
+      const view = join(ledgerDir, "tasks", gateTaskId, "landing");
+      const journal = join(ledgerDir, ".object-views.json");
+      await writeFile(
+        hook,
+        `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const rename = fs.renameSync;
+        fs.renameSync = (src, dest) => {
+          if (dest === ${JSON.stringify(view)} && fs.existsSync(${JSON.stringify(journal)}))
+            process.kill(process.pid, "SIGKILL");
+          return rename(src, dest);
+        };
+        syncBuiltinESMExports();
+      `,
+      );
+      await assert.rejects(
+        launch(1, [], { NODE_OPTIONS: `--import=${hook}` }),
+        { signal: "SIGKILL" },
+      );
+      assert.equal(existsSync(journal), true);
+      assert.equal(existsSync(join(view, "evidence.json")), false);
+      const committedSeq = state().latestSeq;
+      assert.equal(state().tasks.get(gateTaskId).status, "completed");
+      await run(1);
+      assert.equal(state().latestSeq, committedSeq);
+      assert.equal(existsSync(journal), false);
+      assert.equal(existsSync(join(view, "evidence.json")), true);
+    } else await run(1);
+    const stage = () => state().tasks.get(gateTaskId).tower.stages[1];
+    const proposed = stage().proposals.at(-1);
+    assert.equal(proposed.source, "mechanical");
+    if (decision === "no-gate") {
+      assert.equal(stage().currentConsensusId, proposed.proposalId);
+    } else {
+      assert.equal(stage().currentConsensusId, null);
+      if (decision === "ERROR") await cli("trust", "revoke", check);
+      await run(1);
+      const task = state().tasks.get(gateTaskId);
+      assert.equal(stage().proposals.at(-1).check.decision, decision);
+      assert.equal(stage().currentConsensusId, null);
+      if (decision === "PASS") {
+        execFileSync(
+          process.execPath,
+          [
+            join(repo, "bin", "silvermoon.mjs"),
+            "approve-stage",
+            "--ledger",
+            ledgerDir,
+            "--task",
+            gateTaskId,
+            "--stage",
+            "landing",
+            "--proposal",
+            String(proposed.proposalId),
+            "--confirmation",
+            "-",
+            "--json",
+          ],
+          { env, input: "Isolated fixture human gate", encoding: "utf8" },
+        );
+        assert.ok(stage().currentConsensusId > proposed.proposalId);
+      } else {
+        assert.equal(
+          deriveStageStatus(task, 1),
+          decision === "FAIL" ? "rejected" : "blocked",
+        );
+        if (decision === "ERROR")
+          assert.equal(task.andon.kind, "execution-error");
+        else {
+          await run(1);
+          assert.equal(state().tasks.get(gateTaskId).andon.kind, "reported");
+        }
+        await closeTask({
+          ledgerDir,
+          taskId: gateTaskId,
+          resolution: "wont-fix",
+          reason: "End negative fixture case",
+        });
+      }
+    }
+    console.log(
+      JSON.stringify({
+        decision,
+        taskId: gateTaskId,
+        attemptSeq: proposed.attemptSeq,
+        proposalId: proposed.proposalId,
+        consensusId: stage().currentConsensusId,
+        writes: await writes(),
+      }),
+    );
+  }
+  const directiveTask = await newLanding("directive-resume");
+  await run(1); // Creates a valid session by actually proposing implementation.
+  await addDirective({
+    ledgerDir,
+    taskId: directiveTask,
+    stageId: "landing",
+    role: "dev",
+    text: "fixture directive",
+  });
+  await run(2); // Mechanical fallback, then the same role resumes to raise Andon.
+  assert.equal(state().tasks.get(directiveTask).andon.kind, "reported");
+  git("switch", "--detach", base);
+  await writeFile(join(work, "conflict.txt"), "reviewed\n");
+  git("add", "conflict.txt");
+  git("commit", "-m", "Reviewed conflicting commit");
+  const conflicted = git("rev-parse", "HEAD");
+  git("switch", "--detach", sha);
+  await writeFile(join(work, "conflict.txt"), "remote\n");
+  git("add", "conflict.txt");
+  git("commit", "-m", "Independent conflicting target");
+  const conflictingTip = git("rev-parse", "HEAD");
+  git("push", remote, "HEAD:refs/heads/main");
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: conflicted }),
+  );
+  const conflictTask = await newLanding("conflict-cold");
+  await proposeStage({
+    ledgerDir,
+    taskId: conflictTask,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  await run(2);
+  assert.equal(state().tasks.get(conflictTask).andon.kind, "reported");
+  assert.equal(branch(), conflictingTip);
+  const handoffRecords = (await readFile(handoffs, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(
+    handoffRecords.map(({ code, mode }) => [code, mode]),
+    [
+      ["proposal-returned", "new"],
+      ["judgment-required", "resume"],
+      ["merge-conflict", "new"],
+    ],
+  );
+  console.log(JSON.stringify({ handoffs: handoffRecords }));
+  assert.equal(await writes(), 3);
+
+  const mixed = await newLanding("mixed");
+  await writeFile(
+    join(draft, "candidate.json"),
+    JSON.stringify({ sha: conflictingTip }),
+  );
+  await proposeStage({
+    ledgerDir,
+    taskId: mixed,
+    stageId: "implementation",
+    role: "dev",
+    fromDir: draft,
+  });
+  await setTaskPriority({ ledgerDir, taskId: mixed, priority: "high" });
+  const otherDirectory = join(root, "independent");
+  await mkdir(otherDirectory);
+  const ordinary = async (label, path, dependsOn = []) =>
+    (
+      await createTask({
+        ledgerDir,
+        title: `Mixed ${label}`,
+        activate: true,
+        dependsOn,
+        workspace: { mode: "dir", path },
+        towerJson: {
+          stages: [{ id: "implementation", proposer: "dev", approvers: [] }],
+        },
+      })
+    ).id;
+  const shared = await ordinary("shared", work);
+  const independent = await ordinary("independent", otherDirectory);
+  const dependent = await ordinary("dependent", work, [mixed]);
+  await setTaskPriority({ ledgerDir, taskId: dependent, priority: "high" });
+  await rm(paused, { force: true });
+  await writeFile(barrier, "scheduler");
+  const mixedRun = launch(4, ["--concurrency", "2"]);
+  void mixedRun.catch(() => {});
+  await awaitPause(mixedRun);
+  const lock = join(ledgerDir, ".runner.lock");
+  const metrics = async () => JSON.parse(await readFile(lock, "utf8"));
+  const order = async () =>
+    (await readFile(mixedLaunches, "utf8")).trim().split("\n");
+  const waitUntil = async (condition) => {
+    for (let i = 0; i < 300; i++) {
+      if (await condition()) return;
+      assert.equal(
+        mixedRun.child.exitCode,
+        null,
+        "Mixed Runner exited before the expected barrier",
+      );
+      await setTimeout(50);
+    }
+    assert.fail("Mixed Runner did not reach expected barrier");
+  };
+  await waitUntil(
+    async () =>
+      existsSync(mixedLaunches) && (await metrics()).activeWorkers === 2,
+  );
+  assert.deepEqual(await order(), [independent]);
+  const mixedAttempt = begins().at(-1);
+  assert.equal(mixedAttempt.payload.taskId, mixed);
+  await setRunnerConcurrency({ ledgerDir, concurrency: 1 });
+  await waitUntil(async () => (await metrics()).concurrency === 1);
+  assert.equal(
+    (await metrics()).activeWorkers,
+    2,
+    "Shrink must not cancel admitted jobs",
+  );
+  await pauseRunner({ ledgerDir, reason: "Stop mixed fixture while sampling" });
+  await writeFile(releaseAdapter, "continue");
+  assert.equal(JSON.parse((await mixedRun).stdout).stopReason, "paused");
+  assert.deepEqual(await order(), [independent]);
+  const readPid = Number(await readFile(paused, "utf8"));
+  assert.throws(() => process.kill(-readPid, 0), { code: "ESRCH" });
+  assert.equal(
+    state().tasks.get(mixed).mechanicalAttempts[mixedAttempt.payload.basisCid]
+      .outcome,
+    undefined,
+  );
+  assert.equal(state().tasks.get(mixed).dispatchFailure, undefined);
+  await rm(barrier);
+  await resumeRunner({ ledgerDir });
+  await run(4);
+  assert.deepEqual(await order(), [independent, dependent, shared]);
+  assert.equal(state().tasks.get(mixed).status, "completed");
+  assert.equal(
+    begins().filter(({ payload }) => payload.taskId === mixed).length,
+    1,
+  );
+  assert.equal(await writes(), 3);
+  console.log(
+    JSON.stringify({
+      mixed: mixedAttempt.seq,
+      parallel: 2,
+      shrunk: 1,
+      order: await order(),
+      writes: await writes(),
+    }),
+  );
+  console.log(
+    "Real IPAB + Git: separate CID authorization, pre/post-write recovery, live old writer stop, no overlapping or repeated writes, counted fallback, independent Check and archive/restore.",
+  );
 }
 
 async function stopHost() {
@@ -437,7 +1173,7 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(
       status(),
       expected,
-      `Unexpected stage status; block reason: ${task().stageBlock?.reason ?? "none"}`,
+      `Unexpected stage status; Andon reason: ${task().andon?.reason ?? "none"}`,
     );
   const silvermoon = async (...args) => {
     const { stdout } = await execute(
@@ -523,7 +1259,7 @@ if (approval.status === null || (approval.status === 0) === revoke)
     assert.equal(status(), "blocked");
     await rm(revokeMarker);
     await rm(launchMarker);
-    await reopenStage({
+    await retryStage({
       ledgerDir,
       taskId,
       stageId,
@@ -611,7 +1347,7 @@ await runRunnerCli(process.argv.slice(2), {
       ["check.authorizationLost"],
     );
     await cli("trust", "approve", cid);
-    await reopenStage({
+    await retryStage({
       ledgerDir,
       taskId,
       stageId,
@@ -660,7 +1396,7 @@ await runRunnerCli(process.argv.slice(2), {
   expectStatus("proposed");
   assert.equal(existsSync(launchMarker), false);
   if (milestone) {
-    await reopenStage({ ...milestone, reason: "Reopen fixture prerequisite." });
+    await retryStage({ ...milestone, reason: "Retry fixture prerequisite." });
     assert.deepEqual((await takeOne()).dispatches, []);
     assert.equal(existsSync(launchMarker), false);
     assertWorktreeIdle(ledgerDir, taskId);
@@ -704,7 +1440,7 @@ await runRunnerCli(process.argv.slice(2), {
   await rm(launchMarker);
   if (integrationOnly) {
     const redo = async () => {
-      await reopenStage({
+      await retryStage({
         ledgerDir,
         taskId,
         stageId,
@@ -1118,8 +1854,8 @@ syncBuiltinESMExports();
   assert.equal(deriveStageStatus(status(first), 0), "checking");
   assert.equal(existsSync(marker), false);
   await run();
-  assert.equal(status(first).stageBlock.kind, "execution-error");
-  assert.equal(status(first).stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(status(first).andon.kind, "execution-error");
+  assert.equal(status(first).andon.reason, "CHECK_PARAMS_INVALID");
   assert.equal(existsSync(marker), false);
   console.log(
     "Composed schema: live advisory and formal Check rejected with zero Check threads.",
@@ -1130,7 +1866,7 @@ syncBuiltinESMExports();
   await submit(mixed, "work");
   await run();
   const mixedTask = status(mixed);
-  assert.equal(mixedTask.stageBlock.reason, "CHECK_PARAMS_INVALID");
+  assert.equal(mixedTask.andon.reason, "CHECK_PARAMS_INVALID");
   assert.equal(deriveStageStatus(mixedTask, 0), "blocked");
   const [proposal] = mixedTask.tower.stages[0].proposals;
   assert.equal(proposal.check.decision, "ERROR");
@@ -1170,8 +1906,8 @@ syncBuiltinESMExports();
   await run();
   const landed = status(landing);
   assert.equal(deriveStageStatus(landed, 1), "blocked");
-  assert.equal(landed.stageBlock.kind, "execution-error");
-  assert.equal(landed.stageBlock.checkKey, "landing");
+  assert.equal(landed.andon.kind, "execution-error");
+  assert.equal(landed.andon.checkKey, "landing");
   const [attempt] = landed.tower.stages[1].proposals;
   assert.equal(attempt.check.decision, "ERROR");
   assert.equal(landed.tower.stages[1].currentConsensusId, null);
@@ -1211,7 +1947,7 @@ await import(pathToFileURL(process.argv[1]).href);
   );
   const failed = status(lostResult);
   assert.equal(deriveStageStatus(failed, 0), "blocked");
-  assert.equal(failed.stageBlock.reason, "CHECK_IPAB_UNAVAILABLE");
+  assert.equal(failed.andon.reason, "CHECK_IPAB_UNAVAILABLE");
   const [unretained] = failed.tower.stages[0].proposals;
   assert.equal(unretained.check.decision, "ERROR");
   assert.deepEqual(unretained.check.results, []);
@@ -1324,7 +2060,7 @@ syncBuiltinESMExports();
   await run();
   const recovered = status(taskId);
   assert.equal(deriveStageStatus(recovered, 0), "blocked");
-  assert.equal(recovered.stageBlock.reason, "CHECK_INTERRUPTED");
+  assert.equal(recovered.andon.reason, "CHECK_INTERRUPTED");
   console.log(
     "Runner did not release its OS reservation on terminate acknowledgement; after exact exit and restart, the interrupted attempt became one ERROR without retrying the old thread.",
   );
@@ -1373,7 +2109,7 @@ async function proveQueuedApproval({
   assert.equal(
     deriveStageStatus(checked, 0),
     "proposed",
-    checked.stageBlock?.reason,
+    checked.andon?.reason,
   );
   const proofForward = join(root, "proof-forward.mjs");
   const observations = join(root, "approver-observations.txt");
@@ -1652,7 +2388,7 @@ await import(pathToFileURL(entry).href);
   const assertBlocked = (attempt, codes, decisions) => {
     const task = attempt.current();
     assert.equal(deriveStageStatus(task, 0), "blocked");
-    assert.ok(codes.includes(task.stageBlock.reason));
+    assert.ok(codes.includes(task.andon.reason));
     const events = eventsFor(attempt);
     assert.deepEqual(
       events
@@ -1783,7 +2519,9 @@ try {
     roots[name] = await persistIpabObject(directory);
     assert.deepEqual(await loadCheckBundle(roots[name]), plan);
   }
-  if (supplementalOnly) {
+  if (mechanicalOnly) {
+    await proveMechanicalLanding();
+  } else if (supplementalOnly) {
     const repo = join(import.meta.dirname, "..", "..");
     const home = join(root, "silvermoon-home");
     await mkdir(home);

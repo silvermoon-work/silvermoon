@@ -1,0 +1,14 @@
+{
+  "abi": "silvermoon.proposer/v1",
+  "operation": "landing/v1",
+  "parametersSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["remote", "branch"],
+    "properties": {
+      "remote": { "type": "string", "minLength": 1, "maxLength": 1024 },
+      "branch": { "type": "string", "minLength": 1, "maxLength": 240 }
+    }
+  },
+  "inputs": ["candidate"]
+}

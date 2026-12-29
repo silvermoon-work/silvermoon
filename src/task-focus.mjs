@@ -11,9 +11,17 @@ export function parseTaskFocus(flags) {
     throw new Error("Flag --workspace cannot contain a NUL character.");
   }
   const tag = getStrictOptionalString(flags, "tag");
+  let normalizedTag = null;
+  if (tag !== undefined) {
+    try {
+      normalizedTag = normalizeTaskTag(tag);
+    } catch (error) {
+      throw makeError("INVALID_ARGUMENT", `--tag: ${error.message}`);
+    }
+  }
   return {
     workspace: workspace ? normalizeResourceLockKey(workspace) : null,
-    tag: tag === undefined ? null : normalizeTaskTag(tag),
+    tag: normalizedTag,
   };
 }
 
@@ -64,7 +72,7 @@ export function validateWaitFlags(flags) {
   if (obsolete) {
     throw makeError(
       "LEGACY_WAIT_SYNTAX",
-      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or reopen-stage to redo a stage.`,
+      `--${obsolete} was removed. Use --tags/--tag for grouping, set-task-deps --at for waits, or retry-stage to redo a stage.`,
     );
   }
   if (flags.status === "blocked") {
