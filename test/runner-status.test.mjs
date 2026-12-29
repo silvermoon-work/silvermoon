@@ -879,7 +879,7 @@ const identity = ["--task", pkt.taskId, "--stage", pkt.stageId];
 if (pkt.taskTitle === "block") {
   const reasonFile = file("block-reason");
   writeFileSync(reasonFile, "Blocked during pause");
-  worker("block-stage", ...identity, "--reason", reasonFile);
+  worker("andon", ...identity, "--reason", reasonFile);
 } else {
   const draft = worker("prepare-draft", ...identity);
   writeFileSync(join(draft.deliverableDir, "index.md"), "# Controlled dispatch\\n");
@@ -1602,12 +1602,12 @@ test("Non-watch pause reports a Worker gate recorded during drain", async (t) =>
   assert.equal(s.seen(a, "work-exited"), true);
   const block = readEvents(s.f.ledger).find(
     ({ type, payload }) =>
-      type === "stage.blocked" && payload.dispatchId === dispatchId,
+      type === "stage.andon" && payload.dispatchId === dispatchId,
   );
   assert.ok(block);
   assert.deepEqual(
-    result.needUserItems.map(({ reason, blockSeq }) => [reason, blockSeq]),
-    [["worker-blocked", block.seq]],
+    result.needUserItems.map(({ reason, andonSeq }) => [reason, andonSeq]),
+    [["andon", block.seq]],
   );
   assert.equal(result.reportedNeedUserCount, 1);
 });

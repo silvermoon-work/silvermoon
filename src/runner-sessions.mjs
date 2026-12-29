@@ -13,7 +13,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { atomicWriteSync } from "./atomic-write.mjs";
 import { hasLaterRoleLaunch } from "./dispatch-comparisons.mjs";
 import { makeError } from "./errors.mjs";
@@ -40,7 +48,7 @@ const matchResult = (event, pkt) =>
     ? (event.payload.proposer ?? event.actor) === pkt.role
     : ["stage.approved", "stage.rejected"].includes(event.type)
       ? event.payload.approver === pkt.role
-      : ["stage.dispatch.failed", "stage.blocked"].includes(event.type) &&
+      : ["stage.dispatch.failed", "stage.andon"].includes(event.type) &&
         event.payload.role === pkt.role);
 
 export function parseSessionPolicy(flags) {
@@ -129,8 +137,8 @@ export function planSession(binding, entry, policy) {
   return null;
 }
 
-const normalized = (path) =>
-  process.platform === "win32" ? path.toLowerCase() : path;
+const windows = process.platform === "win32";
+const normalized = (path) => (windows ? path.toLowerCase() : path);
 const related = (a, b) => {
   const contains = (root, target) => {
     const suffix = relative(root, target);
@@ -142,7 +150,32 @@ const related = (a, b) => {
   return contains(a, b) || contains(b, a);
 };
 
-function checkDirectory(path, create, privateDirectory) {
+function physicalPath(path) {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (error.code !== "ENOENT" || parent === path) throw error;
+    return join(physicalPath(parent), basename(path));
+  }
+}
+
+function isDirectoryAlias(path, physical, parent) {
+  if (!windows || normalized(dirname(physical)) !== normalized(parent))
+    return false;
+  // A short name must identify the same directory under the verified parent.
+  const alias = lstatSync(path, { bigint: true });
+  const target = lstatSync(physical, { bigint: true });
+  return (
+    alias.isDirectory() &&
+    target.isDirectory() &&
+    alias.ino !== 0n &&
+    alias.ino === target.ino &&
+    alias.dev === target.dev
+  );
+}
+
+function checkDirectory(path, parent, create, privateDirectory) {
   if (create) {
     try {
       mkdirSync(path, { mode: 0o700 });
@@ -151,16 +184,18 @@ function checkDirectory(path, create, privateDirectory) {
     }
   }
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return false;
+  if (!stat) return null;
+  if (!stat.isDirectory()) throw new Error("Unsafe session state directory");
+  const physical = realpathSync.native(path);
   if (
-    !stat.isDirectory() ||
-    normalized(realpathSync.native(path)) !== normalized(path) ||
+    (normalized(physical) !== normalized(path) &&
+      !isDirectoryAlias(path, physical, parent)) ||
     (privateDirectory &&
       process.getuid &&
       (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
   )
     throw new Error("Unsafe session state directory");
-  if (privateDirectory && process.platform === "win32") {
+  if (privateDirectory && windows) {
     const fingerprint = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
     if (verifiedWindowsDirectories.get(path) !== fingerprint) {
       const probe = spawnSync(
@@ -198,39 +233,40 @@ exit 0`,
       verifiedWindowsDirectories.set(path, fingerprint);
     }
   }
-  return true;
+  return physical;
 }
 
 function localRoot(create, excluded) {
-  const base =
-    process.platform === "win32"
-      ? process.env.LOCALAPPDATA
-      : process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  if (
-    !base ||
-    !isAbsolute(base) ||
-    (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(base))
-  )
+  const base = windows
+    ? process.env.LOCALAPPDATA
+    : process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  if (!base || !isAbsolute(base) || (windows && !/^[A-Za-z]:[\\/]/.test(base)))
     throw new Error("No local state root");
-  const paths = [];
-  for (let path = resolve(base); dirname(path) !== path; path = dirname(path))
-    paths.unshift(path);
-  const root = join(base, "silvermoon", "runner-sessions", "v1");
+  const root = join(resolve(base), "silvermoon", "runner-sessions", "v1");
+  const physicalRoot = windows ? physicalPath(root) : root;
   if (
     excluded.some(
-      (path) => path && related(normalized(root), normalized(resolve(path))),
+      (path) =>
+        path &&
+        (related(normalized(root), normalized(resolve(path))) ||
+          (windows &&
+            related(
+              normalized(physicalRoot),
+              normalized(physicalPath(resolve(path))),
+            ))),
     )
   )
     throw new Error("Overlapping local state root");
-  for (const path of paths)
-    if (!checkDirectory(path, create, false)) return null;
-  for (const path of [
-    join(base, "silvermoon"),
-    join(base, "silvermoon", "runner-sessions"),
-    root,
-  ])
-    if (!checkDirectory(path, create, path === root)) return null;
-  return root;
+  const paths = [];
+  let parent = root;
+  for (; dirname(parent) !== parent; parent = dirname(parent))
+    paths.unshift(parent);
+  if (windows) parent = realpathSync.native(parent);
+  for (const path of paths) {
+    parent = checkDirectory(path, parent, create, path === root);
+    if (!parent) return null;
+  }
+  return parent;
 }
 
 function readSlot(path) {
@@ -503,8 +539,7 @@ export function openRunnerSessions({ ledgerDir, storage, state, policy }) {
               nearLimit:
                 !exact(entry.contextTelemetry) &&
                 entry.turnCount === policy.maxDispatches - 1 &&
-                (entry.lastStageId !== pkt.stageId ||
-                  Boolean(pkt.latestReopen)),
+                entry.lastStageId !== pkt.stageId,
             },
           }),
           finish({

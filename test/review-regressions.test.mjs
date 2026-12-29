@@ -51,6 +51,7 @@ import {
   withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -106,13 +107,13 @@ it("all Worker submissions keep an addition stale even if it is retired before s
         "content",
       );
       const base = { ledgerDir, taskId: task.id, stageId: "s1" };
-      const proposal =
-        action !== "propose" &&
-        (await proposeStage({
+      const newProposal = () =>
+        proposeStage({
           ...base,
           role: "pm",
           fromDir: draftDir,
-        }));
+        });
+      let proposal;
       const dispatch = async () =>
         (
           await computeNextAction(loadLedgerState(ledgerDir), {
@@ -174,8 +175,10 @@ it("all Worker submissions keep an addition stale even if it is retired before s
         scope: "project",
         text: "Existing rule",
       });
+      if (action !== "propose") proposal = await newProposal();
       const old = await dispatch();
       await retireDirective({ ledgerDir, id: existing.id });
+      if (action !== "propose") proposal = await newProposal();
       await addDirective({
         ledgerDir,
         scope: "project",
@@ -186,7 +189,7 @@ it("all Worker submissions keep an addition stale even if it is retired before s
       assert.equal(unchanged.directiveWatermarkSeq, old.directiveWatermarkSeq);
       assert.deepEqual(unchanged.activeDirectives, []);
       await assert.rejects(() => submit(old, existing.seq + 1), {
-        code: "INVALID_DIRECTIVE_ACK",
+        code: "STALE_DISPATCH",
       });
       const added = await addDirective({
         ledgerDir,
@@ -197,8 +200,9 @@ it("all Worker submissions keep an addition stale even if it is retired before s
       await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
       assert.deepEqual(readEvents(ledgerDir), before);
       await retireDirective({ ledgerDir, id: added.id });
-      const afterRetirement = readEvents(ledgerDir);
       await assert.rejects(() => submit(old), { code: "STALE_DISPATCH" });
+      if (action !== "propose") proposal = await newProposal();
+      const afterRetirement = readEvents(ledgerDir);
       const fresh = await dispatch();
       assert.equal(fresh.directiveWatermarkSeq, added.seq);
       assert.deepEqual(fresh.activeDirectives, []);
@@ -235,17 +239,14 @@ it("all Worker submissions keep an addition stale even if it is retired before s
       );
       assert.deepEqual(readEvents(ledgerDir), afterRetirement);
       assert.ok(existsSync(join(draftDir, "index.md")));
-      const valid = submitCli(
-        ["--ack-directives", String(added.seq)],
-        action === "propose" ? null : fresh,
-      );
+      const valid = submitCli(["--ack-directives", String(added.seq)]);
       assert.equal(valid.status, 0, valid.stderr);
       const events = readEvents(ledgerDir);
       assert.equal(events.length, afterRetirement.length + 1);
       assert.equal(events.at(-1).payload.ackDirectiveSeq, added.seq);
       assert.equal(
         loadLedgerState(ledgerDir).directiveWatermarks.get(
-          `${task.id}:${role}`,
+          `${task.id}:${role}:${base.stageId}`,
         ),
         added.seq,
       );
@@ -388,7 +389,7 @@ describe("Runner dependency updates", () => {
       );
       assert.ok(fresh);
       await assert.rejects(submit(dispatch), { code: "STALE_DISPATCH" });
-      await submit(fresh);
+      await withRegisteredDispatch(ledgerDir, fresh, submit);
     }
   });
 
@@ -979,7 +980,6 @@ describe("closure source, reference, and terminal-state guards", () => {
       taskId: active.id,
       role: "pm",
       fromDir,
-      dispatchPreconditions: dispatch,
     });
     const completed = loadLedgerState(ledgerDir);
     assert.equal(completed.tasks.get(active.id).status, "completed");
@@ -1077,7 +1077,7 @@ describe("Architect Review Blocking Regressions (B1–B10)", () => {
       const curPath = join(ledgerDir, "events", "current.jsonl");
       const dupLine = JSON.stringify({
         seq: 2,
-        eventSchemaVersion: 1,
+        eventSchemaVersion: 2,
         ts: "2026-01-01T00:00:00Z",
         type: "runner.paused",
         actor: "silvermoon",

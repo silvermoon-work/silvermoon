@@ -29,13 +29,20 @@ import {
   getLatestSeq,
   initProject,
   pauseRunner,
+  tagTask,
 } from "../lib/core.mjs";
 import { EVENT_POLL_MS } from "../src/event-wakeup.mjs";
-import { withExclusiveLock } from "../src/events.mjs";
+import {
+  loadLedgerState,
+  withExclusiveLock,
+  writeSnapshot,
+} from "../src/events.mjs";
 import { inspectRunner } from "../src/runner-status.mjs";
+import { mechanicalIdentity } from "../src/proposer-state.mjs";
 import { createStatusHub } from "../src/status-hub.mjs";
 import { createStatusProjects } from "../src/status-projects.mjs";
 import { digestToken, startStatusServer } from "../src/status-server.mjs";
+import { reduceEvents, stageBasis } from "../src/tower.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
 const cli = "bin/silvermoon.mjs";
@@ -207,15 +214,317 @@ function eventRow(
   actor = "silvermoon",
   ts = "2026-12-01T10:00:00.000Z",
 ) {
-  return `${JSON.stringify({ seq, type, ts, actor, payload })}\n`;
+  if (type === "stage.proposed")
+    payload = {
+      proposer: actor,
+      contractRevision: 1,
+      upstreamConsensusId: null,
+      ...payload,
+    };
+  if (
+    ["stage.proposed", "stage.approved"].includes(type) &&
+    payload.basisCid === undefined
+  )
+    payload = { ...payload, basisCid: boardBasis(payload.taskId) };
+  return `${JSON.stringify({ eventSchemaVersion: 2, seq, type, ts, actor, payload })}\n`;
 }
+
+test("v4 CLI, wait, HTTP and SSE agree on a mechanical fallback without public diagnostics", async (t) => {
+  const f = fixture(t);
+  const slug = "mechanical-observation";
+  const { current, ledgerDir } = await f.project(slug);
+  const cid = "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue";
+  const task = boardTask(1);
+  const stage = (id, fields = {}) => ({
+    id,
+    deliverable: id,
+    proposer: "dev",
+    approvers: [],
+    ...fields,
+  });
+  task.towerSpec.stages = [
+    stage("implementation"),
+    stage("landing", {
+      mechanicalProposer: {
+        cid,
+        bind: {
+          remote: { const: "https://github.com/example/private-target.git" },
+          branch: { const: "main" },
+          candidate: { input: "implementation" },
+        },
+      },
+    }),
+  ];
+  appendFileSync(
+    current,
+    eventRow(2, "mechanical.enabled", { version: 1 }) +
+      eventRow(3, "task.created", task),
+  );
+  const before = loadLedgerState(ledgerDir);
+  appendFileSync(
+    current,
+    eventRow(
+      4,
+      "stage.proposed",
+      {
+        taskId: "1",
+        stageId: "implementation",
+        source: "llm",
+        basisCid: stageBasis(before._raw, before.tasks.get("1"), 0),
+        artifactCid: cid,
+      },
+      "dev",
+    ),
+  );
+  const state = loadLedgerState(ledgerDir);
+  const identity = mechanicalIdentity(state._raw, state.tasks.get("1"), 1);
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  const status = async () => (await query(address, statusPath(slug))).body;
+  assert.equal((await query(address, "/api/health")).body.protocolVersion, 4);
+  assert.equal((await status()).tasks[0].stages[1].mechanical.state, "ready");
+  appendFileSync(current, eventRow(5, "mechanical.started", identity));
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 5),
+    "mechanical start streamed",
+  );
+  assert.equal((await status()).tasks[0].stages[1].mechanical.state, "running");
+  const candidate = "6".repeat(40);
+  appendFileSync(
+    current,
+    eventRow(6, "mechanical.finished", {
+      ...identity,
+      attemptSeq: 5,
+      outcome: "fallback",
+      code: "merge-conflict",
+      diagnostic: {
+        code: "merge-conflict",
+        step: "prepare",
+        observed: { candidate, writeState: "none" },
+      },
+    }),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 6),
+    "mechanical fallback streamed",
+  );
+  const runJson = async (...args) =>
+    JSON.parse(
+      (
+        await run(
+          process.execPath,
+          [cli, ...args, "--project", slug, "--json"],
+          { env: f.env },
+        )
+      ).stdout,
+    );
+  const shown = await runJson("show-task", "--task", "1");
+  const waited = await runJson(
+    "wait-event",
+    "--task",
+    "1",
+    "--on",
+    "task-change",
+    "--after-seq",
+    "5",
+    "--timeout-ms",
+    "50",
+  );
+  const snapshot = await status();
+  const history = (await query(address, `${historyPath(slug)}?afterSeq=5`))
+    .body;
+  const streamed = payloads(client, "ledger").find(
+    ({ seq }) => seq === 6,
+  ).event;
+  const projection = ({ basisCid, mechanical, proposalSource }) => ({
+    basisCid,
+    mechanical,
+    proposalSource,
+  });
+  assert.deepEqual(
+    projection(waited.tasks[0]),
+    projection(snapshot.tasks[0].stages[1]),
+  );
+  assert.deepEqual(
+    projection(shown.task.stages[1]),
+    projection(waited.tasks[0]),
+  );
+  assert.equal(waited.tasks[0].lastChangeSeq, 6);
+  assert.deepEqual(waited.tasks[0].changes, ["mechanical"]);
+  assert.equal(streamed.basisCid, identity.basisCid);
+  assert.equal(streamed.attemptSeq, 5);
+  assert.equal(streamed.outcome, "fallback");
+  assert.deepEqual(history.events, [streamed]);
+  assert.deepEqual(snapshot.recentEvents.at(-1), streamed);
+  assert.equal(
+    shown.task.stages[1].mechanicalHandoff.diagnostic.observed.candidate,
+    candidate,
+  );
+  assert.doesNotMatch(
+    JSON.stringify({ snapshot, history, streamed, waited }),
+    /private-target|66666666|diagnostic.*candidate/u,
+  );
+  client.close();
+  appendFileSync(
+    current,
+    eventRow(
+      7,
+      "stage.proposed",
+      {
+        taskId: "1",
+        stageId: "landing",
+        basisCid: identity.basisCid,
+        upstreamConsensusId: 4,
+        source: "llm",
+        attemptSeq: 5,
+        artifactCid: cid,
+      },
+      "dev",
+    ),
+  );
+  const reconnected = await stream(t, address, { "Last-Event-ID": "5" });
+  const recovered = await status();
+  const backfill = (await query(address, `${historyPath(slug)}?afterSeq=6`))
+    .body;
+  assert.equal(recovered.latestSeq, 7);
+  assert.equal(recovered.tasks[0].stages[1].proposalSource, "llm");
+  assert.equal(recovered.tasks[0].stages[1].mechanical.state, "fallback");
+  assert.equal(backfill.events[0].proposalSource, "llm");
+  assert.equal(backfill.events[0].attemptSeq, 5);
+  assert.deepEqual(payloads(reconnected, "ledger"), []);
+});
 
 const boardStage = {
   id: "design",
+  deliverable: "design",
   label: "设计",
   proposer: "arch",
   approvers: ["user"],
 };
+
+function boardBasis(id) {
+  const { _raw, tasks } = reduceEvents([
+    JSON.parse(eventRow(1, "task.created", boardTask(id))),
+  ]);
+  return stageBasis(_raw, tasks.get(id), 0);
+}
+
+test("an incompatible snapshot prefix is isolated from healthy projects in HTTP and SSE", async (t) => {
+  const f = fixture(t);
+  const old = await f.project("legacy");
+  const healthy = await f.project("healthy");
+  const state = loadLedgerState(old.ledgerDir);
+  writeSnapshot(old.ledgerDir, state._raw);
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  assert.equal((await query(address, statusPath("legacy"))).status, 200);
+  const sentinel = "PRIVATE-LEGACY-PREFIX";
+  const first = JSON.parse(readFileSync(old.current, "utf8"));
+  atomicWriteSync(
+    old.current,
+    eventRow(1, first.type, { ...first.payload, goal: sentinel }).replace(
+      '"eventSchemaVersion":2,',
+      "",
+    ),
+  );
+  await until(
+    () =>
+      client.frames.includes(
+        event("project", { slug: "legacy", state: "unavailable" }),
+      ),
+    "legacy project became unavailable",
+  );
+  const bad = await query(address, statusPath("legacy"));
+  const history = await query(address, historyPath("legacy"));
+  assert.equal(bad.status, 503);
+  assert.equal(history.status, 503);
+  assert.match(JSON.stringify(bad.body), /PROJECT_UNAVAILABLE/);
+  appendFileSync(healthy.current, eventRow(2, "task.created", boardTask("1")));
+  await until(
+    () =>
+      payloads(client, "ledger").some(
+        ({ slug, seq }) => slug === "healthy" && seq === 2,
+      ),
+    "healthy project still publishes",
+  );
+  assert.equal((await query(address, statusPath("healthy"))).status, 200);
+  assert.doesNotMatch(
+    JSON.stringify([bad.body, history.body, client.frames]),
+    new RegExp(sentinel),
+  );
+});
+
+test("HTTP and SSE report Andon and retry without disclosing the reason", async (t) => {
+  const f = fixture(t);
+  const project = await f.project("andon");
+  appendFileSync(
+    project.current,
+    eventRow(2, "role.defined", { id: "arch" }) +
+      eventRow(3, "task.created", boardTask("1")),
+  );
+  const { address } = await localServer(t, f, {
+    observers: { heartbeatMs: 50 },
+  });
+  const client = await stream(t, address);
+  const status = async () => (await query(address, statusPath("andon"))).body;
+  const basisCid = (await status()).tasks[0].stages[0].basisCid;
+  const secret = "PRIVATE-ANDON-SENTINEL";
+  appendFileSync(
+    project.current,
+    eventRow(
+      4,
+      "stage.andon",
+      {
+        taskId: "1",
+        stageId: "design",
+        role: "arch",
+        action: "propose",
+        dispatchId: "dispatch-andon",
+        dispatchEpoch: 1,
+        proposalId: null,
+        basisCid,
+        kind: "reported",
+        reason: secret,
+      },
+      "arch",
+    ),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 4),
+    "Andon notification",
+  );
+  const stopped = await status();
+  assert.equal(stopped.tasks[0].stages[0].andonSeq, 4);
+  assert.equal(stopped.recentEvents.at(-1).type, "stage.andon");
+  assert.equal(stopped.needUserItems[0].reason, "andon");
+  assert.equal(stopped.needUserItems[0].basisCid, basisCid);
+  assert.equal(
+    stopped.tasks[0].gates[0].nextStep,
+    "核实停线原因，修正受影响的输入或等待环境恢复。",
+  );
+  assert.doesNotMatch(JSON.stringify(stopped), /retry-stage --task/);
+  appendFileSync(
+    project.current,
+    eventRow(5, "stage.retried", {
+      taskId: "1",
+      stageId: "design",
+      previousBasisCid: basisCid,
+      reason: secret,
+    }),
+  );
+  await until(
+    () => payloads(client, "ledger").some(({ seq }) => seq === 5),
+    "retry notification",
+  );
+  const resumed = await status();
+  assert.equal(resumed.tasks[0].stages[0].andonSeq, null);
+  assert.notEqual(resumed.tasks[0].stages[0].basisCid, basisCid);
+  assert.deepEqual(resumed.needUserItems, []);
+  assert.equal(resumed.recentEvents.at(-1).type, "stage.retried");
+  assert.ok(
+    !JSON.stringify([stopped, resumed, client.frames]).includes(secret),
+  );
+});
 
 function boardTask(id) {
   return {
@@ -595,7 +904,7 @@ test("one watcher per project: half-lines, lock-only Runner changes, surviving c
   await until(() => first.frames.includes(": keepalive"), "heartbeat");
   const row = Buffer.from(
     JSON.stringify({
-      eventSchemaVersion: 1,
+      eventSchemaVersion: 2,
       seq: 2,
       ts: new Date().toISOString(),
       type: "runner.paused",
@@ -1061,6 +1370,93 @@ test("v2 emits a project gate notice when another task closes the prerequisite",
   assert.ok(!JSON.stringify(after).includes("PRIVATE-CLOSURE"));
 });
 
+test("publishes terminal tag edits in SSE and the status snapshot", async (t) => {
+  const f = fixture(t);
+  const slug = "terminal-tags";
+  const { ledgerDir, current } = await f.project(slug);
+  appendFileSync(
+    current,
+    eventRow(2, "task.created", boardTask(1)) +
+      eventRow(3, "task.closed", {
+        taskId: "1",
+        resolution: "obsolete",
+        targetTaskId: null,
+        reason: "Retired",
+      }) +
+      eventRow(4, "task.created", {
+        ...boardTask(2),
+        towerSpec: { stages: [{ ...boardStage, approvers: [] }] },
+      }),
+  );
+  const { _raw, tasks } = loadLedgerState(ledgerDir);
+  appendFileSync(
+    current,
+    eventRow(
+      5,
+      "stage.proposed",
+      {
+        taskId: "2",
+        stageId: "design",
+        basisCid: stageBasis(_raw, tasks.get("2"), 0),
+      },
+      "arch",
+    ),
+  );
+  const { address } = await localServer(t, f);
+  const client = await stream(t, address);
+  const get = () => query(address, statusPath(slug));
+  const before = await get();
+  assert.equal(before.status, 200);
+  assert.deepEqual(before.body.tags, ["api"]);
+  const updates = [];
+  for (const [taskId, status] of [
+    ["1", "closed"],
+    ["2", "completed"],
+  ]) {
+    assert.equal(
+      before.body.tasks.find(({ id }) => id === taskId).status,
+      status,
+    );
+    updates.push(
+      await tagTask({
+        ledgerDir,
+        taskId,
+        add: ["archive"],
+        remove: ["api"],
+      }),
+    );
+  }
+  await until(
+    () => payloads(client, "ledger").length === 2,
+    "terminal tag updates delivered",
+  );
+  const after = await get();
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.body.tags, ["archive"]);
+  assert.deepEqual(
+    after.body.tasks,
+    before.body.tasks.map((task) => ({ ...task, tags: ["archive"] })),
+  );
+  const recent = after.body.recentEvents.slice(-2);
+  assert.deepEqual(
+    recent.map(({ seq, type, taskId }) => ({ seq, type, taskId })),
+    updates.map(({ seq, taskId }) => ({
+      seq,
+      type: "task.tags.updated",
+      taskId,
+    })),
+  );
+  assert.deepEqual(
+    payloads(client, "ledger"),
+    recent.map((event) => ({
+      slug,
+      seq: event.seq,
+      historyId: after.body.historyId,
+      event,
+    })),
+  );
+});
+
 test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging share one event projection", async (t) => {
   const f = fixture(t);
   const p = await f.project("中文");
@@ -1088,7 +1484,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   assert.deepEqual((await get("/api/health")).body, {
     ok: true,
     service: "silvermoon",
-    protocolVersion: 2,
+    protocolVersion: 4,
   });
   const client = await stream(t, address, auth);
   await until(
@@ -1112,6 +1508,10 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       proposer: "arch",
       approvers: ["user"],
       currentProposalId: null,
+      basisCid: boardBasis("1"),
+      mechanical: { state: "unconfigured", attemptSeq: null },
+      proposalSource: null,
+      andonSeq: null,
     },
   ]);
   const proposal = {
@@ -1203,6 +1603,7 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
       ...proposal,
       proposalId: 3,
       approver: "user",
+      confirmation: "PRIVATE-CONFIRMATION",
     }) + eventRow(6, "runner.paused", { reason: "PRIVATE-PAUSE" }),
   );
   unlinkSync(p.lock);
@@ -1230,6 +1631,143 @@ test("v2 readiness, same-prefix reads, lock-only gates and reconnect paging shar
   );
   assert.deepEqual((await page(7)).events, []);
   assert.equal(third.hasMore, false);
+});
+
+test("AC-10: built serve v3 exposes attribute snapshots and correlates SSE with history", async (t) => {
+  const f = fixture(t);
+  const slug = "tag-qa";
+  await f.project(slug);
+  const invoke = async (...args) =>
+    JSON.parse(
+      (
+        await run(
+          process.execPath,
+          [cli, ...args, "--project", slug, "--json"],
+          { env: f.env, timeout: 5000 },
+        )
+      ).stdout,
+    );
+  const a = await invoke(
+    "create-task",
+    "--title",
+    "A",
+    "--tags",
+    "domain",
+    "--tags",
+    "domain:ipab",
+  );
+  const b = await invoke(
+    "create-task",
+    "--title",
+    "B",
+    "--tags",
+    "domain:ipab",
+  );
+  await invoke("create-task", "--title", "C", "--tags", "domain:silvermoon");
+  const held = await reservePort();
+  const { port } = held.address();
+  const reserved = once(held, "close");
+  held.close();
+  await reserved;
+  const child = spawn(
+    process.execPath,
+    [
+      cli,
+      "serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--token",
+      "-",
+    ],
+    { env: f.env },
+  );
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stdin.end(`${token}\n`);
+  await until(() => output.includes("listening"), "attribute server readiness");
+  const address = { address: "127.0.0.1", port };
+  const get = (path) => query(address, path, { headers: auth });
+  assert.equal((await query(address, statusPath(slug))).status, 401);
+  const health = (await get("/api/health")).body;
+  assert.equal(health.service, "silvermoon");
+  assert.equal(health.protocolVersion, 4);
+  const snapshot = async () => (await get(statusPath(slug))).body;
+  const baseline = await snapshot();
+  assert.deepEqual(baseline.tags, [
+    "domain",
+    "domain:ipab",
+    "domain:silvermoon",
+  ]);
+  const { historyId } = baseline;
+  const client = await stream(t, address, auth);
+  const summarize = async (after, seq, taskId) => {
+    const page = (
+      await get(`${historyPath(slug)}?afterSeq=${after}&historyId=${historyId}`)
+    ).body;
+    assert.equal(page.historyId, historyId);
+    assert.equal(page.nextAfterSeq, seq);
+    assert.equal(page.hasMore, false);
+    assert.equal(page.events.length, 1);
+    const [item] = page.events;
+    assert.deepEqual(
+      [item.type, item.taskId, item.seq, item.stageId],
+      ["task.tags.updated", taskId, seq, null],
+    );
+    for (const field of ["payload", "add", "remove"])
+      assert.equal(Object.hasOwn(item, field), false);
+    return item;
+  };
+  let cursor = baseline.latestSeq;
+  for (const [option, tag, tags] of [
+    ["--add", "domain:silvermoon", ["domain", "domain:silvermoon"]],
+    ["--remove", "domain:", ["domain"]],
+  ]) {
+    const { seq } = await invoke("tag-task", "--task", a.id, option, tag);
+    await until(
+      () => payloads(client, "ledger").some((item) => item.seq === seq),
+      `SSE tag delta ${seq}`,
+    );
+    const item = await summarize(cursor, seq, a.id);
+    assert.deepEqual(
+      payloads(client, "ledger").find((notice) => notice.seq === seq),
+      { slug, historyId, seq, event: item },
+    );
+    const view = await snapshot();
+    assert.equal(view.latestSeq, seq);
+    assert.deepEqual(view.tasks.find(({ id }) => id === a.id).tags, tags);
+    assert.deepEqual(view.tags, baseline.tags);
+    cursor = seq;
+  }
+  client.close();
+  const { seq } = await invoke(
+    "tag-task",
+    "--task",
+    b.id,
+    "--remove",
+    "domain:ipab",
+  );
+  const reconnect = await stream(t, address, {
+    ...auth,
+    "Last-Event-ID": String(cursor),
+  });
+  await summarize(cursor, seq, b.id);
+  const after = await snapshot();
+  assert.equal(after.latestSeq, seq);
+  assert.deepEqual(after.tags, ["domain", "domain:silvermoon"]);
+  assert.deepEqual(after.tasks.find(({ id }) => id === b.id).tags, []);
+  assert.deepEqual(payloads(reconnect, "ledger"), []);
+  reconnect.close();
 });
 
 test("v2 windows, validated cursors and same-directory reset", async (t) => {

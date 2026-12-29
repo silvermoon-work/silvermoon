@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import {
   DISPATCH_FAILURE_THRESHOLD,
   activateTask,
+  addDirective,
   applyEventToRawState,
   approveStage,
   archiveProject,
@@ -34,16 +35,20 @@ import {
   rejectStage,
   resolveObject,
   resolveStorage,
-  reopenStage,
+  retryStage,
   restoreProject,
+  retireDirective,
   serializeRawState,
   setRoleModel,
   setTaskDeps,
   setWorkspace,
+  stageBasis,
   tagTask,
   transact,
+  updateStage,
   writeSnapshot,
 } from "../lib/core.mjs";
+import { getCurrentSegmentPath } from "../src/events.mjs";
 import { cliEnv } from "./cli-env.mjs";
 
 const exec = promisify(execFile);
@@ -57,12 +62,407 @@ const stage = (id, proposer = "dev", approvers = []) => ({
   deliverable: id,
 });
 const reason = "需要先解决冲突。\n保留 `Markdown`。";
+const maximumReason = "灯".repeat(1365) + "!";
 const relevantEvents = (events) =>
   events.filter(({ type }) =>
-    ["stage.dispatch.failed", "stage.blocked", "task.stage.reopened"].includes(
-      type,
-    ),
+    ["stage.dispatch.failed", "stage.andon", "stage.retried"].includes(type),
   );
+
+test("backlog input changes consume work without reactivating the task or reviving an Andon", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design", "dev", ["user"]), stage("next")],
+    `success(worker("andon", ["--reason=-"], reason));`,
+  );
+  const key = { ledgerDir: f.ledger, taskId: f.id };
+  const basis = () => {
+    const state = loadLedgerState(f.ledger);
+    return stageBasis(state._raw, state.tasks.get(f.id), 0);
+  };
+  const human = {
+    ...key,
+    actor: "silvermoon",
+    approver: "user",
+    stageId: "design",
+    confirmation: "Confirmed",
+  };
+  const { proposalId } = await f.submit("design");
+  await deactivateTask({ ...key, reason });
+  await addDirective({ ...key, scope: "task", text: "Task correction" });
+  assert.equal(f.getTask().status, "backlog");
+  assert.equal(f.getTask().tower.stages[0].currentProposalId, null);
+  await activateTask(key);
+  await assert.rejects(approveStage({ ...human, proposalId }));
+
+  const targeted = await addDirective({
+    ...key,
+    scope: "task",
+    stageId: "design",
+    text: "Targeted correction",
+  });
+  f.run("--max-steps", "1");
+  const original = f.getTask().andon;
+  assert.ok(original);
+  const originalEpoch = f.getTask().dispatchEpoch;
+  f.cli([
+    "insert-stage",
+    "--task",
+    f.id,
+    "--after",
+    "next",
+    "--stage-spec",
+    JSON.stringify(stage("later")),
+  ]);
+  assert.equal(f.getTask().dispatchEpoch, originalEpoch);
+  assert.deepEqual(f.getTask().andon, original);
+  await deactivateTask({ ...key, reason });
+  await activateTask(key);
+  assert.deepEqual(f.getTask().andon, original);
+
+  await deactivateTask({ ...key, reason });
+  const initialBasis = basis();
+  const project = await addDirective({
+    ledgerDir: f.ledger,
+    scope: "project",
+    text: "Project correction",
+  });
+  assert.notEqual(basis(), initialBasis);
+  assert.equal(f.getTask().andon, undefined);
+  await retireDirective({ ledgerDir: f.ledger, id: project.id });
+  assert.equal(basis(), initialBasis);
+  await activateTask(key);
+  assert.equal(f.getTask().andon, undefined);
+
+  await transact(f.ledger, (state) => ({
+    events: [
+      {
+        type: "stage.dispatch.failed",
+        actor: "silvermoon",
+        payload: {
+          taskId: f.id,
+          stageId: "design",
+          role: "dev",
+          action: "propose",
+          dispatchEpoch: state.tasks.get(f.id).dispatchEpoch,
+          proposalId: null,
+          basisCid: stageBasis(state._raw, state.tasks.get(f.id), 0),
+          dispatchId: "attempt",
+          outcome: "failed",
+          exitCode: 1,
+          signal: null,
+        },
+      },
+    ],
+  }));
+  assert.equal(f.getTask().dispatchFailure.count, 1);
+  await deactivateTask({ ...key, reason });
+  await addDirective({ ...key, scope: "task", text: "After failure" });
+  assert.equal(f.getTask().dispatchFailure, undefined);
+  await activateTask(key);
+
+  const replacement = await f.submit("design");
+  await deactivateTask({ ...key, reason });
+  await retireDirective({ ledgerDir: f.ledger, id: targeted.id });
+  assert.equal(f.getTask().status, "backlog");
+  await activateTask(key);
+  await assert.rejects(
+    approveStage({ ...human, proposalId: replacement.proposalId }),
+  );
+  const events = f.events();
+  const cutoff = events.length - 4;
+  const snapshot = serializeRawState(
+    reduceEvents(events.slice(0, cutoff))._raw,
+  );
+  assert.deepEqual(
+    serializeRawState(reduceEvents(events.slice(cutoff), snapshot)._raw),
+    serializeRawState(reduceEvents(events)._raw),
+  );
+});
+
+test("Worker task views keep Andon metadata but not local stop evidence across tasks and roles", async (t) => {
+  const secret = "PRIVATE-WORKER-WAIT-EVIDENCE";
+  const f = await fixture(
+    t,
+    [stage("design")],
+    `success(worker("andon", ["--reason=-"], ${JSON.stringify(secret)}));`,
+  );
+  await f.makeTask("Unrelated task", { activate: false });
+  f.run("--max-steps", "1");
+  assert.equal(f.wait("--task", f.id).gates[0].message, secret);
+  for (const role of ["dev", "qa"]) {
+    const show = f.cli(["worker", "--as", role, "show-task", "--task", f.id]);
+    const list = f.cli(["worker", "--as", role, "list-tasks"]);
+    assert.equal(list.tasks.length, 2);
+    for (const view of [show.task, list.tasks.find(({ id }) => id === f.id)]) {
+      for (const gate of [view.gates[0], view.blockers[0]]) {
+        assert.equal(gate.kind, "andon");
+        assert.equal(gate.andonSeq, f.getTask().andon.seq);
+        assert.equal(gate.basisCid, f.getTask().andon.basisCid);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify({ show, list }), new RegExp(secret));
+  }
+});
+
+async function assertResultRejected(ledger, result, code) {
+  const current = getCurrentSegmentPath(ledger);
+  const before = readFileSync(current);
+  const prefix = readEvents(ledger);
+  const snapshot = serializeRawState(reduceEvents(prefix)._raw);
+  const raw = deserializeRawState(snapshot);
+  const event = {
+    ...result,
+    eventSchemaVersion: 2,
+    seq: snapshot.seq + 1,
+    ts: prefix.at(-1).ts,
+  };
+  assert.throws(() => applyEventToRawState(raw, event), { code });
+  assert.deepEqual(serializeRawState(raw), snapshot);
+  assert.throws(() => reduceEvents([...prefix, event]), { code });
+  assert.throws(() => reduceEvents([event], snapshot), { code });
+  await assert.rejects(
+    transact(ledger, () => ({ events: [result] })),
+    {
+      code,
+    },
+  );
+  assert.deepEqual(readFileSync(current), before);
+  assert.deepEqual(serializeRawState(loadLedgerState(ledger)._raw), snapshot);
+}
+
+test("Andon dispatch is consumed after A-B-A in trial, full replay and snapshot replay", async (t) => {
+  const ledger = mkdtempSync(join(tmpdir(), "sm-andon-aba-"));
+  t.after(() => rmSync(ledger, { force: true, recursive: true }));
+  await initProject({ ledgerDir: ledger, slug: "demo", goal: "Andon ABA" });
+  const scope = { taskId: "1", stageId: "work" };
+  const append = (...events) =>
+    transact(ledger, () => ({ events }), { segmentSize: 999 });
+  const { state: initial } = await append(
+    {
+      type: "role.defined",
+      actor: "silvermoon",
+      payload: { id: "dev", cid: "dev-cid" },
+    },
+    {
+      type: "task.created",
+      actor: "silvermoon",
+      payload: {
+        id: "1",
+        title: "Work",
+        status: "active",
+        dependencies: [],
+        towerSpec: { stages: [stage("work")] },
+      },
+    },
+  );
+  const basis = (state) => stageBasis(state._raw, state.tasks.get("1"), 0);
+  const basisCid = basis(initial);
+  const dispatch = { ...scope, basisCid, dispatchId: "old-dispatch" };
+  const { state: stopped } = await append({
+    type: "stage.andon",
+    actor: "dev",
+    payload: {
+      ...dispatch,
+      role: "dev",
+      action: "propose",
+      dispatchEpoch: 1,
+      proposalId: null,
+      kind: "reported",
+      reason,
+    },
+  });
+  assert.equal(stopped.tasks.get("1").andon.seq, 4);
+  const { state: changed } = await append({
+    type: "directive.added",
+    actor: "silvermoon",
+    payload: { scope: "task", taskId: "1", text: "Correction" },
+  });
+  assert.notEqual(basis(changed), basisCid);
+  const { state: restored } = await append({
+    type: "directive.retired",
+    actor: "silvermoon",
+    payload: { id: "dir-5", addedSeq: 5 },
+  });
+  assert.equal(restored.latestSeq, 6);
+  assert.equal(basis(restored), basisCid);
+  assert.equal(restored.tasks.get("1").dispatchEpoch, 3);
+  assert.equal(restored.tasks.get("1").andon, undefined);
+  const snapshot = serializeRawState(restored._raw);
+  const snapshotPath = writeSnapshot(ledger, restored._raw);
+  const snapshotBytes = readFileSync(snapshotPath);
+  const old = {
+    type: "stage.proposed",
+    actor: "dev",
+    payload: {
+      ...dispatch,
+      proposer: "dev",
+      artifactCid: "fixture",
+      contractRevision: 1,
+      upstreamConsensusId: null,
+    },
+  };
+  const fence = {
+    roleCid: "dev-cid",
+    dispatchEpoch: 3,
+    towerRevision: 1,
+    workspaceRevision: 1,
+    contractRevision: 1,
+    approvalPolicyRevision: 1,
+    expectedProposalId: null,
+  };
+  const proposal = (dispatchId, patch = {}) => ({
+    ...old,
+    payload: {
+      ...old.payload,
+      dispatchId,
+      dispatchFence: { ...fence, ...patch },
+    },
+  });
+  for (const result of [
+    old,
+    proposal("old-dispatch", { dispatchEpoch: 1 }),
+    proposal("old-dispatch"),
+    proposal("unconsumed", { dispatchEpoch: 1 }),
+    proposal("unconsumed", { roleCid: "stale-role" }),
+    proposal("unconsumed", { expectedProposalId: 99 }),
+  ]) {
+    await assertResultRejected(ledger, result, "STALE_DISPATCH");
+  }
+  assert.deepEqual(readFileSync(snapshotPath), snapshotBytes);
+  const { events, state } = await append(proposal("fresh-dispatch"));
+  assert.equal(state.tasks.get("1").status, "completed");
+  assert.equal(state.tasks.get("1").tower.stages[0].currentConsensusId, 7);
+  assert.deepEqual(
+    serializeRawState(reduceEvents(events, snapshot)._raw),
+    serializeRawState(reduceEvents(readEvents(ledger))._raw),
+  );
+});
+
+test("stage result trial, full replay and snapshot deltas reject invalid actors, work and reviews without side effects", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design", "dev", ["arch", "user"])],
+    `process.exitCode = 7;`,
+  );
+  const proposal = (task, extra = {}) => ({
+    type: "stage.proposed",
+    actor: "dev",
+    payload: {
+      taskId: f.id,
+      stageId: "design",
+      basisCid: stageBasis(loadLedgerState(f.ledger)._raw, task, 0),
+      proposer: "dev",
+      artifactCid: "fixture",
+      contractRevision: 1,
+      upstreamConsensusId: null,
+      ...extra,
+    },
+  });
+  const verify = (result, code) => assertResultRejected(f.ledger, result, code);
+  await verify({ ...proposal(f.getTask()), actor: "arch" }, "FORBIDDEN");
+  await verify(
+    proposal(f.getTask(), { contractRevision: 2 }),
+    "STALE_DISPATCH",
+  );
+  await verify(
+    proposal(f.getTask(), { upstreamConsensusId: 99 }),
+    "STALE_DISPATCH",
+  );
+
+  const { proposalId } = await f.submit("design");
+  f.run("--max-steps", "1");
+  assert.equal(f.getTask().dispatchFailure.count, 1);
+  const review = (actor, patch = {}, type = "stage.approved") => ({
+    type,
+    actor,
+    payload: {
+      taskId: f.id,
+      stageId: "design",
+      basisCid: proposal(f.getTask()).payload.basisCid,
+      proposalId,
+      approver: "user",
+      ...patch,
+    },
+  });
+  await verify(proposal(f.getTask()), "STALE_DISPATCH");
+  await verify(review("dev", { confirmation: "Confirmed" }), "FORBIDDEN");
+  await verify(review("silvermoon"), "FORBIDDEN");
+  await verify(review("qa", { approver: "arch" }), "FORBIDDEN");
+  await verify(
+    review("arch", { approver: "arch", proposalId: proposalId - 1 }),
+    "STALE_DISPATCH",
+  );
+  await verify(
+    review("arch", { approver: "arch" }, "stage.rejected"),
+    "INVALID_TEXT_INPUT",
+  );
+  const task = f.getTask();
+  for (const type of ["stage.approved", "stage.rejected"]) {
+    await verify(
+      review(
+        "arch",
+        {
+          approver: "arch",
+          reason: "Rework",
+          dispatchId: "stale-review",
+          dispatchFence: {
+            roleCid: loadLedgerState(f.ledger).roles.get("arch").cid,
+            dispatchEpoch: task.dispatchEpoch - 1,
+            towerRevision: task.towerRevision,
+            workspaceRevision: task.workspaceRevision,
+            contractRevision: 1,
+            approvalPolicyRevision: 1,
+            expectedProposalId: proposalId,
+          },
+        },
+        type,
+      ),
+      "STALE_DISPATCH",
+    );
+  }
+  await transact(f.ledger, () => ({
+    events: [review("silvermoon", { confirmation: "Confirmed" })],
+  }));
+  await verify(
+    review("silvermoon", { confirmation: "Again" }),
+    "INVALID_STATE",
+  );
+  await transact(f.ledger, () => ({
+    events: [review("arch", { approver: "arch" })],
+  }));
+  assert.equal(f.getTask().status, "completed");
+});
+
+test("equal tower configuration preserves live submission; insertion before work revokes exactly once", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design"), stage("future")],
+    `
+const { configureTower, insertStage, loadLedgerState, readEvents } = await import(${JSON.stringify(coreUrl)});
+const key = { ledgerDir: pkt.ledgerDir, taskId: pkt.taskId };
+const task = () => loadLedgerState(pkt.ledgerDir).tasks.get(pkt.taskId);
+const original = task();
+const before = readEvents(pkt.ledgerDir);
+assert.equal((await configureTower({ ...key, enable: ["design"] })).seq, null);
+assert.deepEqual(readEvents(pkt.ledgerDir), before);
+assert.equal(task().towerRevision, original.towerRevision);
+const dir = draft();
+if (task().title === "Insert before") {
+  await insertStage({ ...key, beforeStageId: "design", stageSpec: ${JSON.stringify(stage("earlier"))} });
+  assert.equal(task().dispatchEpoch, original.dispatchEpoch + 1);
+  failure(worker("propose-stage", ["--from", dir]), "STALE_DISPATCH");
+} else {
+  success(worker("propose-stage", ["--from", dir]));
+}
+`,
+  );
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "completed");
+  const second = await f.makeTask("Insert before", { priority: "urgent" });
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "stale");
+  const replaced = loadLedgerState(f.ledger).tasks.get(second.id);
+  assert.equal(replaced.tower.stages[0].stageId, "earlier");
+  assert.equal(replaced.tower.stages[1].currentProposalId, null);
+});
 
 test("wait-event preserves the Check challenge kind and affected instance", async (t) => {
   const f = await fixture(
@@ -80,8 +480,8 @@ test("wait-event preserves the Check challenge kind and affected instance", asyn
       },
     ],
     `
-failure(worker("block-stage", ["--check", "unknown", "--reason=-"], reason));
-success(worker("block-stage", ["--check", "workspace", "--reason=-"], reason));
+failure(worker("andon", ["--check", "unknown", "--reason=-"], reason));
+success(worker("andon", ["--check", "workspace", "--reason=-"], reason));
 `,
   );
   assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "blocked");
@@ -89,11 +489,11 @@ success(worker("block-stage", ["--check", "workspace", "--reason=-"], reason));
   assert.equal(outcome, "matched");
   assert.equal(gates.length, 1);
   const [gate] = gates;
-  assert.equal(gate.reason, "worker-blocked");
+  assert.equal(gate.reason, "andon");
   assert.equal(gate.kind, "challenged");
   assert.equal(gate.checkKey, "workspace");
   assert.equal(gate.stageId, "design");
-  assert.equal(gate.blockSeq, f.getTask().stageBlock.seq);
+  assert.equal(gate.andonSeq, f.getTask().andon.seq);
 });
 
 async function fixture(
@@ -281,6 +681,83 @@ function assertSameGate(status, waited, why) {
   return gate;
 }
 
+test("directives preserve the approved prefix until explicitly targeted and never resurrect an old Andon", async (t) => {
+  const f = await fixture(
+    t,
+    [stage("design", "dev", ["arch"]), stage("work")],
+    `success(worker("andon", ["--reason=-"], reason));`,
+  );
+  const { proposalId, artifactCid } = await f.submit("design");
+  const approve = (id) =>
+    approveStage({
+      ledgerDir: f.ledger,
+      taskId: f.id,
+      stageId: "design",
+      actor: "arch",
+      approver: "arch",
+      proposalId: id,
+    });
+  await approve(proposalId);
+  const upstream = f.getTask().tower.stages[0].currentConsensusId;
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "blocked");
+  const first = f.getTask().andon;
+  const directive = (options = {}) =>
+    addDirective({
+      ledgerDir: f.ledger,
+      taskId: f.id,
+      text: "Updated work inputs",
+      ...options,
+    });
+  const other = await f.makeTask("Independent", { activate: false });
+  const irrelevant = await directive({ taskId: other.id });
+  await retireDirective({ ledgerDir: f.ledger, id: irrelevant.id });
+  const tag = (option, value) =>
+    f.cli(["tag-task", "--task", f.id, option, value]);
+  tag("--add", "domain:ipab");
+  tag("--add", "domain:silvermoon");
+  assert.deepEqual(f.getTask().tags, ["domain:silvermoon"]);
+  assert.equal(f.wait().gates[0].basisCid, first.basisCid);
+  tag("--remove", "domain:");
+  assert.deepEqual(f.getTask().tags, []);
+  assert.equal(f.getTask().andon.seq, first.seq);
+  const noOp = await updateStage({
+    ledgerDir: f.ledger,
+    taskId: f.id,
+    stageId: "work",
+    patch: { label: " work " },
+  });
+  assert.equal(noOp.seq, null);
+  assert.equal(f.wait().gates[0].basisCid, first.basisCid);
+  const workInput = await directive();
+  assert.equal(f.getTask().tower.stages[0].currentConsensusId, upstream);
+  assert.notEqual(f.status().parallelizable[0].basisCid, first.basisCid);
+  assert.equal(f.wait("--after-seq", String(first.seq - 1)).outcome, "timeout");
+  await retireDirective({ ledgerDir: f.ledger, id: workInput.id });
+  assert.equal(f.status().parallelizable[0].basisCid, first.basisCid);
+  assert.equal(f.wait().outcome, "timeout");
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "blocked");
+  await directive({ stageId: "design" });
+  assert.equal(f.getTask().andon, undefined);
+  assert.equal(f.status().parallelizable[0].stageId, "design");
+  assert.equal(f.getTask().tower.stages[0].currentConsensusId, null);
+  const revised = await f.submit("design");
+  assert.equal(revised.artifactCid, artifactCid);
+  assert.notEqual(revised.proposalId, proposalId);
+  assert.equal(f.getTask().tower.stages[0].currentConsensusId, null);
+  await approve(revised.proposalId);
+  assert.notEqual(f.getTask().tower.stages[0].currentConsensusId, upstream);
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "blocked");
+  await closeTask({
+    ledgerDir: f.ledger,
+    taskId: f.id,
+    resolution: "wont-fix",
+    reason,
+  });
+  assert.equal(f.getTask().status, "closed");
+  assert.equal(f.getTask().andon, undefined);
+  assert.equal(f.wait().outcome, "timeout");
+});
+
 for (const [first, second] of [
   ["blocked", "blocked"],
   ["failed", "failed"],
@@ -306,7 +783,7 @@ if (pkt.taskId !== "1") {
     const [attempt] = relevantEvents(f.events());
     assert.equal(f.getTask().dispatchFailure.count, 1);
     assert.equal(f.getTask().dispatchFailure.seq, attempt.seq);
-    assert.equal(f.getTask().stageBlock, undefined);
+    assert.equal(f.getTask().andon, undefined);
     if (!review)
       assert.equal(
         f.wait("--after-seq", String(attempt.seq - 1)).outcome,
@@ -350,13 +827,13 @@ if (pkt.taskId !== "1") {
       "dispatch-stalled",
     );
     assert.equal(gate.action, review ? "review" : "propose");
-    assert.equal(gate.blockSeq, failures[1].seq);
+    assert.equal(gate.andonSeq, failures[1].seq);
     assert.equal(gate.attempts, 2);
     assert.equal(gate.threshold, 2);
     assert.equal(gate.lastOutcome, second);
     assert.deepEqual(
       next.needUserItems.map(({ reason }) => reason),
-      review ? ["dispatch-stalled", "user-approval"] : ["dispatch-stalled"],
+      ["dispatch-stalled"],
     );
     assert.equal(f.wait("--task", f.id, "--tag", "other").outcome, "timeout");
     assert.equal(
@@ -382,16 +859,17 @@ if (pkt.taskId !== "1") {
       1,
     );
     assert.equal(
-      f.wait("--after-seq", String(gate.blockSeq)).outcome,
+      f.wait("--after-seq", String(gate.andonSeq)).outcome,
       "timeout",
     );
     const { dispatchEpoch, towerRevision } = f.getTask();
     const reopen = f.cli(
-      ["reopen-stage", "--task", f.id, "--stage", "design", "--reason=-"],
+      ["retry-stage", "--task", f.id, "--stage", "design", "--reason=-"],
       { input: reason },
     );
-    assert.equal(reopen.blockSeq, gate.blockSeq);
-    assert.equal(reopen.dispatchEpoch, dispatchEpoch + 1);
+    assert.equal(reopen.previousBasisCid, gate.basisCid);
+    assert.notEqual(reopen.basisCid, gate.basisCid);
+    assert.equal(f.getTask().dispatchEpoch, dispatchEpoch + 1);
     assert.equal(f.getTask().towerRevision, towerRevision);
     assert.equal(f.wait().outcome, "timeout");
     f.cli(["resume-runner"]);
@@ -401,7 +879,7 @@ if (pkt.taskId !== "1") {
     assert.equal(f.wait("--after-seq", String(before)).outcome, "timeout");
     f.run("--max-steps", "1");
     assert.ok(
-      f.wait("--after-seq", String(before)).gates[0].blockSeq > gate.blockSeq,
+      f.wait("--after-seq", String(before)).gates[0].andonSeq > gate.andonSeq,
     );
   });
 }
@@ -419,11 +897,11 @@ for (const review of [false, true]) {
 const { readEvents, addDirective } = await import(${JSON.stringify(coreUrl)});
 const pre = JSON.parse(process.env.SILVERMOON_DISPATCH_PRECONDITIONS);
 const block = ["--reason", reasonFile];
-const badBlock = (...args) => failure(worker("block-stage", ...args));
+const badBlock = (...args) => failure(worker("andon", ...args));
 const old = (patch) => ({ SILVERMOON_DISPATCH_PRECONDITIONS: JSON.stringify({ ...pre, ...patch }) });
 const before = readEvents(pkt.ledgerDir);
 const invalidFile = join(pkt.ledgerDir, "bad-reason.txt");
-for (const bytes of [Buffer.alloc(0), Buffer.from([0xff]), Buffer.from("你".repeat(1366)), Buffer.from(" \\n ")]) {
+for (const bytes of [Buffer.alloc(0), Buffer.from([0xff]), Buffer.from("灯".repeat(1365) + "!!"), Buffer.from(" \\n ")]) {
   writeFileSync(invalidFile, bytes);
   badBlock(["--reason", invalidFile]);
 }
@@ -434,10 +912,10 @@ for (const args of [
   ...["future", "skipped", "missing"].map((stage) => [...block, "--target-stage", stage]),
 ]) badBlock(args);
 for (const [taskId, stageId] of [["2", "design"], [pkt.taskId, "future"]]) {
-  failure(worker("block-stage", block, undefined, {}, ["--task", taskId, "--stage", stageId, "--json"]), "FORBIDDEN");
+  failure(worker("andon", block, undefined, {}, ["--task", taskId, "--stage", stageId, "--json"]), "FORBIDDEN");
 }
 for (const patch of [{ dispatchId: "forged" }, { dispatchEpoch: pre.dispatchEpoch - 1 }, { directiveWatermarkSeq: pre.directiveWatermarkSeq + 1 }]) {
-  failure(worker("block-stage", block, undefined, {
+  failure(worker("andon", block, undefined, {
     ...old(patch), ...(patch.dispatchId && { SILVERMOON_DISPATCH_ID: patch.dispatchId }),
   }), "STALE_DISPATCH");
 }
@@ -445,7 +923,7 @@ assert.deepEqual(readEvents(pkt.ledgerDir), before);
 if (process.env.SM_STALE_DIRECTIVE) {
   await addDirective({ ledgerDir: pkt.ledgerDir, scope: "task", taskId: pkt.taskId, text: "Relevant change" });
   const updated = readEvents(pkt.ledgerDir);
-  failure(worker("block-stage", block), "STALE_DISPATCH");
+  failure(worker("andon", block), "STALE_DISPATCH");
   assert.deepEqual(readEvents(pkt.ledgerDir), updated);
   writeFileSync(join(pkt.ledgerDir, "directive-checked"), "");
   process.exit(9);
@@ -453,16 +931,17 @@ if (process.env.SM_STALE_DIRECTIVE) {
 writeFileSync(join(pkt.ledgerDir, "saved-env.json"), JSON.stringify(Object.fromEntries(
   Object.entries(process.env).filter(([key]) => key.startsWith("SILVERMOON_"))
 )));
-const args = pkt.action === "review" ? ["--reason=-"] : ["--target-stage", pkt.stageId, ...block];
-const text = pkt.action === "review" ? reason + "\\x1b[31m" : reason;
-const { taskId, stageId, action, targetStageId, blockSeq } = success(worker("block-stage", args, text));
-assert.deepEqual({ taskId, stageId, action, targetStageId }, {
-  taskId: pkt.taskId, stageId: pkt.stageId, action: pkt.action, targetStageId: pkt.action === "review" ? null : pkt.stageId,
+const args = pkt.action === "review" ? ["--reason=-"] : block;
+const text = pkt.action === "review" ? reason + "\\x1b[31m" : ${JSON.stringify(maximumReason)};
+if (pkt.action === "propose") writeFileSync(reasonFile, text);
+const { taskId, stageId, action, andonSeq, basisCid } = success(worker("andon", args, text));
+assert.deepEqual({ taskId, stageId, action, basisCid }, {
+  taskId: pkt.taskId, stageId: pkt.stageId, action: pkt.action, basisCid: pkt.basisCid,
 });
 const recorded = readEvents(pkt.ledgerDir);
-assert.equal(recorded.at(-1).seq, blockSeq);
+assert.equal(recorded.at(-1).seq, andonSeq);
 assert.equal(recorded.at(-1).payload.reason, text);
-failure(worker("block-stage", args, text));
+failure(worker("andon", args, text));
 if (pkt.action === "review") {
   failure(worker("approve-stage"), "STALE_DISPATCH");
   failure(worker("reject-stage", block), "STALE_DISPATCH");
@@ -488,6 +967,7 @@ process.exitCode = 9;
         "",
       );
       assert.deepEqual(relevantEvents(f.events()), []);
+      await f.submit("design");
     }
     const before = f.events().at(-1).seq;
     const wait = f.asyncCli([
@@ -511,7 +991,7 @@ process.exitCode = 9;
     let gate;
     try {
       const waited = await wait;
-      gate = assertSameGate(f.status(), waited, "worker-blocked");
+      gate = assertSameGate(f.status(), waited, "andon");
     } finally {
       writeFileSync(join(f.ledger, "released"), "");
       const result = await running;
@@ -519,21 +999,21 @@ process.exitCode = 9;
       assert.equal(result.dispatches[0].exitCode, 9);
       assert.deepEqual(result.dispatches[0].matchedEvent, {
         seq: relevantEvents(f.events())[0].seq,
-        type: "stage.blocked",
+        type: "stage.andon",
       });
     }
     assert.equal(readFileSync(join(f.ledger, "block-checked"), "utf8"), "");
-    assert.equal(gate.message, review ? reason + "\\u001b[31m" : reason);
-    assert.equal(gate.targetStageId, review ? null : "design");
+    assert.equal(gate.message, review ? reason + "\\u001b[31m" : maximumReason);
+    assert.equal(gate.basisCid, f.getTask().andon.basisCid);
     const stillCurrent = f.getTask();
     const [blocked] = relevantEvents(f.events());
     assert.deepEqual(
       relevantEvents(f.events()).map(({ type }) => type),
-      ["stage.blocked"],
+      ["stage.andon"],
     );
     assert.equal(blocked.actor, review ? "arch" : "dev");
     const reopen = [
-      "reopen-stage",
+      "retry-stage",
       "--task",
       f.id,
       "--stage",
@@ -546,7 +1026,7 @@ process.exitCode = 9;
       f.raw(reopen, { extraEnv: { SILVERMOON_ROLE: "dev" } }),
       f.raw([...reopen, "--patch", "{}"]),
       f.raw([
-        "reopen-stage",
+        "retry-stage",
         "--task",
         f.id,
         "--stage",
@@ -558,7 +1038,7 @@ process.exitCode = 9;
         "worker",
         "--as",
         "dev",
-        "block-stage",
+        "andon",
         "--task",
         f.id,
         "--stage",
@@ -569,7 +1049,7 @@ process.exitCode = 9;
       f.raw(
         [
           "worker",
-          "block-stage",
+          "andon",
           "--task",
           f.id,
           "--stage",
@@ -586,16 +1066,16 @@ process.exitCode = 9;
     ])
       assert.notEqual(invalid.status, 0);
     assert.equal(f.events().at(-1).seq, blocked.seq);
-    const { blockSeq, seq } = f.cli(reopen);
-    assert.equal(blockSeq, blocked.seq);
-    assert.equal(f.getTask().latestReopen.seq, seq);
+    const { previousBasisCid, basisCid, seq } = f.cli(reopen);
+    assert.equal(previousBasisCid, blocked.payload.basisCid);
+    assert.equal(f.getTask().tower.stages[1].retryNonce, seq);
     assert.deepEqual(
       f.getTask().tower.stages[1].proposals,
       stillCurrent.tower.stages[1].proposals,
     );
     assert.equal(f.getTask().tower.stages[1].currentProposalId, null);
     assert.notEqual(f.raw(reopen).status, 0);
-    assert.equal(f.status().parallelizable[0].latestReopen.reason, reason);
+    assert.equal(f.status().parallelizable[0].basisCid, basisCid);
     assert.equal(f.wait().outcome, "timeout");
     if (review) {
       const newProposal = await f.submit("design");
@@ -619,7 +1099,7 @@ test("the fast failure opens a gate during a parallel run and watch resumes afte
 if (pkt.taskId !== "1") {
   for (let i = 0; i < 400 && !existsSync(join(pkt.ledgerDir, "release-peer")); i++) await delay(25);
   assert.ok(existsSync(join(pkt.ledgerDir, "release-peer")));
-} else if (!pkt.latestReopen) {
+} else if (prior.filter(({ taskId }) => taskId === "1").length < 2) {
   process.exit(1);
 }
 success(worker("propose-stage", ["--from", draft()]));
@@ -659,7 +1139,7 @@ success(worker("propose-stage", ["--from", draft()]));
       "active",
     );
     f.cli([
-      "reopen-stage",
+      "retry-stage",
       "--task",
       f.id,
       "--stage",
@@ -690,7 +1170,6 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
     process.exitCode = 7;`,
     { review: true },
   );
-  const original = f.getTask().tower.stages[0].currentProposalId;
   assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "failed");
   assert.equal(
     f.cli(["run", "--adapter", "mock", "--max-steps", "1"], {
@@ -698,8 +1177,10 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
     }).dispatches[0].outcome,
     "stale",
   );
-  assert.equal(f.getTask().dispatchFailure.count, 1);
-  const failed = relevantEvents(f.events())[0];
+  assert.equal(f.getTask().dispatchFailure, undefined);
+  const { proposalId: original } = await f.submit("design");
+  assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "failed");
+  const failed = relevantEvents(f.events()).at(-1);
   for (const [actor, patch] of [
     ["dev", {}],
     ["silvermoon", { outcome: "completed", dispatchId: "other" }],
@@ -721,7 +1202,7 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
   const { taskId, stageId, action, role, dispatchEpoch, proposalId } =
     failed.payload;
   const syntheticBlock = {
-    type: "stage.blocked",
+    type: "stage.andon",
     actor: role,
     payload: {
       taskId,
@@ -732,7 +1213,8 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
       proposalId,
       dispatchId: "other",
       reason,
-      targetStageId: null,
+      basisCid: failed.payload.basisCid,
+      kind: "reported",
     },
   };
   const beforeInvalid = f.events();
@@ -760,7 +1242,7 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
   });
   assert.equal(f.getTask().dispatchFailure, undefined);
   f.run();
-  assert.equal(f.getTask().stageBlock.role, "qa");
+  assert.equal(f.getTask().dispatchFailure.role, "qa");
   const before = f.getTask();
   const storage = resolveStorage({
     projectSlug: "demo",
@@ -783,7 +1265,7 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
     transact(f.ledger, () => ({
       events: [
         {
-          type: "task.stage.reopened",
+          type: "stage.retried",
           actor: "qa",
           payload: { taskId: f.id, stageId: "design", reason },
         },
@@ -792,7 +1274,7 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
     { code: "FORBIDDEN" },
   );
   f.cli([
-    "reopen-stage",
+    "retry-stage",
     "--task",
     f.id,
     "--stage",
@@ -802,7 +1284,11 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
   ]);
   const events = f.events();
   const full = serializeRawState(reduceEvents(events)._raw);
-  for (const cutoff of [failed.seq - 1, failed.seq, before.stageBlock.seq]) {
+  for (const cutoff of [
+    failed.seq - 1,
+    failed.seq,
+    before.dispatchFailure.seq,
+  ]) {
     const snapshot = serializeRawState(
       reduceEvents(events.slice(0, cutoff))._raw,
     );
@@ -830,7 +1316,7 @@ test("replay, snapshots and archive preserve failure counts, open gates and expl
   );
 });
 
-test("workspace, lifecycle, proposal and rejection each end the previous failure streak", async (t) => {
+test("workspace and lifecycle preserve the failure streak; proposal and rejection end it", async (t) => {
   const f = await fixture(
     t,
     [stage("design", "dev", ["arch"])],
@@ -839,11 +1325,11 @@ test("workspace, lifecycle, proposal and rejection each end the previous failure
   const runOnce = () => {
     assert.equal(f.run("--max-steps", "1").dispatches[0].outcome, "failed");
     assert.equal(f.getTask().dispatchFailure.count, 1);
-    assert.equal(f.getTask().stageBlock, undefined);
+    assert.equal(f.getTask().andon, undefined);
   };
   const reset = () => {
     assert.equal(f.getTask().dispatchFailure, undefined);
-    assert.equal(f.getTask().stageBlock, undefined);
+    assert.equal(f.getTask().andon, undefined);
   };
   runOnce();
   await setWorkspace({
@@ -851,12 +1337,10 @@ test("workspace, lifecycle, proposal and rejection each end the previous failure
     taskId: f.id,
     workspace: { mode: "dir", path: f.root },
   });
-  reset();
-  runOnce();
+  assert.equal(f.getTask().dispatchFailure.count, 1);
   await deactivateTask({ ledgerDir: f.ledger, taskId: f.id });
-  reset();
   await activateTask({ ledgerDir: f.ledger, taskId: f.id });
-  runOnce();
+  assert.equal(f.getTask().dispatchFailure.count, 1);
   const { proposalId } = await f.submit("design");
   reset();
   runOnce();
@@ -876,17 +1360,17 @@ test("workspace, lifecycle, proposal and rejection each end the previous failure
   assert.equal(f.errors(), "");
 });
 
-for (const source of ["worker-blocked", "dispatch-stalled"]) {
+for (const source of ["andon", "dispatch-stalled"]) {
   test(`TC-6.2 preserves ${source} across workspace and lifecycle changes until Master reopen`, async (t) => {
     const f = await fixture(t, [stage("work")], "");
     const task = { ledgerDir: f.ledger, taskId: f.id };
     const prerequisite = await f.makeTask("Prerequisite", { activate: false });
     const failed = source === "dispatch-stalled";
-    await transact(f.ledger, () => ({
+    await transact(f.ledger, (state) => ({
       events: Array.from(
         { length: failed ? DISPATCH_FAILURE_THRESHOLD : 1 },
         (_, i) => ({
-          type: failed ? "stage.dispatch.failed" : "stage.blocked",
+          type: failed ? "stage.dispatch.failed" : "stage.andon",
           actor: failed ? "silvermoon" : "dev",
           payload: {
             taskId: f.id,
@@ -895,47 +1379,37 @@ for (const source of ["worker-blocked", "dispatch-stalled"]) {
             role: "dev",
             dispatchEpoch: 1,
             proposalId: null,
+            basisCid: stageBasis(state._raw, state.tasks.get(f.id), 0),
             dispatchId: `dispatch-${i}`,
             ...(failed
               ? { outcome: "failed", exitCode: 7, signal: null }
-              : { reason, targetStageId: null }),
+              : { reason, kind: "reported" }),
           },
         }),
       ),
     }));
-    const original = f.getTask().stageBlock;
-    assert.equal(original.source, source);
+    const stop = (task) => (failed ? task.dispatchFailure : task.andon);
+    const original = stop(f.getTask());
     const expectBlocked = (...kinds) => {
       const { _raw, tasks } = loadLedgerState(f.ledger);
       const current = tasks.get(f.id);
       const result = evaluateTask(_raw, current, { adapter: "mock" });
-      assert.deepEqual(current.stageBlock, original);
+      assert.deepEqual(stop(current), original);
       assert.equal(result.status, "active");
-      assert.deepEqual(result.blockers.map(({ kind }) => kind).sort(), kinds);
+      assert.deepEqual(
+        result.blockers.map(({ kind }) => kind).sort(),
+        kinds.sort(),
+      );
       assert.deepEqual(result.actions, []);
     };
-    const workspace = await setWorkspace({
+    await setWorkspace({
       ...task,
       workspace: { mode: "none" },
     });
     expectBlocked(source);
-    const deactivated = await deactivateTask(task);
+    await deactivateTask(task);
     await activateTask(task);
     expectBlocked(source);
-
-    const legacy = f.events();
-    delete legacy[0].payload.waitModel;
-    for (const seq of [workspace.seq, deactivated.seq]) {
-      const replayed = reduceEvents([
-        ...legacy.slice(0, original.seq),
-        {
-          ...legacy[seq - 1],
-          seq: original.seq + 1,
-        },
-      ]);
-      assert.equal(replayed.waitModel, 1);
-      assert.equal(replayed.tasks.get(f.id).stageBlock, undefined);
-    }
 
     await setTaskDeps({ ...task, add: [prerequisite.id] });
     expectBlocked("dependency", source);
@@ -945,16 +1419,16 @@ for (const source of ["worker-blocked", "dispatch-stalled"]) {
     await assert.rejects(f.submit("work"), { code: "STAGE_BLOCKED" });
     assert.deepEqual(f.events(), blockedEvents);
     assert.deepEqual(
-      reduceEvents(blockedEvents).tasks.get(f.id).stageBlock,
+      stop(reduceEvents(blockedEvents).tasks.get(f.id)),
       original,
     );
-    const { blockSeq } = await reopenStage({
+    const { previousBasisCid } = await retryStage({
       ...task,
       stageId: "work",
       reason,
     });
-    assert.equal(blockSeq, original.seq);
-    assert.equal(f.getTask().stageBlock, undefined);
+    assert.equal(previousBasisCid, original.basisCid);
+    assert.equal(f.getTask().andon, undefined);
     assert.equal(f.getTask().dispatchFailure, undefined);
     assert.equal(f.status().parallelizable[0].taskId, f.id);
     assert.ok((await f.submit("work")).proposalId);
@@ -980,7 +1454,7 @@ test("reopen rejects inactive and ineligible targets without appending and can r
     reason,
   });
   const reopen = (taskId, stageId) => [
-    "reopen-stage",
+    "retry-stage",
     "--task",
     taskId,
     "--stage",
@@ -1017,10 +1491,8 @@ test("reopen rejects inactive and ineligible targets without appending and can r
   });
   const rejected = f.getTask();
   const result = f.cli(reopen(f.id, "design"));
-  assert.deepEqual(result.invalidatedStageIds, ["design", "skipped", "future"]);
-  assert.equal(result.blockSeq, null);
-  assert.equal(result.dispatchEpoch, rejected.dispatchEpoch + 1);
-  assert.equal(f.getTask().latestReopen.previousProposalId, proposalId);
+  assert.notEqual(result.basisCid, result.previousBasisCid);
+  assert.equal(f.getTask().dispatchEpoch, rejected.dispatchEpoch + 1);
   const design = f.getTask().tower.stages[0];
   assert.deepEqual(design.reviews, rejected.tower.stages[0].reviews);
   assert.equal(design.currentProposalId, null);
@@ -1038,7 +1510,7 @@ test("reopening a completed prerequisite invalidates a live dispatch without rev
     writeFileSync(join(pkt.ledgerDir, "ancestor-started"), "");
     for (let i = 0; i < 400 && !existsSync(join(pkt.ledgerDir, "release-ancestor")); i++) await delay(25);
     assert.ok(existsSync(join(pkt.ledgerDir, "release-ancestor")));
-    failure(worker("block-stage", ["--reason", reasonFile]), "STALE_DISPATCH");
+    failure(worker("andon", ["--reason", reasonFile]), "STALE_DISPATCH");
     failure(worker("propose-stage", ["--from", draft()]), "STALE_DISPATCH");
     writeFileSync(join(pkt.ledgerDir, "ancestor-checked"), "");
     process.exitCode = 7;
@@ -1077,7 +1549,7 @@ test("reopening a completed prerequisite invalidates a live dispatch without rev
   assert.equal(state().tasks.get(child.id).status, "completed");
   assert.equal(state().tasks.get(parent.id).status, "completed");
   const reopen = [
-    "reopen-stage",
+    "retry-stage",
     "--task",
     child.id,
     "--stage",
@@ -1142,7 +1614,7 @@ test("reopening a completed prerequisite invalidates a live dispatch without rev
   assert.equal(readFileSync(join(f.ledger, "ancestor-checked"), "utf8"), "");
   assert.deepEqual(
     relevantEvents(f.events()).map(({ type }) => type),
-    ["task.stage.reopened"],
+    ["stage.retried"],
   );
 });
 
@@ -1211,8 +1683,8 @@ test("a real landing conflict waits for Master reopen and fresh review before th
       assert.equal(containsCandidate.status, 1, containsCandidate.stderr);
       const probe = git("merge-tree", "--write-tree", remote, candidate);
       if (probe.status === 1) {
-        assert.match(probe.stdout, /CONFLICT/);
-        if (!process.env.SM_FALLBACK) success(worker("block-stage", ["--target-stage", "implementation", "--reason", "-"], reason));
+        assert.ok(probe.stdout.split("\\n").some((line) => line.endsWith(" 2\\ttracked")));
+        if (!process.env.SM_FALLBACK) success(worker("andon", ["--reason", "-"], reason));
         process.exitCode = 6;
       } else {
         assert.equal(probe.status, 0, probe.stderr);
@@ -1238,6 +1710,7 @@ test("a real landing conflict waits for Master reopen and fresh review before th
   const fallback = f.cli(["run", "--adapter", "mock"], {
     extraEnv: { SM_FALLBACK: "1" },
   });
+  assert.equal(f.errors(), "");
   assert.deepEqual(
     fallback.dispatches.map(({ outcome }) => outcome),
     ["failed", "failed"],
@@ -1248,7 +1721,7 @@ test("a real landing conflict waits for Master reopen and fresh review before th
     baseline,
   );
   const reopen = [
-    "reopen-stage",
+    "retry-stage",
     "--task",
     f.id,
     "--stage",
@@ -1260,10 +1733,10 @@ test("a real landing conflict waits for Master reopen and fresh review before th
   const second = await f.submit(implementation.id);
   await approve(second.proposalId);
   const block = f.run().dispatches[0];
-  assert.equal(block.matchedEvent.type, "stage.blocked");
+  assert.equal(block.matchedEvent.type, "stage.andon");
   assert.equal(
-    assertSameGate(f.status(), f.wait(), "worker-blocked").targetStageId,
-    implementation.id,
+    assertSameGate(f.status(), f.wait(), "andon").stageId,
+    "landing",
   );
   assert.equal(f.run().stepsExecuted, 0);
   assert.equal(f.getTask().tower.stages[1].proposals.length, 0);

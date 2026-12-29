@@ -35,6 +35,7 @@ import {
   withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
@@ -576,18 +577,20 @@ describe("closure dispatch and transaction boundaries", () => {
       );
       assert.equal(packet.role, "arch");
       const approve = () =>
-        cli(
-          [
-            "worker",
-            "--as",
-            "arch",
-            "approve-stage",
-            "--task",
-            task.id,
-            "--stage",
-            "work",
-          ],
-          { dispatch: packet },
+        withRegisteredDispatch(ledgerDir, packet, (dispatch) =>
+          cli(
+            [
+              "worker",
+              "--as",
+              "arch",
+              "approve-stage",
+              "--task",
+              task.id,
+              "--stage",
+              "work",
+            ],
+            { dispatch },
+          ),
         );
       const seq0 = readEvents(ledgerDir).length;
       const first = approveFirst ? await approve() : await close(task.id);
@@ -850,15 +853,20 @@ describe("closure dependency and child gates", () => {
       join(tmpRoot, "close-multi-gates-draft"),
       "Work evidence",
     );
-    const propose = (taskId, stageId = "work", dispatchPreconditions = null) =>
-      proposeStage({
-        ledgerDir,
-        taskId,
-        stageId,
-        role: "pm",
-        fromDir,
-        dispatchPreconditions,
-      });
+    const propose = (taskId, stageId = "work", packet = null) => {
+      const submit = (dispatchPreconditions) =>
+        proposeStage({
+          ledgerDir,
+          taskId,
+          stageId,
+          role: "pm",
+          fromDir,
+          dispatchPreconditions,
+        });
+      return packet
+        ? withRegisteredDispatch(ledgerDir, packet, submit)
+        : submit(null);
+    };
     const prepDispatch = (await next()).parallelizable.find(
       (p) => p.taskId === parent.id,
     );

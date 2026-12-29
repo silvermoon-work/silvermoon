@@ -23,6 +23,9 @@ import {
   defineRole,
   defineTemplate,
   deriveStageStatus as deriveStageStatus2,
+  mechanicalProjection as mechanicalProjection2,
+  mechanicalHandoff,
+  stageBasis,
   exportPreset,
   formatDoctorHuman as formatDoctorHuman2,
   formatRunnerStatus,
@@ -60,8 +63,8 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage as rejectStage2,
-  reopenStage,
-  repairObjectViews,
+  retryStage,
+  repairObjectViews as repairObjectViews2,
   resolveAdapter as resolveAdapter2,
   resolveBoundModel,
   resolveLedgerDir as resolveLedgerDir2,
@@ -78,7 +81,7 @@ import {
   setRunnerConcurrency,
   setStageApprovers as setStageApprovers2,
   setTaskDeps,
-  taskWaitView as taskWaitView2,
+  taskWaitView,
   validateWaitFlags as validateWaitFlags2,
   setTaskPriority,
   setTower,
@@ -659,6 +662,7 @@ function startRunnerUsage(ledgerDir, adapter, evalId) {
 // src/cli/runner.mjs
 import {
   BUILTIN_ADAPTER_NAMES,
+  OBJECT_VIEW_JOURNAL,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   authorizeCheckRelease,
@@ -684,6 +688,7 @@ import {
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
+  repairObjectViews,
   clearActiveDispatch,
   canRetryWorkerDispatch,
   settleWorkerDispatch,
@@ -693,12 +698,14 @@ import {
   resolveWorkspaceRuntime,
   runDoctorWithIpab,
   runCheckJob,
+  runMechanicalJob,
   startDispatch,
   waitForLedgerEvent,
   withExclusiveLock
 } from "../lib/core.mjs";
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var skillRoot = resolve2(__dirname, "..");
+var isInternalAction = (action) => action === "check" || action === "mechanical-propose";
 var RUNNER_CONCURRENCY_HELP = `Runner \u5E76\u53D1\uFF081..9007199254740991 \u7684\u5341\u8FDB\u5236\u6574\u6570\uFF09\uFF1A
   silvermoon set-runner-concurrency --project demo --concurrency 2 --json
   silvermoon run --project demo --adapter copilot
@@ -745,6 +752,7 @@ function dispatchPreconditions(pkt, dispatchStartSeq) {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
+    basisCid: pkt.basisCid,
     action: pkt.action,
     role: pkt.role,
     roleCid: pkt.roleCid,
@@ -814,7 +822,11 @@ async function observeContendedRunner(observe) {
     await delay(Math.min(25, remaining));
   }
 }
-async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, prepareWorkspace = resolveWorkspaceRuntime } = {}) {
+async function runRunnerCli(argv = process.argv.slice(2), {
+  onBeforeBatchLock,
+  prepareWorkspace = resolveWorkspaceRuntime,
+  proposerGithubToken
+} = {}) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
     printHelp();
@@ -934,6 +946,10 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        if (lstatSync3(join3(ledgerDir, OBJECT_VIEW_JOURNAL), {
+          throwIfNoEntry: false
+        }))
+          await repairObjectViews(ledgerDir);
         const sessions = openRunnerSessions({
           ledgerDir,
           storage,
@@ -1037,22 +1053,21 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
                   "[CHECK_THREAD_RECOVERY] Check thread exit unconfirmed. Dispatch suspended; stop this Runner before retrying."
                 );
                 await error.whenThreadExits;
-                if (pkt.workspace.mode === "git-worktree")
-                  clearWorktreeInUse(ledgerDir, pkt);
               }
-              if (error) throw error;
-              if (pkt.action === "check") {
-                if (pkt.workspace.mode === "git-worktree")
+              if (isInternalAction(pkt.action)) {
+                if (pkt.action === "check" && pkt.workspace.mode === "git-worktree")
                   clearWorktreeInUse(ledgerDir, pkt);
+                if (error) throw error;
                 dispatches[ordinal] = {
                   taskId: pkt.taskId,
                   stageId: pkt.stageId,
                   dispatchId,
-                  action: "check",
+                  action: pkt.action,
                   outcome: runRes.decision
                 };
                 continue;
               }
+              if (error) throw error;
               const { diagnostic, modelUsageReported, ...usage2 } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
@@ -1269,7 +1284,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
                 reportedNeedUserKeys.add(item.dedupKey);
                 if (!flags.json) {
                   console.log(
-                    `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`
+                    `[need-user:${item.reason}] ${item.reason === "andon" ? "Stage stopped; inspect local task status for evidence." : item.message}`
                   );
                 }
               }
@@ -1316,7 +1331,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
             }
             await executeComparisons(
               ledgerDir,
-              batch.filter(({ action }) => action !== "check")
+              batch.filter(({ action }) => !isInternalAction(action))
             );
             if (onBeforeBatchLock)
               await onBeforeBatchLock(next.latestSeq, batch);
@@ -1364,7 +1379,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
             }
             const releaseExpired = () => !release || release.deadline <= performance.now();
             const preconditions = batch.map(
-              (pkt) => pkt.action === "check" ? null : dispatchPreconditions(pkt, next.latestSeq)
+              (pkt) => isInternalAction(pkt.action) ? null : dispatchPreconditions(pkt, next.latestSeq)
             );
             await withExclusiveLock(ledgerLock, async () => {
               if (gated) {
@@ -1406,6 +1421,7 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
+                  if (pkt.action === "mechanical-propose") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
@@ -1424,13 +1440,18 @@ async function runRunnerCli(argv = process.argv.slice(2), { onBeforeBatchLock, p
                   clearReservations(dispatchId);
                   continue;
                 }
-                if (pkt.action === "check") {
+                if (isInternalAction(pkt.action)) {
                   inFlight.set(dispatchId, { pkt, ordinal: steps++ });
                   launchedIds.add(dispatchId);
-                  runCheckJob(ledgerDir, pkt, ownerToken).then(
-                    (runRes) => enqueue(dispatchId, { runRes }),
-                    (error) => enqueue(dispatchId, { error })
-                  );
+                  setImmediate(() => {
+                    const job = pkt.action === "check" ? runCheckJob(ledgerDir, pkt, ownerToken) : runMechanicalJob(ledgerDir, pkt, ownerToken, {
+                      githubToken: proposerGithubToken
+                    });
+                    return job.then(
+                      (runRes) => enqueue(dispatchId, { runRes }),
+                      (error) => enqueue(dispatchId, { error })
+                    );
+                  });
                   continue;
                 }
                 const startedAt = performance.now();
@@ -1664,14 +1685,14 @@ import {
   validateStageId
 } from "../lib/core.mjs";
 function getStageRecoveryOptions(command, flags, args) {
-  const worker = command === "block-stage";
+  const worker = command === "andon";
   const allowed = /* @__PURE__ */ new Set([
     "ledger",
     "task",
     "stage",
     "reason",
     "json",
-    ...worker ? ["as", "target-stage", "check"] : ["project"]
+    ...worker ? ["as", "check"] : ["project"]
   ]);
   if (args.length || Object.keys(flags).some((key) => !allowed.has(key)) || flags.json !== void 0 && flags.json !== true) {
     throw new Error(`Invalid arguments for ${command}. See --help.`);
@@ -1682,18 +1703,24 @@ function getStageRecoveryOptions(command, flags, args) {
   if (!isCanonicalTaskId(taskId))
     throw new Error(`${command} requires a positive decimal --task ID.`);
   const stageId = validateStageId(getStrictOptionalString(flags, "stage"));
-  const target = getStrictOptionalString(flags, "target-stage");
   const checkKey = getStrictOptionalString(flags, "check");
   if (checkKey !== void 0 && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,383}$/u.test(checkKey))
     throw new Error("Invalid --check key.");
   return {
     taskId,
     stageId,
-    ...worker && {
-      targetStageId: target === void 0 ? null : validateStageId(target),
-      ...checkKey !== void 0 && { checkKey }
-    }
+    ...worker && checkKey !== void 0 && { checkKey }
   };
+}
+function rejectRetiredRecoverySyntax(command, flags) {
+  if (command === "block-stage" || Object.hasOwn(flags, "target-stage"))
+    throw new Error(
+      "block-stage and --target-stage were removed. Workers report facts with andon; the Master decides which inputs to change."
+    );
+  if (command === "reopen-stage")
+    throw new Error(
+      "reopen-stage was removed. Change stage inputs or use retry-stage after resolving an external fault."
+    );
 }
 
 // src/cli/status-view.mjs
@@ -1795,13 +1822,14 @@ import { resolve as resolve3 } from "node:path";
 import {
   approveStage,
   assertMasterTaskPriority,
-  blockStage,
+  raiseAndon,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
   configureTower,
   createTask,
   deriveStageStatus,
+  mechanicalProjection,
   getFlagBool,
   getFlagInt as getFlagInt2,
   getFlagString as getFlagString3,
@@ -1823,7 +1851,7 @@ import {
   resolveLedgerDir,
   selectListedTasks,
   setStageApprovers,
-  taskWaitView,
+  workerTaskWaitView,
   updateWiki,
   validateRoleId,
   effectiveChecks,
@@ -1851,7 +1879,7 @@ Commands:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
-    block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+    andon           --task <id> --stage <stage> --reason <file|-> [--check <key>] (live dispatch only)
                     Use --check <key> to challenge an effective gate.
     run-check       --task <id> --stage <stage> --from <draft deliverable> (preflight only)
     Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
@@ -1876,6 +1904,10 @@ Commands:
     show-task          --task <id>
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: --tags accepts plain tags and key:value with one value per key; --tag
+  matches one complete tag. Each segment is 1\u201364 ASCII letters, digits, ".", "_"
+  or "-", starting with a letter or digit. Tags are trimmed and lowercased.
+  An empty value after ":" is not accepted.
   silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
@@ -1901,6 +1933,7 @@ function resolveWorkerRole(flags) {
 }
 var DISPATCH_OVERRIDE_FLAGS = [
   "dispatch-id",
+  "basis-cid",
   "dispatch-epoch",
   "tower-revision",
   "contract-revision",
@@ -1983,7 +2016,7 @@ function formatTask(task, state, gateScope) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    ...taskWaitView(state._raw, task, gateScope),
+    ...workerTaskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
     blocksParent: task.blocksParent,
     relatedTo: task.relatedTo,
@@ -1991,8 +2024,6 @@ function formatTask(task, state, gateScope) {
     ...task.params !== void 0 ? { params: task.params, paramsDigest: task.paramsDigest } : {},
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
-    ...task.stageBlock?.kind ? { stageBlock: task.stageBlock } : {},
-    ...task.latestReopen && { latestReopen: task.latestReopen },
     stages: task.tower ? task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
       label: s.label,
@@ -2002,6 +2033,12 @@ function formatTask(task, state, gateScope) {
       skipped: s.skipped,
       waitForChildren: s.waitForChildren,
       status: deriveStageStatus(task, idx),
+      ...mechanicalProjection(
+        state._raw,
+        task,
+        idx,
+        deriveStageStatus(task, idx)
+      ),
       contractRevision: s.contractRevision,
       approvalPolicyRevision: s.approvalPolicyRevision,
       currentProposalId: s.currentProposalId,
@@ -2019,11 +2056,12 @@ function formatTask(task, state, gateScope) {
 }
 async function runWorkerCli(argv = process.argv.slice(2)) {
   const { command, args, flags } = parseArgs3(argv);
-  if (!command || flags.help) {
-    printHelp2();
-    process.exit(0);
-  }
   try {
+    rejectRetiredRecoverySyntax(command, flags);
+    if (!command || flags.help) {
+      printHelp2();
+      return;
+    }
     if (Object.hasOwn(flags, "append-checks") && !["propose-stage", "approve-stage"].includes(command))
       throw new Error(
         "--append-checks is only accepted by propose-stage or approve-stage."
@@ -2035,28 +2073,28 @@ async function runWorkerCli(argv = process.argv.slice(2)) {
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
-    let blockOptions;
-    if (command === "block-stage") {
-      blockOptions = getStageRecoveryOptions(command, flags, args);
+    let andonOptions;
+    if (command === "andon") {
+      andonOptions = getStageRecoveryOptions(command, flags, args);
       const pre = readDispatchPreconditionsStrict(flags, {
         requireManual: false
       });
-      if (!pre || !process.env.SILVERMOON_LEDGER || resolve3(process.env.SILVERMOON_LEDGER) !== ledgerDir || process.env.SILVERMOON_ROLE !== role || process.env.SILVERMOON_TASK_ID !== blockOptions.taskId || process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId || process.env.SILVERMOON_ACTION !== pre.action || process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId) {
+      if (!pre || !process.env.SILVERMOON_LEDGER || resolve3(process.env.SILVERMOON_LEDGER) !== ledgerDir || process.env.SILVERMOON_ROLE !== role || process.env.SILVERMOON_TASK_ID !== andonOptions.taskId || process.env.SILVERMOON_STAGE_ID !== andonOptions.stageId || process.env.SILVERMOON_ACTION !== pre.action || process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId) {
         const error = new Error(
-          "block-stage requires the Worker's own active Runner dispatch."
+          "andon requires the Worker's own active Runner dispatch."
         );
         error.code = "FORBIDDEN";
         throw error;
       }
-      blockOptions.dispatchPreconditions = pre;
+      andonOptions.dispatchPreconditions = pre;
     }
     const textInputs = await readTextInputs(textPlan);
     switch (command) {
-      case "block-stage": {
-        const res = await blockStage({
+      case "andon": {
+        const res = await raiseAndon({
           ledgerDir,
           role,
-          ...blockOptions,
+          ...andonOptions,
           reason: textInputs.reason
         });
         printOutput2(flags, { ok: true, ...res });
@@ -2478,7 +2516,11 @@ Master Commands:
                         [--params <file>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--tags <tag>]...
-    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    tag-task            --task <id> [--add <tag|key:>]... [--remove <tag|key:>]... [--json]
+                        Master only; any task status, including completed and closed.
+                        --add key:value replaces the current value for key.
+                        --remove key:value removes only an exact match; either option with key: clears key.
+                        Do not combine --add and --remove for the same key.
     set-task-deps       --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
     migrate-dependencies (--dry-run | --expected-seq <seq>) [--json]
@@ -2490,7 +2532,9 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
-    reopen-stage        --task <id> --stage <stage> --reason <file|->
+    retry-stage         --task <id> --stage <stage> --reason <file|->
+      Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
+      Mechanical proposers attempt once per basis. Retry creates a new basis; it does not reset external state.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -2498,6 +2542,9 @@ Master Commands:
     configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+                        Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
+                        Runs once per basis; recover read-only after writer exit. For handoff,
+                        idempotency, authorization and upgrades: https://github.com/silvermoon-work/silvermoon/blob/main/docs/mechanical-proposer.zh-CN.md
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:
@@ -2526,9 +2573,10 @@ Master Commands:
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
-    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
-    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
-      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
+    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--stage <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; including stage directives without --role)
+      Acknowledgment does not retire a directive. Retirement preserves history but may change the stage basis.
+      Adding or retiring a stage-targeted directive can reactivate a completed task: the affected stage and downstream work must be proposed and approved again.
     pause-runner        [--reason <file|->]
     resume-runner
     set-runner-concurrency --concurrency <n> [--json]  \u6301\u4E45\u5316\u9879\u76EE Runner \u5E76\u53D1\u76EE\u6807\uFF08\u4EC5 Master\uFF09
@@ -2540,6 +2588,13 @@ Master Commands:
 ${RUNNER_CONCURRENCY_HELP}
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: use a plain tag or key:value (one value per key on each task). Each segment
+  is 1\u201364 ASCII letters, digits, ".", "_" or "-", starting with a letter or digit.
+  Tags are trimmed and lowercased. --tag matches one complete tag; --tags and
+  --tag require a nonempty value after ":".
+  Before first writing an attribute tag, stop the Runner and other writers,
+  back up the ledger, and upgrade all readers, writers, and the Runner.
+  Older versions cannot replay attribute tag history, even after clearing tags.
   --on events: ${WAIT_REASONS.join(" | ")}
   silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
@@ -2732,17 +2787,15 @@ function formatTaskSummary(task, state, gateScope) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    ...taskWaitView2(state._raw, task, gateScope),
+    ...taskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
     blocksParent: task.blocksParent,
     relatedTo: task.relatedTo,
     workspace: task.workspace,
     workspaceRevision: task.workspaceRevision,
     ...task.params !== void 0 ? { params: task.params, paramsDigest: task.paramsDigest } : {},
-    ...task.stageBlock ? { stageBlock: task.stageBlock } : {},
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
-    ...task.latestReopen && { latestReopen: task.latestReopen },
     hasTower: Boolean(task.tower),
     stages: task.tower ? task.tower.stages.map((s, idx) => ({
       stageId: s.stageId,
@@ -2753,6 +2806,12 @@ function formatTaskSummary(task, state, gateScope) {
       skipped: s.skipped,
       waitForChildren: s.waitForChildren,
       status: deriveStageStatus2(task, idx),
+      ...mechanicalProjection2(
+        state._raw,
+        task,
+        idx,
+        deriveStageStatus2(task, idx)
+      ),
       contractRevision: s.contractRevision,
       approvalPolicyRevision: s.approvalPolicyRevision,
       currentProposalId: s.currentProposalId,
@@ -2761,7 +2820,17 @@ function formatTaskSummary(task, state, gateScope) {
       proposals: s.proposals,
       reviews: s.reviews,
       ...s.checks ? { checks: s.checks } : {},
-      ...s.checkSlots ? { checkSlots: s.checkSlots } : {}
+      ...s.checkSlots ? { checkSlots: s.checkSlots } : {},
+      ...s.mechanicalProposer && {
+        mechanicalProposer: s.mechanicalProposer
+      },
+      ...s.mechanicalProposer && {
+        mechanicalHandoff: mechanicalHandoff(
+          task,
+          s,
+          stageBasis(state._raw, task, idx)
+        )
+      }
     })) : []
   };
 }
@@ -2942,12 +3011,14 @@ async function runProjectArchiveCli(command, args) {
 }
 async function main() {
   const rawArgv = process.argv.slice(2);
+  const proposerGithubToken = process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
     console.log(getPackageVersion());
     process.exit(0);
   }
   if (rawArgv[0] === "run") {
-    await runRunnerCli(rawArgv.slice(1));
+    await runRunnerCli(rawArgv.slice(1), { proposerGithubToken });
     return;
   }
   if (rawArgv[0] === "serve") {
@@ -2992,26 +3063,48 @@ Only --at accepts task:stage targets. --clear clears the selected scope only.
 Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the milestone path.`);
     return;
   }
-  if (!command || flags.help && command !== "set-task-deps") {
-    printHelp3();
-    process.exit(0);
-  }
   try {
+    rejectRetiredRecoverySyntax(command, flags);
+    if (!command || flags.help && command !== "set-task-deps") {
+      printHelp3();
+      return;
+    }
     validateWaitFlags2(flags);
     const lists = readRepeatableOptions2("master", command, flags, args);
     const closeTaskOptions = command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
-    let reopenOptions;
-    if (command === "reopen-stage") {
+    let retryOptions;
+    if (command === "retry-stage") {
       if (process.env.SILVERMOON_ROLE !== void 0 || Object.keys(process.env).some(
         (key) => key.startsWith("SILVERMOON_DISPATCH")
       )) {
-        const error = new Error("Only the Master can reopen a stage.");
+        const error = new Error("Only the Master can retry a stage.");
         error.code = "FORBIDDEN";
         throw error;
       }
-      reopenOptions = getStageRecoveryOptions(command, flags, args);
+      retryOptions = getStageRecoveryOptions(command, flags, args);
     }
     const textPlan = planTextInputs2("master", command, flags);
+    if (command === "add-directive") {
+      if (process.env.SILVERMOON_ROLE !== void 0 || process.env.SILVERMOON_DISPATCH_ID !== void 0)
+        throw Object.assign(new Error("Only the Master can add directives."), {
+          code: "FORBIDDEN"
+        });
+      if (args.length || Object.keys(flags).some(
+        (key) => ![
+          "ledger",
+          "project",
+          "scope",
+          "task",
+          "stage",
+          "role",
+          "text",
+          "json"
+        ].includes(key)
+      ))
+        throw new Error("Invalid arguments for add-directive.");
+      for (const key of ["ledger", "project", "scope", "task", "stage", "role"])
+        getStrictOptionalString3(flags, key);
+    }
     const textInputs = await readTextInputs2(textPlan);
     switch (command) {
       case "migrate-dependencies": {
@@ -3056,7 +3149,7 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
         break;
       }
       case "repair-object-views": {
-        await repairObjectViews(getLedger(flags));
+        await repairObjectViews2(getLedger(flags));
         printOutput3(flags, { ok: true });
         break;
       }
@@ -3426,10 +3519,10 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
         printOutput3(flags, { ok: true, ...res });
         break;
       }
-      case "reopen-stage": {
-        const res = await reopenStage({
+      case "retry-stage": {
+        const res = await retryStage({
           ledgerDir: getLedger(flags),
-          ...reopenOptions,
+          ...retryOptions,
           reason: textInputs.reason
         });
         printOutput3(flags, { ok: true, ...res });
@@ -3616,7 +3709,7 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
           kind: t.kind,
           priority: t.priority,
           tags: t.tags,
-          ...taskWaitView2(state._raw, t, gateScope),
+          ...taskWaitView(state._raw, t, gateScope),
           hasTower: Boolean(t.tower)
         })).filter(
           (task) => (!flags.blocked || task.blocked) && (!flags.status || flags.status === task.status)
@@ -3699,6 +3792,7 @@ removed=${report.removed}, pruned=${report.pruned}`
           ledgerDir,
           scope: getFlagString4(flags, "scope", "task"),
           taskId: getFlagString4(flags, "task"),
+          stageId: getStrictOptionalString3(flags, "stage") ?? null,
           role: getFlagString4(flags, "role"),
           text: textInputs.text
         });

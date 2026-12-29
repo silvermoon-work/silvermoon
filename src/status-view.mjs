@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { projectTaskGates } from "./dual-loop.mjs";
+import { currentStop, STAGE_BASIS_CID_RE } from "./stage-basis.mjs";
+import { mechanicalProjection } from "./proposer-state.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
   applyEventToRawState,
@@ -29,13 +31,8 @@ function displayText(value) {
   return value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 
-function redactDiagnostic(value) {
-  const text = displayText(value);
-  return /[a-z]:[\\/]|\\\\|\/\/|(?:^|[\s\p{Ps}\p{Pi}\p{Pf}"'`=:：,，;；、<>!?！？。])\/[^\s/]|(?:^|\W)(?:bearer\s+\S|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{10,})|(?:authorization|owner[-_ ]?token|(?:api[-_ ]?)?(?:key|token)|password|secret)\s*[:=]\s*\S/iu.test(
-    text,
-  )
-    ? "[redacted]"
-    : text;
+function publicBasis(value) {
+  return value == null ? null : identifier(value, STAGE_BASIS_CID_RE);
 }
 
 function affectedTasks(raw, id, createdParent) {
@@ -70,9 +67,12 @@ function eventTarget(raw, type, payload) {
       ];
     case "task.stage.approvers.set":
     case "task.stage.updated":
-    case "task.stage.reopened":
+    case "stage.retried":
+    case "mechanical.started":
+    case "mechanical.finished":
+    case "mechanical.revalidated":
     case "stage.dispatch.failed":
-    case "stage.blocked":
+    case "stage.andon":
     case "stage.proposed":
     case "stage.approved":
     case "stage.rejected":
@@ -86,11 +86,22 @@ function eventTarget(raw, type, payload) {
       ];
     case "directive.added":
       if (payload.scope !== "project")
-        return [taskId(String(payload.taskId)), null];
+        return [
+          taskId(String(payload.taskId)),
+          payload.stageId == null
+            ? null
+            : identifier(payload.stageId, STAGE_ID_RE),
+        ];
       break;
     case "directive.retired": {
       const directive = raw.directives.get(payload.id);
-      if (directive?.scope === "task") return [taskId(directive.taskId), null];
+      if (directive?.scope === "task")
+        return [
+          taskId(directive.taskId),
+          directive.stageId == null
+            ? null
+            : identifier(directive.stageId, STAGE_ID_RE),
+        ];
       break;
     }
   }
@@ -164,7 +175,35 @@ export function replayStatusEvents(events, previousSeq = 0) {
     }
     hash.update(JSON.stringify(event)).update("\n");
     if (seq === previousSeq) previousDigest = hash.copy().digest("hex");
-    return { seq, ts, type, actor: publicActor, taskId: id, stageId };
+    const mechanicalEvent = [
+      "mechanical.started",
+      "mechanical.finished",
+      "mechanical.revalidated",
+    ].includes(type);
+    return {
+      seq,
+      ts,
+      type,
+      actor: publicActor,
+      taskId: id,
+      stageId,
+      ...(mechanicalEvent && {
+        basisCid: publicBasis(payload.basisCid),
+        attemptSeq: proposalId(
+          type === "mechanical.started" ? seq : payload.attemptSeq,
+        ),
+        ...(type !== "mechanical.started" && {
+          outcome: payload.outcome,
+          code: payload.code,
+        }),
+      }),
+      ...(type === "stage.proposed" && {
+        proposalSource: payload.source ?? "llm",
+        ...(payload.attemptSeq !== undefined && {
+          attemptSeq: proposalId(payload.attemptSeq),
+        }),
+      }),
+    };
   });
   return {
     raw,
@@ -189,6 +228,8 @@ export function projectStatusTasks(
   const tasks = [...raw.tasks.values()].map((task) => {
     const { id, title, kind, status, tags, tower } = task;
     const completion = completed.get(id);
+    const current = currentStageIndex(task);
+    const stop = currentStop(raw, task, current);
     const stages = (tower?.stages ?? []).map((stage, index) => {
       const stageStatus = deriveStageStatus(task, index);
       return {
@@ -196,6 +237,8 @@ export function projectStatusTasks(
         label: stage.label == null ? null : displayText(stage.label),
         status: stageStatus,
         skipped: stage.skipped,
+        ...mechanicalProjection(raw, task, index, stageStatus),
+        andonSeq: current === index ? proposalId(stop?.seq ?? null) : null,
         proposer: identifier(stage.proposer, ROLE_ID_RE),
         approvers: stage.approvers.map((role) => identifier(role, ROLE_ID_RE)),
         currentProposalId:
@@ -253,9 +296,9 @@ function publicWaitView(raw, task, gateScope) {
     reasonCode,
     role,
     proposalId: proposal,
-    blockSeq,
+    andonSeq,
+    basisCid,
     action,
-    nextStep,
   }) => ({
     kind,
     taskId: taskId(id),
@@ -267,12 +310,16 @@ function publicWaitView(raw, task, gateScope) {
     reasonCode,
     role: role == null ? null : identifier(role, ROLE_ID_RE),
     proposalId: proposalId(proposal),
-    blockSeq: proposalId(blockSeq),
-    action,
-    nextStep: nextStep == null ? null : redactDiagnostic(nextStep),
+    andonSeq: proposalId(andonSeq),
+    basisCid: publicBasis(basisCid),
+    action: action == null ? null : identifier(action, /^(propose|review)$/u),
+    nextStep: publicGateGuidance.get(kind) ?? null,
   });
   return {
-    ...view,
+    status: view.status,
+    waitModel: view.waitModel,
+    blocked: view.blocked,
+    gateScope: view.gateScope,
     parentId: view.parentId === null ? null : taskId(view.parentId),
     dependsOn: view.dependsOn.map(taskId),
     dependencies: view.dependencies.map(
@@ -302,12 +349,23 @@ function publicWaitView(raw, task, gateScope) {
 const gateMessages = new Map([
   ["dependency", "依赖目标不可达"],
   ["user-approval", "等待用户审批"],
-  ["worker-blocked", "工作角色报告阻塞"],
+  ["andon", "工位已拉响安灯"],
   ["dispatch-stalled", "派发停滞"],
   ["child-awaiting-activation", "等待激活子任务"],
   ["missing-role-model", "缺少角色模型绑定"],
   ["max-rejections", "拒绝次数达到上限"],
   ["no-active-tasks", "等待激活任务"],
+]);
+
+const recoveryGuidance = "核实停线原因，修正受影响的输入或等待环境恢复。";
+const publicGateGuidance = new Map([
+  ["dependency", "查看前置任务或阶段的状态。"],
+  ["user-approval", "核对当前提案并等待用户审批。"],
+  ["andon", recoveryGuidance],
+  ["dispatch-stalled", recoveryGuidance],
+  ["child-awaiting-activation", "核对待激活的子任务。"],
+  ["missing-role-model", "核对角色的模型配置。"],
+  ["max-rejections", "核对退回原因并修正受影响的输入。"],
 ]);
 
 export function projectStatusGates(
@@ -322,7 +380,10 @@ export function projectStatusGates(
     stageId,
     proposalId: proposal,
     role,
-    blockSeq,
+    andonSeq,
+    basisCid,
+    action,
+    kind,
     target,
     actionable,
   }) {
@@ -334,13 +395,27 @@ export function projectStatusGates(
       proposalId: proposalId(proposal ?? null),
       role: role == null ? null : identifier(role, ROLE_ID_RE),
     };
+    const stop =
+      andonSeq == null
+        ? {}
+        : {
+            andonSeq: proposalId(andonSeq),
+            basisCid: publicBasis(basisCid),
+            action: identifier(action, /^(propose|review)$/u),
+            kind: identifier(
+              kind,
+              /^(reported|challenged|invalid-addition|execution-error|dispatch-stalled|mechanical-governance|mechanical-internal)$/u,
+            ),
+          };
     const id = JSON.stringify([
       reason,
       fields.taskId,
       fields.stageId,
       fields.proposalId,
       fields.role,
-      proposalId(blockSeq ?? null),
+      ...(andonSeq == null
+        ? [null]
+        : [stop.andonSeq, stop.basisCid, stop.action]),
       reason === "missing-role-model" ? adapter : null,
       ...(target
         ? [
@@ -356,6 +431,7 @@ export function projectStatusGates(
       reason,
       message,
       ...fields,
+      ...stop,
       ...(actionable === false && { actionable }),
     });
   }

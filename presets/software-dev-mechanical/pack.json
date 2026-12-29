@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "software-dev-mechanical",
+  "title": "Mechanical Software Landing",
+  "description": "Optional machine-first landing for projects with software-dev already imported.",
+  "defaultTemplate": "mechanical-landing",
+  "guide": "guide.md",
+  "roles": [],
+  "templates": ["mechanical-landing"],
+  "proposers": {
+    "landing": "bafybeig5rzpfsbjqcoy72tbgbmadzxatj5cpe5rsej7c5scnvmvxzpfejy"
+  }
+}

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   renameSync,
   symlinkSync,
@@ -33,10 +34,11 @@ import {
   openRunnerSessions,
   parseSessionPolicy,
   readEvents,
-  reopenStage,
+  retryStage,
   resolveWorkspaceRuntime,
   resolveStorage,
   setRoleModel,
+  stageBasis,
   transact,
 } from "../src/core.mjs";
 import { recordDispatchLaunch } from "../src/dispatch-comparisons.mjs";
@@ -562,7 +564,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
     "Verified fixes: B1; open: B2",
   );
   assert.deepEqual(runner().dispatches, []);
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -571,7 +573,7 @@ console.log('SILVERMOON_USAGE {"usage":{"input_tokens":10,"output_tokens":0}}');
   const repropose = step();
   const review = step();
   assert.equal(eventFor(review).payload.reason, "Verified fixes: B2; open: R1");
-  await reopenStage({
+  await retryStage({
     ledgerDir,
     taskId: task.id,
     stageId: "work",
@@ -713,6 +715,70 @@ test("Runner explicitly resets one role without applying a dry-run reset", async
   assert.equal(final.sessionReused, false);
 });
 
+test(
+  "Windows local index accepts an 8.3 alias but rejects physical overlap and non-private state",
+  { skip: !win },
+  async (t) => {
+    const temp = tmpdir();
+    if (realpathSync.native(temp).toLowerCase() === temp.toLowerCase())
+      return t.skip("TEMP does not provide an 8.3 directory alias");
+
+    const { root, ledgerDir, task } = await setup(t);
+    const shortLocal = join(root, "local");
+    const longLocal = join(realpathSync.native(root), "local");
+    const slots = (local) => join(local, "silvermoon", "runner-sessions", "v1");
+    const original = process.env.LOCALAPPDATA;
+    t.after(() => {
+      if (original === undefined) delete process.env.LOCALAPPDATA;
+      else process.env.LOCALAPPDATA = original;
+    });
+    const pkt = {
+      ledgerDir,
+      taskId: task.id,
+      role: "dev",
+      stageId: "work",
+      action: "propose",
+      dispatchId: `dsp_${randomUUID()}`,
+      harness: "copilot",
+      model: "test-model",
+      roleCid: "role-cid",
+    };
+    const state = loadLedgerState(ledgerDir);
+    const claim = (repoPath) =>
+      openRunnerSessions({
+        ledgerDir,
+        storage: resolveStorage({
+          homeDir: join(root, "home"),
+          ledgerOption: ledgerDir,
+        }),
+        state,
+        policy: parseSessionPolicy({}),
+      }).claim(
+        { ...pkt, workspace: { cwd: ledgerDir, repoPath } },
+        ["fixture"],
+        state.tasks.get(task.id),
+      );
+    for (const [local, other] of [
+      [shortLocal, longLocal],
+      [longLocal, shortLocal],
+    ]) {
+      process.env.LOCALAPPDATA = local;
+      assert.deepEqual(claim(join(slots(other), "future-repo")), {
+        reason: "invalid-state",
+      });
+      assert.equal(existsSync(local), false);
+    }
+    process.env.LOCALAPPDATA = shortLocal;
+    mkdirSync(slots(shortLocal), { recursive: true });
+    success(run("icacls.exe", [slots(shortLocal), "/grant", "*S-1-1-0:(RX)"]));
+    assert.deepEqual(claim(), { reason: "invalid-state" });
+    assert.deepEqual(readdirSync(slots(shortLocal)), []);
+    success(run("icacls.exe", [slots(shortLocal), "/remove:g", "*S-1-1-0"]));
+    assert.equal(claim().reason, "no-local-session");
+    assert.equal(readdirSync(slots(longLocal)).length, 1);
+  },
+);
+
 test("local index rejects corrupt baselines, unresolved launches and changed owners or ledger anchors", async (t) => {
   const { root, ledgerDir, task: created } = await setup(t);
   const task = loadLedgerState(ledgerDir).tasks.get(created.id);
@@ -755,7 +821,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   const publish = async (packet, owner) => {
     const {
       events: [matchedEvent],
-    } = await transact(ledgerDir, () => ({
+    } = await transact(ledgerDir, (state) => ({
       events: [
         {
           type: "stage.proposed",
@@ -763,9 +829,21 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
           payload: {
             taskId: packet.taskId,
             stageId: packet.stageId,
+            basisCid: stageBasis(state._raw, state.tasks.get(packet.taskId), 0),
             dispatchId: packet.dispatchId,
+            dispatchFence: {
+              roleCid: state.roles.get(packet.role).cid,
+              dispatchEpoch: task.dispatchEpoch,
+              towerRevision: task.towerRevision,
+              workspaceRevision: task.workspaceRevision,
+              contractRevision: 1,
+              approvalPolicyRevision: 1,
+              expectedProposalId: null,
+            },
             artifactCid: "index-fixture",
             proposer: packet.role,
+            contractRevision: 1,
+            upstreamConsensusId: null,
           },
         },
       ],
@@ -797,7 +875,7 @@ test("local index rejects corrupt baselines, unresolved launches and changed own
   assert.equal(open().claim(pkt, profile, task).reason, "invalid-state");
   write({ ...ready, turnCount: 3 });
   const near = open({ ...policy, maxDispatches: 4 }).claim(
-    { ...pkt, latestReopen: { reason: "Finish rework" } },
+    { ...pkt, stageId: "next-stage" },
     profile,
     task,
   );

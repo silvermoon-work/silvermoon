@@ -21,6 +21,9 @@ import {
   defineRole,
   defineTemplate,
   deriveStageStatus,
+  mechanicalProjection,
+  mechanicalHandoff,
+  stageBasis,
   exportPreset,
   formatDoctorHuman,
   formatRunnerStatus,
@@ -58,7 +61,7 @@ import {
   readUserConfig,
   recommendModel,
   rejectStage,
-  reopenStage,
+  retryStage,
   repairObjectViews,
   resolveAdapter,
   resolveBoundModel,
@@ -93,7 +96,10 @@ import {
 } from "../lib/core.mjs";
 import { runRunnerCli, RUNNER_CONCURRENCY_HELP } from "./runner.mjs";
 import { runServeCli } from "./serve.mjs";
-import { getStageRecoveryOptions } from "./stage-recovery.mjs";
+import {
+  getStageRecoveryOptions,
+  rejectRetiredRecoverySyntax,
+} from "./stage-recovery.mjs";
 import {
   cliGateScope,
   formatWaitTask,
@@ -180,7 +186,11 @@ Master Commands:
                         [--params <file>]
                         [--workspace-mode none|dir|git-worktree] [--workspace-path <path>] [--base-ref <ref>]
                         [--activate] [--tags <tag>]...
-    tag-task            --task <id> [--add <tag>]... [--remove <tag>]...
+    tag-task            --task <id> [--add <tag|key:>]... [--remove <tag|key:>]... [--json]
+                        Master only; any task status, including completed and closed.
+                        --add key:value replaces the current value for key.
+                        --remove key:value removes only an exact match; either option with key: clears key.
+                        Do not combine --add and --remove for the same key.
     set-task-deps       --task <id> [--at <stage>] [--add <task[:stage]>]... [--remove <task[:stage]>]... [--clear] [--json]
                         Master only; repeat --add or --remove for each ID (no comma lists).
     migrate-dependencies (--dry-run | --expected-seq <seq>) [--json]
@@ -192,7 +202,9 @@ Master Commands:
                         [--workspace-mode ...] [--workspace-path ...] [--base-ref ...]
     deactivate-task     --task <id> [--reason <file|->]
     close-task          --task <id> --resolution <spec> --reason <file|->
-    reopen-stage        --task <id> --stage <stage> --reason <file|->
+    retry-stage         --task <id> --stage <stage> --reason <file|->
+      Retrying a stage invalidates it and downstream work, requiring fresh proposals and approvals. This can reactivate a completed task.
+      Mechanical proposers attempt once per basis. Retry creates a new basis; it does not reset external state.
     prune-worktrees     --task <id> [--dry-run] (stop the Runner first)
                         spec: resolved-in:<taskId> | duplicate-to:<taskId> | wont-fix | obsolete
 
@@ -200,6 +212,9 @@ Master Commands:
     configure-tower     --task <id> [--skip <stage>]... [--enable <stage>]... [--reopen]
     set-stage-approvers --task <id> --stage <stage> (--approvers <role> [--approvers <role>]... | --clear) [--reopen]
     insert-stage        --task <id> --stage-spec <file-or-json> [--before <stage> | --after <stage> | --index <n>] [--reopen]
+                        Stage specs may opt into a CID-pinned mechanicalProposer; proposer remains the fallback role. [--reopen]
+                        Runs once per basis; recover read-only after writer exit. For handoff,
+                        idempotency, authorization and upgrades: https://github.com/silvermoon-work/silvermoon/blob/main/docs/mechanical-proposer.zh-CN.md
     update-stage        --task <id> --stage <stage> --patch <file-or-json> [--reopen]
 
   User Gate Consensus:
@@ -228,9 +243,10 @@ Master Commands:
 
   Steering & Scheduling:
     doctor              [--adapter <id>] [--ledger <path> | --project <slug>] [--json]
-    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--role <role>]
-    retire-directive    --id <dir-N> [--json] (Master only; project/task directives without --role)
-      Acknowledgment does not retire a directive. Retirement hides it from future dispatches but preserves history.
+    add-directive       --text <file|-> [--scope task|project] [--task <id>] [--stage <id>] [--role <role>]
+    retire-directive    --id <dir-N> [--json] (Master only; including stage directives without --role)
+      Acknowledgment does not retire a directive. Retirement preserves history but may change the stage basis.
+      Adding or retiring a stage-targeted directive can reactivate a completed task: the affected stage and downstream work must be proposed and approved again.
     pause-runner        [--reason <file|->]
     resume-runner
     set-runner-concurrency --concurrency <n> [--json]  持久化项目 Runner 并发目标（仅 Master）
@@ -242,6 +258,13 @@ Master Commands:
 ${RUNNER_CONCURRENCY_HELP}
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: use a plain tag or key:value (one value per key on each task). Each segment
+  is 1–64 ASCII letters, digits, ".", "_" or "-", starting with a letter or digit.
+  Tags are trimmed and lowercased. --tag matches one complete tag; --tags and
+  --tag require a nonempty value after ":".
+  Before first writing an attribute tag, stop the Runner and other writers,
+  back up the ledger, and upgrade all readers, writers, and the Runner.
+  Older versions cannot replay attribute tag history, even after clearing tags.
   --on events: ${WAIT_REASONS.join(" | ")}
   silvermoon wait-event --project demo --adapter copilot --on need-user --on task-terminal --on runner-stopped --json
 
@@ -468,10 +491,8 @@ function formatTaskSummary(task, state, gateScope) {
     ...(task.params !== undefined
       ? { params: task.params, paramsDigest: task.paramsDigest }
       : {}),
-    ...(task.stageBlock ? { stageBlock: task.stageBlock } : {}),
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
-    ...(task.latestReopen && { latestReopen: task.latestReopen }),
     hasTower: Boolean(task.tower),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
@@ -483,6 +504,12 @@ function formatTaskSummary(task, state, gateScope) {
           skipped: s.skipped,
           waitForChildren: s.waitForChildren,
           status: deriveStageStatus(task, idx),
+          ...mechanicalProjection(
+            state._raw,
+            task,
+            idx,
+            deriveStageStatus(task, idx),
+          ),
           contractRevision: s.contractRevision,
           approvalPolicyRevision: s.approvalPolicyRevision,
           currentProposalId: s.currentProposalId,
@@ -492,6 +519,16 @@ function formatTaskSummary(task, state, gateScope) {
           reviews: s.reviews,
           ...(s.checks ? { checks: s.checks } : {}),
           ...(s.checkSlots ? { checkSlots: s.checkSlots } : {}),
+          ...(s.mechanicalProposer && {
+            mechanicalProposer: s.mechanicalProposer,
+          }),
+          ...(s.mechanicalProposer && {
+            mechanicalHandoff: mechanicalHandoff(
+              task,
+              s,
+              stageBasis(state._raw, task, idx),
+            ),
+          }),
         }))
       : [],
   };
@@ -698,12 +735,14 @@ async function runProjectArchiveCli(command, args) {
 
 async function main() {
   const rawArgv = process.argv.slice(2);
+  const proposerGithubToken = process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete process.env.SILVERMOON_PROPOSER_GITHUB_TOKEN;
   if (rawArgv[0] === "--version" || rawArgv[0] === "-V") {
     console.log(getPackageVersion());
     process.exit(0);
   }
   if (rawArgv[0] === "run") {
-    await runRunnerCli(rawArgv.slice(1));
+    await runRunnerCli(rawArgv.slice(1), { proposerGithubToken });
     return;
   }
   if (rawArgv[0] === "serve") {
@@ -758,31 +797,59 @@ Only --at accepts task:stage targets. --clear clears the selected scope only.
 Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the milestone path.`);
     return;
   }
-  if (!command || (flags.help && command !== "set-task-deps")) {
-    printHelp();
-    process.exit(0);
-  }
-
   try {
+    rejectRetiredRecoverySyntax(command, flags);
+    if (!command || (flags.help && command !== "set-task-deps")) {
+      printHelp();
+      return;
+    }
     validateWaitFlags(flags);
     const lists = readRepeatableOptions("master", command, flags, args);
     const closeTaskOptions =
       command === "close-task" ? validateCloseTaskOptions(flags, args) : null;
-    let reopenOptions;
-    if (command === "reopen-stage") {
+    let retryOptions;
+    if (command === "retry-stage") {
       if (
         process.env.SILVERMOON_ROLE !== undefined ||
         Object.keys(process.env).some((key) =>
           key.startsWith("SILVERMOON_DISPATCH"),
         )
       ) {
-        const error = new Error("Only the Master can reopen a stage.");
+        const error = new Error("Only the Master can retry a stage.");
         error.code = "FORBIDDEN";
         throw error;
       }
-      reopenOptions = getStageRecoveryOptions(command, flags, args);
+      retryOptions = getStageRecoveryOptions(command, flags, args);
     }
     const textPlan = planTextInputs("master", command, flags);
+    if (command === "add-directive") {
+      if (
+        process.env.SILVERMOON_ROLE !== undefined ||
+        process.env.SILVERMOON_DISPATCH_ID !== undefined
+      )
+        throw Object.assign(new Error("Only the Master can add directives."), {
+          code: "FORBIDDEN",
+        });
+      if (
+        args.length ||
+        Object.keys(flags).some(
+          (key) =>
+            ![
+              "ledger",
+              "project",
+              "scope",
+              "task",
+              "stage",
+              "role",
+              "text",
+              "json",
+            ].includes(key),
+        )
+      )
+        throw new Error("Invalid arguments for add-directive.");
+      for (const key of ["ledger", "project", "scope", "task", "stage", "role"])
+        getStrictOptionalString(flags, key);
+    }
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
@@ -1242,10 +1309,10 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
         break;
       }
 
-      case "reopen-stage": {
-        const res = await reopenStage({
+      case "retry-stage": {
+        const res = await retryStage({
           ledgerDir: getLedger(flags),
-          ...reopenOptions,
+          ...retryOptions,
           reason: textInputs.reason,
         });
         printOutput(flags, { ok: true, ...res });
@@ -1558,6 +1625,7 @@ Completed and closed tasks cannot be changed. DEPENDENCY_CYCLE includes the mile
           ledgerDir,
           scope: getFlagString(flags, "scope", "task"),
           taskId: getFlagString(flags, "task"),
+          stageId: getStrictOptionalString(flags, "stage") ?? null,
           role: getFlagString(flags, "role"),
           text: textInputs.text,
         });

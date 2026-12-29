@@ -19,6 +19,9 @@
   waits explicitly using `set-task-deps --at acceptance`; group tasks with tags.
 - `bug`: Streamlined bug-fix tower (`tech-design` and `test-plan` skipped by
   default; `requirements` auto-reaches consensus with `approvers: []`).
+- `gated-development`: Check-gated `implementation → landing → acceptance`.
+- For the opt-in `mechanical-landing` template, separately import the
+  `software-dev-mechanical` add-on after this preset.
 
 ## Intake & Tailoring Guidance
 
