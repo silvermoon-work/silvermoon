@@ -326,6 +326,8 @@ Runner 只在符合显式依赖与工作区锁条件的候选中按优先级派�
 
 ## Structure
 
+新一代内核的[进程内 JSON ABI 与一致性向量](packages/core-protocol/README.md)独立于当前 CLI，不要求启动 Core 服务。
+
 - Repository root (`silvermoon@1.0.0-rc.2`) — deliverable
   zero-runtime-dependency npm package (`bin/`, `lib/`, `adapters/`, `presets/`,
   `examples/`, `src/`, `test/`, `eval/`)

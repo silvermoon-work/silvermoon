@@ -17,6 +17,9 @@ importers:
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
+      ajv:
+        specifier: 6.15.0
+        version: 6.15.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -50,6 +53,8 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
+
+  packages/core-protocol: {}
 
 packages:
 

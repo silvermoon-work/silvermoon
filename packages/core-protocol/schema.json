@@ -1,0 +1,1363 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:silvermoon:core:0.1.0",
+  "oneOf": [
+    { "$ref": "#/definitions/Query" },
+    { "$ref": "#/definitions/Apply" },
+    { "$ref": "#/definitions/Batch" }
+  ],
+  "definitions": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$",
+      "not": {
+        "pattern": "^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\.|$)|[\\r\\n]"
+      }
+    },
+    "BulletinId": { "type": "string", "pattern": "^bul-[1-9][0-9]*$" },
+    "DirectiveId": { "type": "string", "pattern": "^dir-[1-9][0-9]*$" },
+    "Generation": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^(b[a-z2-7]+|Qm[1-9A-HJ-NP-Za-km-z]{44})$"
+    },
+    "RelativePath": {
+      "type": "string",
+      "minLength": 1,
+      "not": { "pattern": "[:\\\\\\u0000-\\u001f]|(^|/)(\\.{1,2}|)(/|$)" }
+    },
+    "TreePath": {
+      "oneOf": [{ "$ref": "#/definitions/RelativePath" }, { "const": "" }]
+    },
+    "AssetPath": {
+      "allOf": [
+        { "$ref": "#/definitions/RelativePath" },
+        {
+          "not": {
+            "pattern": "(^|/)(squad\\.json|task\\.json|\\.bundle[^/]*\\.yaml)(/|$)"
+          }
+        }
+      ]
+    },
+    "Actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["assistant", "check", "runner"] }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["worker"] },
+            "role": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["kind", "role"]
+        }
+      ]
+    },
+    "Gate": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "$ref": "#/definitions/Id" },
+            "kind": { "enum": ["review"] },
+            "reviewer": { "$ref": "#/definitions/Id" },
+            "instructions": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["id", "kind", "reviewer"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "$ref": "#/definitions/Id" },
+            "kind": { "enum": ["check"] },
+            "bundlePath": { "$ref": "#/definitions/AssetPath" },
+            "bundleDigest": { "$ref": "#/definitions/Digest" },
+            "params": {}
+          },
+          "required": ["id", "kind", "bundlePath", "bundleDigest", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": { "$ref": "#/definitions/Id" },
+            "kind": { "enum": ["ledger"] },
+            "op": { "enum": ["task-terminal"] },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "acceptedStatuses": {
+              "type": "array",
+              "items": { "enum": ["completed", "closed"] },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": ["id", "kind", "op", "taskId", "acceptedStatuses"]
+        }
+      ]
+    },
+    "Squad": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generation": { "$ref": "#/definitions/Generation" },
+        "rev": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "name": { "type": "string", "pattern": "\\S" },
+        "description": { "type": "string" }
+      },
+      "required": ["generation", "rev", "name", "description"]
+    },
+    "Bulletin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/BulletinId" },
+        "text": { "type": "string", "pattern": "\\S" },
+        "atRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["id", "text", "atRev"]
+    },
+    "Directive": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/DirectiveId" },
+        "text": { "type": "string", "pattern": "\\S" },
+        "atRev": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["id", "text", "atRev"]
+    },
+    "Tag": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/Id" },
+        "description": { "type": "string" },
+        "taskIds": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/Id" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["id", "description", "taskIds"]
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/Id" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "enum": ["backlog", "active", "completed", "closed"] },
+        "priority": { "enum": ["urgent", "high", "normal", "low"] },
+        "rev": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "updatedAtRev": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "mode": { "enum": ["none"] } },
+              "required": ["mode"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "enum": ["dir"] },
+                "path": { "type": "string", "pattern": "\\S" }
+              },
+              "required": ["mode", "path"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mode": { "enum": ["git-worktree"] },
+                "path": { "type": "string", "pattern": "\\S" },
+                "baseRef": { "type": "string", "pattern": "\\S" }
+              },
+              "required": ["mode", "path"]
+            }
+          ]
+        },
+        "andon": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "atRev": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "stageId": { "$ref": "#/definitions/Id" },
+                "taskRev": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "reason": { "type": "string", "pattern": "\\S" }
+              },
+              "required": ["atRev", "stageId", "taskRev", "reason"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "lastInvalidation": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "atRev": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "reason": { "type": "string", "pattern": "\\S" }
+              },
+              "required": ["atRev", "reason"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "directives": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/Directive" }
+        },
+        "stages": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/Stage" }
+        },
+        "resolution": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "enum": ["duplicate-to", "resolved-in"] },
+                "refTaskId": { "$ref": "#/definitions/Id" }
+              },
+              "required": ["kind", "refTaskId"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "kind": { "enum": ["obsolete", "wont-fix"] } },
+              "required": ["kind"]
+            }
+          ]
+        },
+        "reason": { "type": "string", "pattern": "\\S" }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "status",
+        "priority",
+        "rev",
+        "updatedAtRev",
+        "workspace",
+        "andon",
+        "lastInvalidation",
+        "directives",
+        "stages"
+      ]
+    },
+    "Stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/Id" },
+        "proposer": { "$ref": "#/definitions/Id" },
+        "contractPath": { "$ref": "#/definitions/AssetPath" },
+        "contractDigest": { "$ref": "#/definitions/Digest" },
+        "gates": { "type": "array", "items": { "$ref": "#/definitions/Gate" } },
+        "submissions": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/Submission" }
+        },
+        "activeSubmissionId": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ]
+        },
+        "consensusRev": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "proposer",
+        "contractPath",
+        "contractDigest",
+        "gates",
+        "submissions",
+        "activeSubmissionId",
+        "consensusRev"
+      ]
+    },
+    "Submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "artifactPath": { "$ref": "#/definitions/AssetPath" },
+        "artifactDigest": { "$ref": "#/definitions/Digest" },
+        "prevSubmissionId": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ]
+        },
+        "summary": { "type": "string", "pattern": "\\S" },
+        "status": { "enum": ["active", "failed", "superseded", "consensual"] },
+        "attestations": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/Id" },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "via": { "enum": ["role"] },
+                  "decision": { "enum": ["approve"] },
+                  "comment": { "type": "string" }
+                },
+                "required": ["via", "decision"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "via": { "enum": ["role"] },
+                  "decision": { "enum": ["reject"] },
+                  "reason": { "type": "string", "pattern": "\\S" }
+                },
+                "required": ["via", "decision", "reason"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "via": { "enum": ["user-proxy"] },
+                  "confirmation": { "type": "string", "pattern": "\\S" },
+                  "decision": { "enum": ["approve"] },
+                  "comment": { "type": "string" }
+                },
+                "required": ["via", "confirmation", "decision"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "via": { "enum": ["user-proxy"] },
+                  "confirmation": { "type": "string", "pattern": "\\S" },
+                  "decision": { "enum": ["reject"] },
+                  "reason": { "type": "string", "pattern": "\\S" }
+                },
+                "required": ["via", "confirmation", "decision", "reason"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "decision": { "enum": ["pass"] },
+                  "comment": { "type": "string" }
+                },
+                "required": ["decision"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "decision": { "enum": ["fail"] },
+                  "reason": { "type": "string", "pattern": "\\S" }
+                },
+                "required": ["decision", "reason"]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "artifactPath",
+        "artifactDigest",
+        "prevSubmissionId",
+        "summary",
+        "status",
+        "attestations"
+      ]
+    },
+    "Action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "squad.setName" },
+            "name": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "name"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "squad.setDescription" },
+            "description": { "type": "string" }
+          },
+          "required": ["type", "description"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "bulletin.post" },
+            "text": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "text"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "bulletin.remove" },
+            "bulletinId": { "$ref": "#/definitions/BulletinId" }
+          },
+          "required": ["type", "bulletinId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.create" },
+            "tagId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "tagId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.setDescription" },
+            "tagId": { "$ref": "#/definitions/Id" },
+            "description": { "type": "string" }
+          },
+          "required": ["type", "tagId", "description"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.attach" },
+            "tagId": { "$ref": "#/definitions/Id" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "tagId", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.detach" },
+            "tagId": { "$ref": "#/definitions/Id" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "tagId", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.remove" },
+            "tagId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "tagId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.create" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setTitle" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "title": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "title"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setDescription" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "description": { "type": "string" }
+          },
+          "required": ["type", "taskId", "description"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setPriority" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "priority": { "enum": ["urgent", "high", "normal", "low"] }
+          },
+          "required": ["type", "taskId", "priority"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setWorkspace" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "mode": { "enum": ["none"] }
+          },
+          "required": ["type", "taskId", "mode"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setWorkspace" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "mode": { "enum": ["dir"] },
+            "path": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "mode", "path"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.setWorkspace" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "mode": { "enum": ["git-worktree"] },
+            "path": { "type": "string", "pattern": "\\S" },
+            "baseRef": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "mode", "path"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.activate" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.deactivate" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "reason"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.close" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "resolution": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": { "enum": ["duplicate-to", "resolved-in"] },
+                    "refTaskId": { "$ref": "#/definitions/Id" }
+                  },
+                  "required": ["kind", "refTaskId"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": { "enum": ["obsolete", "wont-fix"] }
+                  },
+                  "required": ["kind"]
+                }
+              ]
+            },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "resolution", "reason"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.raiseAndon" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "expectedTaskRev": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "stageId", "expectedTaskRev", "reason"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.resolveAndon" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "expectedAndonRev": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "expectedAndonRev", "reason"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.directive.post" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "text": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "text"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.insert" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "proposer": { "$ref": "#/definitions/Id" },
+            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractDigest": { "$ref": "#/definitions/Digest" },
+            "position": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": { "kind": { "enum": ["start", "end"] } },
+                  "required": ["kind"]
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": { "enum": ["before", "after"] },
+                    "stageId": { "$ref": "#/definitions/Id" }
+                  },
+                  "required": ["kind", "stageId"]
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "proposer",
+            "contractPath",
+            "contractDigest"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.remove" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.setContract" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "contractPath": { "$ref": "#/definitions/AssetPath" },
+            "contractDigest": { "$ref": "#/definitions/Digest" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "contractPath",
+            "contractDigest"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.setProposer" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "proposer": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId", "proposer"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.reopen" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": ["type", "taskId", "stageId", "reason"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.gate.add" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "gate": { "$ref": "#/definitions/Gate" }
+          },
+          "required": ["type", "taskId", "stageId", "gate"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.gate.remove" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "gateId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId", "gateId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.propose" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "expectedTaskRev": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "artifactPath": { "$ref": "#/definitions/AssetPath" },
+            "artifactDigest": { "$ref": "#/definitions/Digest" },
+            "summary": { "type": "string", "pattern": "\\S" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "expectedTaskRev",
+            "artifactPath",
+            "artifactDigest",
+            "summary"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.review" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "via": { "enum": ["role"] },
+            "decision": { "enum": ["approve"] },
+            "comment": { "type": "string" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "via",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.review" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "via": { "enum": ["role"] },
+            "decision": { "enum": ["reject"] },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "via",
+            "decision",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.review" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "via": { "enum": ["user-proxy"] },
+            "confirmation": { "type": "string", "pattern": "\\S" },
+            "decision": { "enum": ["approve"] },
+            "comment": { "type": "string" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "via",
+            "confirmation",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.review" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "via": { "enum": ["user-proxy"] },
+            "confirmation": { "type": "string", "pattern": "\\S" },
+            "decision": { "enum": ["reject"] },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "via",
+            "confirmation",
+            "decision",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.check" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "decision": { "enum": ["pass"] },
+            "comment": { "type": "string" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.check" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "gateId": { "$ref": "#/definitions/Id" },
+            "decision": { "enum": ["fail"] },
+            "reason": { "type": "string", "pattern": "\\S" }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "stageId",
+            "submissionId",
+            "gateId",
+            "decision",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "Query": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "stat" },
+            "path": { "$ref": "#/definitions/TreePath" }
+          },
+          "required": ["type", "path"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "list" },
+            "path": { "$ref": "#/definitions/TreePath" },
+            "after": { "type": "string", "pattern": "\\S" },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["type", "path"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "read" },
+            "path": { "$ref": "#/definitions/RelativePath" }
+          },
+          "required": ["type", "path"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "type": { "const": "squad.get" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "bulletin.get" },
+            "bulletinId": { "$ref": "#/definitions/BulletinId" }
+          },
+          "required": ["type", "bulletinId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "type": { "const": "bulletin.list" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "tag.get" },
+            "tagId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "tagId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "type": { "const": "tag.list" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.get" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "type": { "const": "task.list" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.directive.get" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "directiveId": { "$ref": "#/definitions/DirectiveId" }
+          },
+          "required": ["type", "taskId", "directiveId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.directive.list" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.get" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.list" },
+            "taskId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.gate.get" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "gateId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId", "gateId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.gate.list" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.get" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" },
+            "submissionId": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": ["type", "taskId", "stageId", "submissionId"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "task.stage.submission.list" },
+            "taskId": { "$ref": "#/definitions/Id" },
+            "stageId": { "$ref": "#/definitions/Id" }
+          },
+          "required": ["type", "taskId", "stageId"]
+        }
+      ]
+    },
+    "Apply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actor": { "$ref": "#/definitions/Actor" },
+        "expectedGeneration": { "$ref": "#/definitions/Generation" },
+        "action": { "$ref": "#/definitions/Action" }
+      },
+      "required": ["actor", "expectedGeneration", "action"]
+    },
+    "Batch": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "enum": ["query"] },
+                  "query": { "$ref": "#/definitions/Query" }
+                },
+                "required": ["kind", "query"]
+              },
+              "minItems": 1
+            }
+          },
+          "required": ["operations"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actor": { "$ref": "#/definitions/Actor" },
+            "expectedGeneration": { "$ref": "#/definitions/Generation" },
+            "operations": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": { "enum": ["query"] },
+                      "query": { "$ref": "#/definitions/Query" }
+                    },
+                    "required": ["kind", "query"]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": { "enum": ["apply"] },
+                      "action": { "$ref": "#/definitions/Action" }
+                    },
+                    "required": ["kind", "action"]
+                  }
+                ]
+              },
+              "contains": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "enum": ["apply"] },
+                  "action": { "$ref": "#/definitions/Action" }
+                },
+                "required": ["kind", "action"]
+              }
+            }
+          },
+          "required": ["actor", "expectedGeneration", "operations"]
+        }
+      ]
+    },
+    "ApplyResult": { "type": "null" },
+    "QueryResult": {
+      "anyOf": [
+        { "$ref": "#/definitions/statResult" },
+        { "$ref": "#/definitions/listResult" },
+        { "$ref": "#/definitions/readResult" },
+        { "$ref": "#/definitions/squad.getResult" },
+        { "$ref": "#/definitions/bulletin.getResult" },
+        { "$ref": "#/definitions/bulletin.listResult" },
+        { "$ref": "#/definitions/tag.getResult" },
+        { "$ref": "#/definitions/tag.listResult" },
+        { "$ref": "#/definitions/task.getResult" },
+        { "$ref": "#/definitions/task.listResult" },
+        { "$ref": "#/definitions/task.directive.getResult" },
+        { "$ref": "#/definitions/task.directive.listResult" },
+        { "$ref": "#/definitions/task.stage.getResult" },
+        { "$ref": "#/definitions/task.stage.listResult" },
+        { "$ref": "#/definitions/task.stage.gate.getResult" },
+        { "$ref": "#/definitions/task.stage.gate.listResult" },
+        { "$ref": "#/definitions/task.stage.submission.getResult" },
+        { "$ref": "#/definitions/task.stage.submission.listResult" }
+      ]
+    },
+    "BatchResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/QueryResult" }
+    },
+    "statResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["block", "file", "directory", "bundle"] },
+        "cid": { "$ref": "#/definitions/Digest" }
+      },
+      "required": ["kind", "cid"]
+    },
+    "listResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "pattern": "\\S" },
+              "kind": { "enum": ["block", "file", "directory", "bundle"] },
+              "cid": { "$ref": "#/definitions/Digest" }
+            },
+            "required": ["name", "kind", "cid"]
+          }
+        },
+        "next": {
+          "oneOf": [{ "type": "string", "pattern": "\\S" }, { "type": "null" }]
+        }
+      },
+      "required": ["entries", "next"]
+    },
+    "readResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base64": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        }
+      },
+      "required": ["base64"]
+    },
+    "squad.getResult": { "$ref": "#/definitions/Squad" },
+    "bulletin.getResult": { "$ref": "#/definitions/Bulletin" },
+    "bulletin.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Bulletin" }
+    },
+    "tag.getResult": { "$ref": "#/definitions/Tag" },
+    "tag.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Tag" }
+    },
+    "task.getResult": { "$ref": "#/definitions/Task" },
+    "task.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Task" }
+    },
+    "task.directive.getResult": { "$ref": "#/definitions/Directive" },
+    "task.directive.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Directive" }
+    },
+    "task.stage.getResult": { "$ref": "#/definitions/Stage" },
+    "task.stage.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Stage" }
+    },
+    "task.stage.gate.getResult": { "$ref": "#/definitions/Gate" },
+    "task.stage.gate.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Gate" }
+    },
+    "task.stage.submission.getResult": { "$ref": "#/definitions/Submission" },
+    "task.stage.submission.listResult": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/Submission" }
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_ARGUMENT",
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "ALREADY_EXISTS",
+            "STALE",
+            "TERMINAL",
+            "INVALID_STATE",
+            "CYCLE",
+            "REV_OVERFLOW",
+            "CORRUPT_STATE",
+            "STORAGE_ERROR",
+            "CONFLICT",
+            "COMMIT_UNKNOWN"
+          ]
+        },
+        "message": { "type": "string", "pattern": "\\S" },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["code", "message"]
+    }
+  }
+}

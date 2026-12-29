@@ -1,2 +1,5 @@
+packages:
+  - packages/core-protocol
+
 allowBuilds:
   esbuild: true
