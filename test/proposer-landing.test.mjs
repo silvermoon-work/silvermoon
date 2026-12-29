@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import "./fixtures/ipab-setup.mjs";
@@ -205,6 +205,65 @@ test("real Git fast-forwards the frozen candidate and re-observes without writin
     assert.equal(observed.method, "already-present");
     assert.equal(observed.landedSha, f.candidate.sha);
   }
+  assert.equal(writes, 1);
+});
+
+test("Git common-dir accepts mixed Windows separators but rejects invalid paths", async (t) => {
+  const f = await fixture(t);
+  const commonDir = git(
+    f.workspace,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  );
+  const windows = process.platform === "win32";
+  assert.equal(
+    commonDir,
+    windows
+      ? `${f.workspace.replaceAll("\\", "/")}/.git`
+      : join(f.workspace, ".git"),
+  );
+  const { spawn } = childProcess;
+  let reported = commonDir;
+  const commonDirOutput = t.mock.method(
+    childProcess,
+    "spawn",
+    (command, args, options) => {
+      if (command === "git" && args.includes("--git-common-dir")) {
+        return spawn(
+          process.execPath,
+          ["-e", "console.log(process.argv[1])", reported],
+          options,
+        );
+      }
+      return spawn(command, args, options);
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    commonDirOutput.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const execute = createLandingExecutor({ scratchRoot: f.scratchRoot });
+  let writes = 0;
+  const args = { ...f, ...binding(f.remote), beforeWrite: () => writes++ };
+  for (const invalid of [
+    ".git",
+    `${commonDir}/../.git`,
+    `${commonDir}${delimiter}${commonDir}`,
+    `${commonDir}\tinvalid`,
+  ]) {
+    reported = invalid;
+    assert.deepEqual(await execute(args), {
+      outcome: "denied",
+      code: "invalid-binding",
+    });
+    assert.equal(tip(f), f.initial);
+  }
+  assert.equal(writes, 0);
+  reported = windows ? `${f.workspace}/.git` : commonDir;
+  assert.equal(evidence(await execute(args)).landedSha, f.candidate.sha);
+  assert.equal(tip(f), f.candidate.sha);
   assert.equal(writes, 1);
 });
 

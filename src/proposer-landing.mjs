@@ -430,9 +430,14 @@ function makeHistory(ctx, directory, remote, header) {
           "--git-common-dir",
         ]);
         if (directory.code !== 0) stop("evidence-incomplete");
-        if (!validPath(directory.text) || directory.text.includes(delimiter))
+        // Git emits forward slashes on Windows; leave other path checks strict.
+        const commonDir =
+          process.platform === "win32"
+            ? directory.text.replaceAll("/", "\\")
+            : directory.text;
+        if (!validPath(commonDir) || commonDir.includes(delimiter))
           deny("invalid-binding");
-        alternate = join(directory.text, "objects");
+        alternate = join(commonDir, "objects");
         if (!(await has(ctx.candidate, alternate))) stop("evidence-incomplete");
       }
       if (await contains(tip, ctx.candidate, alternate))
