@@ -1,0 +1,38 @@
+{
+  "name": "@silvermoon-work/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.15.0 || >=23.5.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/",
+    "src/"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "check-consumer": "node scripts/check-consumer.mjs",
+    "format-check": "node scripts/format-check.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint-package": "node scripts/lint-package.mjs",
+    "test": "node scripts/test.mjs",
+    "test-coverage": "node scripts/test-coverage.mjs",
+    "test-mutations": "node scripts/test-mutations.mjs",
+    "typecheck": "node scripts/typecheck.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "c8": "12.0.0",
+    "fast-check": "4.3.0"
+  }
+}
