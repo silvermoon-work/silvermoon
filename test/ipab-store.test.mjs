@@ -171,6 +171,42 @@ async function shimCopilot(dir, script) {
   if (!win) await chmod(shim, 0o700);
 }
 
+test("the IPAB fixture binds and reads a CID without loading the UnixFS importer", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "silvermoon-ipab-read-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "ipab-cli.mjs");
+  await cp(join(import.meta.dirname, "fixtures", "ipab-cli.mjs"), entry);
+  const state = join(dir, "state");
+  const source = join(dir, "source");
+  await mkdir(source);
+  await writeFile(join(source, "index.md"), "fixture data");
+  const cid = await computeDirectoryCid(source);
+  await cp(source, join(state, "objects", cid), { recursive: true });
+  const path = `/silvermoon/objects/${cid}`;
+  const call = async (...args) =>
+    JSON.parse(
+      (
+        await runFile(
+          process.execPath,
+          [entry, "--state-dir", state, ...args, "--json"],
+          { timeout: 12_000 },
+        )
+      ).stdout,
+    );
+
+  assert.deepEqual(await call("fs", "set", path, cid), { path, cid });
+  assert.deepEqual(await call("fs", "stat", path), { path, cid });
+  const output = join(dir, "checkout");
+  assert.deepEqual(await call("fs", "get", `ipfs://${cid}`, "--out", output), {
+    cid,
+    kind: "directory",
+  });
+  assert.equal(
+    await readFile(join(output, "index.md"), "utf8"),
+    "fixture data",
+  );
+});
+
 test("migration retains IPAB-incompatible legacy filenames by original CID, not general fallback", async (t) => {
   const { root, ledgerDir, tree } = await fixture(t);
   const { fault, calls } = await observeIpab(t, root);
