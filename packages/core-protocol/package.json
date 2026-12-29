@@ -1,0 +1,15 @@
+{
+  "name": "@silvermoon-work/core-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.15.0 || >=23.5.0"
+  },
+  "exports": {
+    "./schema.json": "./schema.json",
+    "./vectors.json": "./vectors.json",
+    "./package.json": "./package.json"
+  }
+}
