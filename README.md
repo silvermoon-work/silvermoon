@@ -84,12 +84,30 @@ repository scripts. For remote landing checks, the operator also sets
 
 The Runner records formal Check results before sending a proposal for review.
 Failed rules return the proposal to its proposer; execution or authorization
-errors block the stage for Master intervention. A dispatched proposer can use
+errors raise Andon on the current stage basis. A dispatched proposer can use
 `worker run-check --task <id> --stage <stage> --from <draft-deliverable>` for
-advisory feedback only, or `worker block-stage ... --check <key>` to challenge
-an invalid check. A live proposer or reviewer can attach downstream additions
-with `--append-checks <file>` for slots declared by the tower. Those additions
-become effective only when their source stage reaches consensus.
+advisory feedback only, or `worker andon ... --check <key>` to challenge an
+invalid check. A live proposer or reviewer can attach downstream additions with
+`--append-checks <file>` for slots declared by the tower. Those additions become
+effective only when their source stage reaches consensus.
+
+### Mechanical proposers
+
+After importing `software-dev`, the opt-in `software-dev-mechanical` preset
+demonstrates `landing/v1`: it binds a frozen implementation candidate and an
+explicitly authorized target to a built-in executor. It tries once per stage
+`basisCid`, before looking up the fallback role's model. Successful proposals
+still run the configured Checks and approvals. Ordinary execution failures leave
+a bounded handoff for the fallback role; authorization failures stop the stage
+instead.
+
+The Runner does not retry external writes on the same basis. On restart after an
+interruption it only observes the target once the previous writer is known to
+have stopped; unconfirmed writes raise Andon instead. An already landed
+candidate is verified, not pushed or merged again. Operators can use
+`retry-stage` after repairing the environment; the new basis does not reset
+external state. See the
+[configuration and recovery guide](docs/mechanical-proposer.zh-CN.md).
 
 ### Offline project archives
 
@@ -145,8 +163,8 @@ ledger-local `.worktree` layout.
 For read-only HTTP and SSE monitoring on the host or an authorized Tailnet
 device, see the [Chinese `silvermoon serve` guide](docs/serve.zh-CN.md).
 
-看板客户端请使用 [`silvermoon serve` v2 中文协议](docs/serve.zh-CN.md)：先核对
-`/api/health` 的服务标识和 `protocolVersion: 2`，再用权威快照、历史分页与 SSE
+看板客户端请使用 [`silvermoon serve` v4 中文协议](docs/serve.zh-CN.md)：先核对
+`/api/health` 的服务标识和 `protocolVersion: 4`，再用权威快照、历史分页与 SSE
 监控任务（含有效优先级 `priority`）、阶段塔和人工门禁，无需直读账本。
 
 Master 和 Worker 的可重复选项每次只接收一个值，例如
@@ -158,6 +176,33 @@ the Runner. Each session watches its own tasks; `--tag`, `--workspace` and
 `--task` intersect when combined. The workspace is the configured root (the
 source repository for a Git worktree), not a path prefix or the temporary
 checkout. Scope filters do not change permissions, dependencies or scheduling.
+
+### 属性型标签
+
+普通标签可与 `key:value` 并存，例如 `domain` 和 `domain:ipab`。每段为
+1–64 个 ASCII 字符，以字母或数字开头，其余可用字母、数字、`.`、`_`、`-`；
+仅去除整串两端的空白，再转为小写。每个任务同键只存一个值。
+
+```sh
+silvermoon create-task --project demo --title "Update API docs" --tags api --tags domain:ipab
+silvermoon tag-task --project demo --task 1 --add domain:silvermoon
+silvermoon list-tasks --project demo --tag domain:silvermoon
+silvermoon tag-task --project demo --task 1 --remove domain:
+```
+
+用创建返回的 ID 替换 `1`。仅 Master 可用 `tag-task`。`--add key:value`
+覆盖旧值；`--remove key:value` 只移除精确匹配的值（可列出多个候选）。
+`--add key:` 和 `--remove key:` 均无条件清除该属性，不影响同名普通标签。
+创建或添加时同键异值、添加时同时设置与清除、同键同时出现在增删两侧，
+均拒绝整次命令；完全相同的重复值去重。
+`create-task --tags` 及 `list-tasks`、`show-status`、`wait-event` 的
+`--tag` 都不接受 `key:`；`--tag` 精确匹配完整标签，不支持通配符。
+`list-tags --json` 按完整标签计数，脚本无需拆分文本里的冒号。
+
+首次写入属性标签前，停止 Runner 和其他写入，备份一致账本并确认可恢复，
+统一升级全部读写端（含 Worker、serve、归档恢复工具）及 Runner。
+属性标签不改变账本版本；旧版不能重放包含属性标签的历史，清除当前属性也不能降级。
+使用本版仍须遵守下文的安灯账本切换边界。
 
 For example, from the `api` repository, use the following commands as needed,
 not as an unconditional script. Replace task `15`, proposal `47` and cursor `48`
@@ -189,16 +234,18 @@ events, ledger or adapter configuration changes, wait without a cursor for a new
 baseline. Scope alone selects `task-change`. With neither scope nor `--on`,
 `wait-event` still waits for any new ledger event.
 
-For persistent dispatch stalls and explicit recovery, see
-[阶段阻塞与恢复](docs/stage-recovery.zh-CN.md).
+Worker 安灯、Check 执行异常和派发熔断绑定阶段的 `basisCid`。Master 修正输入，
+或在外部故障排除后显式 `retry-stage`；基座变更后自动复线，无需手工解锁。
+新版只读写 v2 账本（包括无旧阻塞记录的 v1 账本也不支持原地升级）。
+见[安灯、自动复线与离线切换](docs/stage-recovery.zh-CN.md)。
 
 ### Runner role sessions
 
 `run --session-mode auto` (default) can resume a verified local harness session
 for the same project, task, role, model, role definition and workspace. A review
-rejection, stage change or ordinary `reopen-stage` does not itself reset the
-session. The current dispatch always replaces old authorization. On a cold
-dispatch the Worker uses the current ledger and its structured role note.
+rejection, stage change or stage retry does not itself reset the session. The
+current dispatch always replaces old authorization. On a cold dispatch the
+Worker uses the current ledger and its structured role note.
 
 The verified native Copilot CLI version is 1.0.129; other built-in harnesses,
 unverified versions/shims, and custom adapters without `sessionProtocol: 1`

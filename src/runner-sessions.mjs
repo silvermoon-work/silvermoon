@@ -40,7 +40,7 @@ const matchResult = (event, pkt) =>
     ? (event.payload.proposer ?? event.actor) === pkt.role
     : ["stage.approved", "stage.rejected"].includes(event.type)
       ? event.payload.approver === pkt.role
-      : ["stage.dispatch.failed", "stage.blocked"].includes(event.type) &&
+      : ["stage.dispatch.failed", "stage.andon"].includes(event.type) &&
         event.payload.role === pkt.role);
 
 export function parseSessionPolicy(flags) {
@@ -503,8 +503,7 @@ export function openRunnerSessions({ ledgerDir, storage, state, policy }) {
               nearLimit:
                 !exact(entry.contextTelemetry) &&
                 entry.turnCount === policy.maxDispatches - 1 &&
-                (entry.lastStageId !== pkt.stageId ||
-                  Boolean(pkt.latestReopen)),
+                entry.lastStageId !== pkt.stageId,
             },
           }),
           finish({

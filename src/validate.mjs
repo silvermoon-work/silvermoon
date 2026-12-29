@@ -2,12 +2,21 @@ import { existsSync, statSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import { resolveObject } from "./objects.mjs";
 import {
+  bindTaskParameters,
   normalizeCheckSchema,
   normalizeStageChecks,
   validateCheckBinding,
 } from "./check-contract.mjs";
 import { loadCheckBundle } from "./check-bundle.mjs";
 import { makeError } from "./errors.mjs";
+import {
+  assertMechanicalCheckTarget,
+  loadProposerBundle,
+  normalizeMechanicalProposer,
+  validateMechanicalBinding,
+  validateMechanicalPredecessors,
+  validateMechanicalTaskParameters,
+} from "./proposer-contract.mjs";
 
 export const ROLE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const STAGE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -239,12 +248,16 @@ export function normalizeStageSpec(
     rawStage.review && typeof rawStage.review === "object"
       ? rawStage.review
       : {};
+  const mechanicalProposer = normalizeMechanicalProposer(
+    rawStage.mechanicalProposer,
+  );
 
   return {
     id,
     label,
     deliverable,
     ...normalizeStageChecks(rawStage),
+    ...(mechanicalProposer === undefined ? {} : { mechanicalProposer }),
     proposer,
     approvers,
     allowSelfReview: assertStrictBoolean(
@@ -305,7 +318,7 @@ export function assertNoLegacyWaitFields(spec) {
   ) {
     throw makeError(
       "LEGACY_WAIT_SYNTAX",
-      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or reopen-stage to redo a stage.",
+      "Parent/child waiting was removed. Use tags for grouping, set-task-deps --at for stage waits, or retry-stage to redo a stage.",
     );
   }
 }
@@ -328,10 +341,17 @@ export function extractAssetReferences(towerSpec) {
   return refs;
 }
 
+export function bindTowerParameters(spec, params) {
+  const binding = bindTaskParameters(spec, params);
+  validateMechanicalTaskParameters(spec?.stages, binding.params);
+  return binding;
+}
+
 /**
  * Unified TowerSpec validator shared across all template/task/tower mutation entrypoints.
  */
-export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
+export async function validateTowerSpec(spec, options = {}) {
+  const { roles, ledgerDir, params } = options;
   if (!spec || typeof spec !== "object" || !Array.isArray(spec.stages)) {
     throw new Error("Invalid TowerSpec: missing stages array.");
   }
@@ -341,20 +361,38 @@ export async function validateTowerSpec(spec, { roles, ledgerDir } = {}) {
 
   const stageIds = new Set();
   const plans = new Map();
+  const proposers = new Set();
   const deliverables = new Set();
   let activeCount = 0;
+
+  validateMechanicalPredecessors(spec.stages);
+  if (Object.hasOwn(options, "params"))
+    validateMechanicalTaskParameters(spec.stages, params);
 
   for (const stage of spec.stages) {
     validateStageId(stage.id);
     validateDeliverableName(stage.deliverable);
+    if (stage.mechanicalProposer !== undefined) {
+      const { cid } = stage.mechanicalProposer;
+      validateMechanicalBinding(
+        stage.mechanicalProposer,
+        spec.parametersSchema,
+      );
+      if (!proposers.has(cid)) {
+        await loadProposerBundle(cid);
+        proposers.add(cid);
+      }
+    }
     for (const item of [...(stage.checks ?? []), ...(stage.checkSlots ?? [])]) {
       if (!plans.has(item.cid))
         plans.set(item.cid, await loadCheckBundle(item.cid));
-      validateCheckBinding(
-        item,
-        plans.get(item.cid).parameter.schema,
-        spec.parametersSchema,
-      );
+      const plan = plans.get(item.cid);
+      validateCheckBinding(item, plan.parameter.schema, spec.parametersSchema);
+      if (
+        stage.mechanicalProposer !== undefined &&
+        plan.facts.includes("targetHistory")
+      )
+        assertMechanicalCheckTarget(stage.mechanicalProposer, item);
     }
 
     if (stageIds.has(stage.id)) {

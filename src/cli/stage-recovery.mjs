@@ -5,14 +5,14 @@ import {
 } from "../lib/core.mjs";
 
 export function getStageRecoveryOptions(command, flags, args) {
-  const worker = command === "block-stage";
+  const worker = command === "andon";
   const allowed = new Set([
     "ledger",
     "task",
     "stage",
     "reason",
     "json",
-    ...(worker ? ["as", "target-stage", "check"] : ["project"]),
+    ...(worker ? ["as", "check"] : ["project"]),
   ]);
   if (
     args.length ||
@@ -27,7 +27,6 @@ export function getStageRecoveryOptions(command, flags, args) {
   if (!isCanonicalTaskId(taskId))
     throw new Error(`${command} requires a positive decimal --task ID.`);
   const stageId = validateStageId(getStrictOptionalString(flags, "stage"));
-  const target = getStrictOptionalString(flags, "target-stage");
   const checkKey = getStrictOptionalString(flags, "check");
   if (
     checkKey !== undefined &&
@@ -37,9 +36,17 @@ export function getStageRecoveryOptions(command, flags, args) {
   return {
     taskId,
     stageId,
-    ...(worker && {
-      targetStageId: target === undefined ? null : validateStageId(target),
-      ...(checkKey !== undefined && { checkKey }),
-    }),
+    ...(worker && checkKey !== undefined && { checkKey }),
   };
+}
+
+export function rejectRetiredRecoverySyntax(command, flags) {
+  if (command === "block-stage" || Object.hasOwn(flags, "target-stage"))
+    throw new Error(
+      "block-stage and --target-stage were removed. Workers report facts with andon; the Master decides which inputs to change.",
+    );
+  if (command === "reopen-stage")
+    throw new Error(
+      "reopen-stage was removed. Change stage inputs or use retry-stage after resolving an external fault.",
+    );
 }

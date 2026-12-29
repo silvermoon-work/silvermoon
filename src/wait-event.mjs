@@ -3,6 +3,7 @@ import { createEventWakeup, EVENT_POLL_MS } from "./event-wakeup.mjs";
 import { getEventsDir, readEvents } from "./events.mjs";
 import { guardProjectAccess } from "./project-maintenance.mjs";
 import { inspectRunner, isConfirmedRunner } from "./runner-status.mjs";
+import { mechanicalProjection } from "./proposer-state.mjs";
 import { matchesTaskFocus } from "./task-focus.mjs";
 import { resolveGateScope, taskWaitView } from "./task-wait-view.mjs";
 import {
@@ -48,12 +49,39 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
     const current = stages.find(
       (s) => s.status !== "skipped" && s.status !== "approved",
     );
+    const projections = stages.map(({ status }, i) =>
+      mechanicalProjection(raw, task, i, status),
+    );
+    const projected =
+      projections[
+        current
+          ? stages.indexOf(current)
+          : stages.findLastIndex((s) => s.status !== "skipped")
+      ];
     tasks.set(task.id, {
       status: task.status,
       stageId: current?.stageId ?? null,
       stageStatus: current?.status ?? null,
+      basisCid: projected?.basisCid ?? null,
+      mechanical: projected?.mechanical ?? null,
+      proposalSource: projected?.proposalSource ?? null,
       progress: selected.has("task-change")
-        ? JSON.stringify([stages, task.latestReopen?.seq])
+        ? JSON.stringify(
+            stages.map((stage, i) =>
+              projections[i].mechanical.state === "unconfigured"
+                ? { ...stage, ...projections[i] }
+                : stage,
+            ),
+          )
+        : null,
+      mechanicalProgress: selected.has("task-change")
+        ? JSON.stringify(
+            projections.flatMap((stage, i) =>
+              stage.mechanical.state === "unconfigured"
+                ? []
+                : [{ stageId: stages[i].stageId, ...stage }],
+            ),
+          )
         : null,
       waits:
         selected.has("task-change") && raw.waitModel === 2
@@ -74,11 +102,12 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         backlogChildIds,
         rejectionCount,
         action,
-        blockSeq,
-        targetStageId,
+        andonSeq,
+        basisCid,
         kind,
         checkKey,
-        checkTargetStageId,
+        code,
+        attemptSeq,
         message,
         nextStep,
         attempts,
@@ -98,7 +127,8 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         backlogChildIds?.sort(compareTaskIds),
         rejectionCount,
         action,
-        blockSeq,
+        andonSeq,
+        basisCid,
         target,
       ]);
       gates.set(key, {
@@ -110,13 +140,13 @@ function project(raw, { focus, taskId, adapter, maxRejections }, selected) {
         harness,
         ...(backlogChildIds && { backlogChildCount: backlogChildIds.length }),
         ...(rejectionCount !== undefined && { rejectionCount }),
-        ...(blockSeq !== undefined && {
+        ...(andonSeq !== undefined && {
           action,
-          blockSeq,
-          targetStageId,
+          andonSeq,
+          basisCid,
           ...(kind !== undefined && { kind }),
           ...(checkKey !== undefined && { checkKey }),
-          ...(checkTargetStageId !== undefined && { checkTargetStageId }),
+          ...(code !== undefined && { code, attemptSeq }),
           message,
           nextStep,
         }),
@@ -141,6 +171,8 @@ function updateTaskMatches(previous, next, selected, matches, seq) {
       else {
         if (before.status !== after.status) changes.push("status");
         if (before.progress !== after.progress) changes.push("stage");
+        if (before.mechanicalProgress !== after.mechanicalProgress)
+          changes.push("mechanical");
         if (changes.length === 0 && before.waits !== after.waits)
           changes.push("wait");
       }
@@ -298,6 +330,9 @@ export async function waitForSelection(
               status: task.status,
               stageId: task.stageId,
               stageStatus: task.stageStatus,
+              basisCid: task.basisCid,
+              mechanical: task.mechanical,
+              proposalSource: task.proposalSource,
             }
           : { ...match, inScope: false };
       });

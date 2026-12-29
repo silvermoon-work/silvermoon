@@ -441,13 +441,13 @@ describe("Task priority event sourcing and planning", () => {
       reason: "Unblock parent",
     });
     assert.equal((await plan()).parallelizable[0].taskId, parent.id);
-    const proposal = await submit(parent.id, "later");
     await addDirective({
       ledgerDir,
       scope: "task",
       taskId: parent.id,
       text: "Keep stage state",
     });
+    const proposal = await submit(parent.id, "later");
     const beforeChange = f.state();
     for (const priority of ["low", "high", "urgent"]) {
       const result = await f.change(parent.id, priority);
@@ -617,6 +617,7 @@ describe("task.waits.updated persistence and replay", () => {
       const update = {
         type: "task.waits.updated",
         actor,
+        eventSchemaVersion: events[0].eventSchemaVersion,
         payload: {
           taskId,
           dependencies:
@@ -765,6 +766,54 @@ describe("task.closed persistence and replay", () => {
       resolution: "obsolete",
       reason,
     });
+
+    const beforeTags = loadLedgerState(ledgerDir);
+    const tagSnapshot = serializeRawState(beforeTags._raw);
+    for (const [id, status] of [
+      [active.id, "closed"],
+      [delivered.id, "completed"],
+    ]) {
+      const prior = beforeTags.tasks.get(id);
+      assert.equal(prior.status, status);
+      for (const [add, remove, changed] of [
+        [["triage"], [], true],
+        [["archive"], ["triage"], true],
+        [[], ["archive"], true],
+        [[], ["archive"], false],
+      ]) {
+        const head = loadLedgerState(ledgerDir).latestSeq;
+        const result = await tagTask({ ledgerDir, taskId: id, add, remove });
+        assert.deepEqual(result, {
+          ok: true,
+          taskId: id,
+          tags: add,
+          changed,
+          seq: changed ? head + 1 : null,
+        });
+        const tail = readEvents(ledgerDir).slice(head);
+        assert.equal(tail.length, changed ? 1 : 0);
+        if (changed) {
+          const [event] = tail;
+          assert.equal(event.type, "task.tags.updated");
+          assert.equal(event.actor, "silvermoon");
+          assert.deepEqual(event.payload, { taskId: id, add, remove });
+          assert.deepEqual(loadLedgerState(ledgerDir).tasks.get(id), {
+            ...prior,
+            tags: add,
+            updatedAt: event.ts,
+          });
+        }
+      }
+    }
+    const taggedEvents = readEvents(ledgerDir);
+    const tagged = loadLedgerState(ledgerDir);
+    assert.deepEqual(reduceEvents(taggedEvents), tagged);
+    assert.deepEqual(
+      reduceEvents(taggedEvents.slice(tagSnapshot.seq), tagSnapshot),
+      tagged,
+    );
+    assert.deepEqual(reduceEvents([], serializeRawState(tagged._raw)), tagged);
+
     await updateStage({
       ledgerDir,
       taskId: delivered.id,
@@ -810,6 +859,7 @@ describe("task.closed persistence and replay", () => {
       seq: before.latestSeq + 1,
       ts: events.at(-1).ts,
       type: "task.closed",
+      eventSchemaVersion: events[0].eventSchemaVersion,
       actor,
       payload: {
         taskId: active.id,
@@ -1055,13 +1105,109 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
     }
   });
 
+  it("AC-3/5/11: attribute deltas replay through snapshots without implicit override", async () => {
+    const ledgerDir = join(tmpRoot, "attribute-replay");
+    await initProject({ ledgerDir, slug: "attribute-replay", goal: "Replay" });
+    const legacy = await createTask({
+      ledgerDir,
+      title: "Plain",
+      tags: ["api"],
+    });
+    await tagTask({ ledgerDir, taskId: legacy.id, add: ["area:cli"] });
+    const { id, seq } = await createTask({
+      ledgerDir,
+      title: "Attribute",
+      tags: ["area:cli", "domain", "domain:ipab", "old"],
+    });
+    const set = await tagTask({
+      ledgerDir,
+      taskId: id,
+      add: ["domain:silvermoon", "new", "area:"],
+      remove: ["old"],
+    });
+    assert.deepEqual(set.tags, ["domain", "domain:silvermoon", "new"]);
+    assert.equal(set.seq, seq + 1);
+    await assert.rejects(
+      tagTask({ ledgerDir, taskId: id, add: ["domain:", "domain:new"] }),
+      /--add.*domain/,
+    );
+    const clear = await tagTask({ ledgerDir, taskId: id, remove: ["domain:"] });
+    assert.equal(clear.seq, set.seq + 1);
+    const events = readEvents(ledgerDir);
+    const override = events.find((event) => event.seq === set.seq);
+    assert.deepEqual(override.payload, {
+      taskId: id,
+      add: ["domain:silvermoon", "new"],
+      remove: ["area:cli", "domain:ipab", "old"],
+    });
+    const full = serializeRawState(reduceEvents(events)._raw);
+    const prefix = events.filter((event) => event.seq <= seq);
+    const snapshot = serializeRawState(reduceEvents(prefix)._raw);
+    assert.deepEqual(
+      serializeRawState(reduceEvents(events.slice(seq), snapshot)._raw),
+      full,
+    );
+    assert.deepEqual(serializeRawState(loadLedgerState(ledgerDir)._raw), full);
+    const create = prefix.at(-1);
+    for (const tags of [
+      ["domain:"],
+      ["domain:a", "domain:b"],
+      ["Domain:a"],
+      ["z", "domain:a"],
+      ["domain:a", "domain:a"],
+    ]) {
+      const badSnapshot = structuredClone(snapshot);
+      badSnapshot.tasks.find(([taskId]) => taskId === id)[1].tags = tags;
+      assert.throws(() => reduceEvents([], badSnapshot), /task tag/i);
+      const file = join(ledgerDir, "snapshots", `${seq}.json`);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(badSnapshot));
+      assert.deepEqual(
+        serializeRawState(loadLedgerState(ledgerDir)._raw),
+        full,
+      );
+      assert.throws(
+        () =>
+          reduceEvents([
+            ...prefix.slice(0, -1),
+            { ...create, payload: { ...create.payload, tags } },
+          ]),
+        /task tag/i,
+      );
+      assert.throws(
+        () =>
+          reduceEvents(
+            [{ ...override, payload: { ...override.payload, add: tags } }],
+            snapshot,
+          ),
+        /task tag/i,
+      );
+    }
+    assert.throws(
+      () =>
+        reduceEvents(
+          [{ ...override, payload: { ...override.payload, remove: [] } }],
+          snapshot,
+        ),
+      /conflicting task tags for attribute "domain"/,
+    );
+    assert.deepEqual(reduceEvents(events).tasks.get(legacy.id).tags, [
+      "api",
+      "area:cli",
+    ]);
+    assert.deepEqual(reduceEvents(events).tasks.get(id).tags, [
+      "domain",
+      "new",
+    ]);
+  });
+
   it("rejects unknown event types and sequence gaps/duplicates", async () => {
     assert.throws(
       () =>
         reduceEvents([
           {
             seq: 1,
-            eventSchemaVersion: 1,
+            eventSchemaVersion: 2,
             ts: "2026-01-01T00:00:00Z",
             type: "totally.unknown",
             actor: "x",
@@ -1081,7 +1227,7 @@ describe("Phase 4.1 — Event Sourcing Invariants, Object Store & Tower Validati
       existing +
         JSON.stringify({
           seq: 5,
-          eventSchemaVersion: 1,
+          eventSchemaVersion: 2,
           ts: "2026-01-01T00:00:00Z",
           type: "runner.paused",
           actor: "silvermoon",

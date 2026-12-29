@@ -20,6 +20,7 @@ import { loadLedgerState, readEventsAfter, transact } from "./events.mjs";
 import { localIpabTrustReader, verifyIpabRetention } from "./ipab-store.mjs";
 import { resolveObject, storeObject } from "./objects.mjs";
 import { readRegularFile } from "./read-regular-file.mjs";
+import { currentStop, stageBasis } from "./stage-basis.mjs";
 import {
   currentStageIndex,
   evaluateDependencies,
@@ -139,8 +140,9 @@ function current(state, packet) {
   );
   if (
     task?.status !== "active" ||
-    task.stageBlock ||
     idx < 0 ||
+    currentStop(state._raw, task, idx) ||
+    packet.basisCid !== stageBasis(state._raw, task, idx) ||
     currentStageIndex(task) !== idx ||
     stage.currentProposalId !== packet.expectedProposalId ||
     !proposal?.gatePlan ||
@@ -187,6 +189,7 @@ function identity(task, stage, proposal, attemptId) {
     taskId: task.id,
     stageId: stage.stageId,
     proposalId: proposal.proposalId,
+    basisCid: proposal.basisCid,
     artifactCid: proposal.artifactCid,
     upstreamConsensusId: proposal.upstreamConsensusId,
     contractRevision: proposal.contractRevision,
@@ -505,6 +508,7 @@ export async function authorizeCheckRelease(ledgerDir, packet) {
     await recheckCheckResults(checkRuntime(), results, signal);
     return {
       finishedSeq: proposal.check.finishedSeq,
+      basisCid: packet.basisCid,
       dispatchEpoch: initial.task.dispatchEpoch,
       towerRevision: initial.task.towerRevision,
       workspaceRevision: initial.task.workspaceRevision,

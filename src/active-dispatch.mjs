@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { makeError } from "./errors.mjs";
 import { atomicWriteSync } from "./events.mjs";
 import { inspectRunner } from "./runner-status.mjs";
+import { STAGE_BASIS_CID_RE } from "./stage-basis.mjs";
 import { isCanonicalTaskId } from "./tower.mjs";
 
 function registrationPath(ledgerDir, taskId) {
@@ -30,19 +31,27 @@ export function registerActiveDispatch(ledgerDir, preconditions, ownerToken) {
   );
 }
 
-export function clearActiveDispatch(ledgerDir, taskId, dispatchId, ownerToken) {
+export function clearActiveDispatch(
+  ledgerDir,
+  taskId,
+  dispatchId,
+  ownerToken,
+  { allowStale = false } = {},
+) {
   const record = readRegistration(ledgerDir, taskId);
   if (
     !record ||
     record.ownerToken !== ownerToken ||
     record.preconditions?.dispatchId !== dispatchId
   ) {
+    if (allowStale) return false;
     throw makeError(
       "STALE_DISPATCH",
       `Active dispatch registration changed for task ${taskId}.`,
     );
   }
   unlinkSync(registrationPath(ledgerDir, taskId));
+  return true;
 }
 
 export function assertActiveDispatch(ledgerDir, state, taskId, preconditions) {
@@ -52,6 +61,7 @@ export function assertActiveDispatch(ledgerDir, state, taskId, preconditions) {
     typeof record.ownerToken === "string" &&
     record.ownerToken &&
     Number.isSafeInteger(record.preconditions?.dispatchStartSeq) &&
+    STAGE_BASIS_CID_RE.test(record.preconditions?.basisCid) &&
     Object.entries(record.preconditions).every(
       ([key, value]) => preconditions?.[key] === value,
     )

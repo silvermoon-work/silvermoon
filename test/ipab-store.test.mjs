@@ -61,6 +61,7 @@ import {
   leaseDispatchObjects,
   OBJECT_PREVIEW_TTL_MS,
 } from "../src/objects.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 async function observeIpab(t, root) {
   const entry = process.env.IPAB_CLI_ENTRY;
@@ -963,13 +964,14 @@ test("rebuilds multiple upstream sources and compares each ordered CID pair once
     reopen: true,
   });
   const c = await propose("first", second);
-  const d = await propose("second", second);
-  const policy = await setStageApprovers({
+  await propose("second", second);
+  await setStageApprovers({
     ledgerDir,
     taskId,
     stageId: "second",
     approvers: [],
   });
+  const d = await propose("second", second);
   const nextPacket = await next();
   assert.deepEqual(
     nextPacket.comparisons.map(({ sourceStageId }) => sourceStageId),
@@ -1001,14 +1003,14 @@ test("rebuilds multiple upstream sources and compares each ordered CID pair once
   for (const [seq, proposalId, parentConsensusId] of [
     [a.proposalId, a.proposalId, null],
     [consumed.inputs[1].consensusId, b.proposalId, a.proposalId],
-    [policy.currentConsensusId, d.proposalId, c.proposalId],
+    [d.currentConsensusId, d.proposalId, c.proposalId],
   ]) {
     const item = raw.consensusHistory.get(seq);
     assert.equal(item.proposalId, proposalId);
     assert.equal(item.parentConsensusId, parentConsensusId);
     assert.equal(
       item.cid,
-      seq === policy.currentConsensusId ? c.artifactCid : a.artifactCid,
+      seq === d.currentConsensusId ? c.artifactCid : a.artifactCid,
     );
   }
   const snapshot = writeSnapshot(ledgerDir, raw);
@@ -1651,9 +1653,19 @@ test("resolves historical Role and Wiki bindings after both current views have c
     [old, "one"],
     [latest, "two"],
   ]) {
-    process.env.PATH = root;
     process.env.SM_BOUND_PKT = JSON.stringify(packet);
-    const result = await startDispatch(copilotAdapter, packet, storage);
+    const result = await withRegisteredDispatch(
+      ledgerDir,
+      packet,
+      async (pre) => {
+        process.env.PATH = root;
+        try {
+          return await startDispatch(copilotAdapter, packet, storage, pre);
+        } finally {
+          process.env.PATH = path;
+        }
+      },
+    );
     assert.equal(result.status, 0, result.stderr);
     assert.ifError(result.error);
     const reply = JSON.parse(result.stdout);

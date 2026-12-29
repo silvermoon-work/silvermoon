@@ -26,13 +26,16 @@ import {
 } from "./runner-status.mjs";
 import {
   applyEventsToRawState,
+  assertAndonEventVersion,
   createEmptyRawState,
   deserializeRawState,
   EVENT_SCHEMA_VERSION,
+  projectLedgerState,
   reduceEvents,
   serializeRawState,
   SNAPSHOT_SCHEMA_VERSION,
 } from "./tower.mjs";
+import { hasMechanicalConfiguration } from "./proposer-state.mjs";
 
 export const EVENTS_DIRNAME = "events";
 export const SNAPSHOTS_DIRNAME = "snapshots";
@@ -246,6 +249,7 @@ function readAllEventsVerified(
         throw err;
       }
 
+      for (const event of all) assertAndonEventVersion(event);
       return all;
     } catch (err) {
       lastError = err;
@@ -297,6 +301,18 @@ export function listSnapshots(ledgerDir) {
 }
 
 export function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
+  return readSnapshotCandidate(ledgerDir, maxSeq, (snapshot) => snapshot);
+}
+
+function readUsableRawSnapshot(ledgerDir, maxSeq) {
+  return readSnapshotCandidate(ledgerDir, maxSeq, (snapshot) =>
+    Array.isArray(snapshot.consensusHistory)
+      ? deserializeRawState(snapshot)
+      : null,
+  );
+}
+
+function readSnapshotCandidate(ledgerDir, maxSeq, decode) {
   const candidates = listSnapshots(ledgerDir)
     .filter((s) => s.seq <= maxSeq)
     .reverse();
@@ -306,9 +322,11 @@ export function readLatestSnapshot(ledgerDir, maxSeq = Infinity) {
       if (
         parsed &&
         parsed.snapshotSchemaVersion === SNAPSHOT_SCHEMA_VERSION &&
+        Array.isArray(parsed.consumedDispatchIds) &&
         parsed.seq === cand.seq
       ) {
-        return parsed;
+        const snapshot = decode(parsed);
+        if (snapshot) return snapshot;
       }
     } catch {
       // Corrupt snapshot: fall back to earlier snapshot or full replay
@@ -365,15 +383,13 @@ export function loadLedgerState(
   const cap = upToSeq === undefined ? Infinity : upToSeq;
   // Always verify full physical segment boundaries & sequence continuity before filtering!
   const allEvents = readAllEventsVerified(ledgerDir, restoring);
-  const latestSnapshot = useSnapshot
-    ? readLatestSnapshot(ledgerDir, cap)
-    : null;
-  const snapshot = Array.isArray(latestSnapshot?.consensusHistory)
-    ? latestSnapshot
-    : null;
-  const minSeq = snapshot ? snapshot.seq : 0;
+  const raw =
+    (useSnapshot ? readUsableRawSnapshot(ledgerDir, cap) : null) ||
+    createEmptyRawState();
+  const minSeq = raw.latestSeq;
   const deltaEvents = allEvents.filter((e) => e.seq > minSeq && e.seq <= cap);
-  return applyProjectIdentity(ledgerDir, reduceEvents(deltaEvents, snapshot));
+  applyEventsToRawState(raw, deltaEvents);
+  return applyProjectIdentity(ledgerDir, projectLedgerState(raw));
 }
 
 function sleepSync(ms) {
@@ -862,12 +878,8 @@ function sealCurrentSegment(ledgerDir, currentEvents) {
   const sealedName = `${padSeq(startSeq)}-${padSeq(endSeq)}.jsonl`;
   const sealedPath = join(eventsDir, sealedName);
 
-  const latestSnapshot = readLatestSnapshot(ledgerDir, startSeq - 1);
-  const prevSnap = Array.isArray(latestSnapshot?.consensusHistory)
-    ? latestSnapshot
-    : null;
   const rawState =
-    (prevSnap ? deserializeRawState(prevSnap) : null) || createEmptyRawState();
+    readUsableRawSnapshot(ledgerDir, startSeq - 1) || createEmptyRawState();
   if (rawState.latestSeq === startSeq - 1) {
     applyEventsToRawState(rawState, currentEvents);
   } else {
@@ -908,7 +920,6 @@ export async function transact(
     withExclusiveLock(
       lockPath,
       async () => {
-        cleanupResidualTempFiles(ledgerDir);
         const state = loadLedgerState(ledgerDir, {
           useSnapshot: !migrateWaits,
         });
@@ -918,6 +929,7 @@ export async function transact(
             "This ledger uses legacy waits. Stop writers and run migrate-dependencies --dry-run first.",
           );
         }
+        cleanupResidualTempFiles(ledgerDir);
         const outcome = await fn(state);
         const pending = Array.isArray(outcome?.events) ? outcome.events : [];
         if (
@@ -937,7 +949,20 @@ export async function transact(
 
         const now = new Date().toISOString();
         let seq = state.latestSeq;
-        const committed = pending.map((ev) => {
+        const enableMechanical =
+          !state._raw.mechanicalVersion &&
+          pending.some(hasMechanicalConfiguration);
+        const proposed = enableMechanical
+          ? [
+              {
+                type: "mechanical.enabled",
+                actor: "silvermoon",
+                payload: { version: 1 },
+              },
+              ...pending,
+            ]
+          : pending;
+        const committed = proposed.map((ev) => {
           seq += 1;
           return {
             seq,
@@ -952,13 +977,17 @@ export async function transact(
         // Dry-run pure reducer before touching disk so invalid events never corrupt the log.
         const nextRaw = deserializeRawState(serializeRawState(state._raw));
         applyEventsToRawState(nextRaw, committed);
+        const operationEvents = enableMechanical
+          ? committed.slice(1)
+          : committed;
 
         const currentPath = getCurrentSegmentPath(ledgerDir);
         const existingRaw = existsSync(currentPath)
           ? readFileSync(currentPath, "utf8")
           : "";
         const lines = committed.map((e) => `${JSON.stringify(e)}\n`).join("");
-        if (beforeCommit) await beforeCommit({ events: committed, result });
+        if (beforeCommit)
+          await beforeCommit({ events: operationEvents, result });
         atomicWriteSync(currentPath, existingRaw + lines);
 
         const currentEvents = parseJsonlFile(currentPath);
@@ -971,9 +1000,13 @@ export async function transact(
           reduceEvents([], serializeRawState(nextRaw)),
         );
         if (typeof afterCommit === "function") {
-          await afterCommit({ events: committed, state: nextState, result });
+          await afterCommit({
+            events: operationEvents,
+            state: nextState,
+            result,
+          });
         }
-        return { events: committed, state: nextState, result };
+        return { events: operationEvents, state: nextState, result };
       },
       {
         validate: () => {

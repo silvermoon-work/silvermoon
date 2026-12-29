@@ -1273,7 +1273,7 @@ describe("Phase 4.4 — End-to-End Scenarios (Software Preset, Non-Software Cust
       ),
       /requirements by pm/,
     );
-    writeSnapshot(ledgerDir, st);
+    writeSnapshot(ledgerDir, st._raw);
     for (const [channel, dir] of [
       ["captures and Worker logs", collection],
       ["ledger, snapshots, Wiki and deliverables", ledgerDir],

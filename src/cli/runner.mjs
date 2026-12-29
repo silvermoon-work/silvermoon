@@ -13,6 +13,7 @@ import { copilotSessionProfile } from "../../adapters/copilot-session.mjs";
 import { startRunnerUsage } from "../runner-usage.mjs";
 import {
   BUILTIN_ADAPTER_NAMES,
+  OBJECT_VIEW_JOURNAL,
   RUNNER_LOCK_FILENAME,
   assertLedgerInitialized,
   authorizeCheckRelease,
@@ -38,6 +39,7 @@ import {
   printOutput,
   readEventsAfter,
   registerActiveDispatch,
+  repairObjectViews,
   clearActiveDispatch,
   canRetryWorkerDispatch,
   settleWorkerDispatch,
@@ -47,6 +49,7 @@ import {
   resolveWorkspaceRuntime,
   runDoctorWithIpab,
   runCheckJob,
+  runMechanicalJob,
   startDispatch,
   waitForLedgerEvent,
   withExclusiveLock,
@@ -54,6 +57,8 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillRoot = resolve(__dirname, "..");
+const isInternalAction = (action) =>
+  action === "check" || action === "mechanical-propose";
 
 export const RUNNER_CONCURRENCY_HELP = `Runner 并发（1..9007199254740991 的十进制整数）：
   silvermoon set-runner-concurrency --project demo --concurrency 2 --json
@@ -103,6 +108,7 @@ function dispatchPreconditions(pkt, dispatchStartSeq) {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
+    basisCid: pkt.basisCid,
     action: pkt.action,
     role: pkt.role,
     roleCid: pkt.roleCid,
@@ -179,7 +185,11 @@ async function observeContendedRunner(observe) {
 
 export async function runRunnerCli(
   argv = process.argv.slice(2),
-  { onBeforeBatchLock, prepareWorkspace = resolveWorkspaceRuntime } = {},
+  {
+    onBeforeBatchLock,
+    prepareWorkspace = resolveWorkspaceRuntime,
+    proposerGithubToken,
+  } = {},
 ) {
   const { flags } = parseArgs(argv);
   if (flags.help) {
@@ -310,6 +320,12 @@ export async function runRunnerCli(
     const summary = await withExclusiveLock(
       runnerLockPath,
       async ({ ownerToken, publishRunnerMetrics, publishExecutions }) => {
+        if (
+          lstatSync(join(ledgerDir, OBJECT_VIEW_JOURNAL), {
+            throwIfNoEntry: false,
+          })
+        )
+          await repairObjectViews(ledgerDir);
         const sessions = openRunnerSessions({
           ledgerDir,
           storage,
@@ -422,22 +438,24 @@ export async function runRunnerCli(
                   "[CHECK_THREAD_RECOVERY] Check thread exit unconfirmed. Dispatch suspended; stop this Runner before retrying.",
                 );
                 await error.whenThreadExits;
-                if (pkt.workspace.mode === "git-worktree")
-                  clearWorktreeInUse(ledgerDir, pkt);
               }
-              if (error) throw error;
-              if (pkt.action === "check") {
-                if (pkt.workspace.mode === "git-worktree")
+              if (isInternalAction(pkt.action)) {
+                if (
+                  pkt.action === "check" &&
+                  pkt.workspace.mode === "git-worktree"
+                )
                   clearWorktreeInUse(ledgerDir, pkt);
+                if (error) throw error;
                 dispatches[ordinal] = {
                   taskId: pkt.taskId,
                   stageId: pkt.stageId,
                   dispatchId,
-                  action: "check",
+                  action: pkt.action,
                   outcome: runRes.decision,
                 };
                 continue;
               }
+              if (error) throw error;
               const { diagnostic, modelUsageReported, ...usage } = collectUsage(
                 adapterInfo.id,
                 runRes.stdout,
@@ -734,7 +752,7 @@ export async function runRunnerCli(
                 reportedNeedUserKeys.add(item.dedupKey);
                 if (!flags.json) {
                   console.log(
-                    `[need-user:${item.reason}] ${item.reason === "worker-blocked" ? JSON.stringify(item.message) : item.message}`,
+                    `[need-user:${item.reason}] ${item.reason === "andon" ? "Stage stopped; inspect local task status for evidence." : item.message}`,
                   );
                 }
               }
@@ -793,7 +811,7 @@ export async function runRunnerCli(
 
             await executeComparisons(
               ledgerDir,
-              batch.filter(({ action }) => action !== "check"),
+              batch.filter(({ action }) => !isInternalAction(action)),
             );
             if (onBeforeBatchLock)
               await onBeforeBatchLock(next.latestSeq, batch);
@@ -858,7 +876,7 @@ export async function runRunnerCli(
             const releaseExpired = () =>
               !release || release.deadline <= performance.now();
             const preconditions = batch.map((pkt) =>
-              pkt.action === "check"
+              isInternalAction(pkt.action)
                 ? null
                 : dispatchPreconditions(pkt, next.latestSeq),
             );
@@ -906,6 +924,9 @@ export async function runRunnerCli(
               try {
                 for (const pkt of batch) {
                   if (pkt.workspace.mode !== "git-worktree") continue;
+                  // Landing reads immutable Git objects; its external writer
+                  // is fenced separately and must be recoverable after a crash.
+                  if (pkt.action === "mechanical-propose") continue;
                   markWorktreeInUse(ledgerDir, pkt);
                   marked.push(pkt);
                 }
@@ -924,13 +945,22 @@ export async function runRunnerCli(
                   clearReservations(dispatchId);
                   continue;
                 }
-                if (pkt.action === "check") {
+                if (isInternalAction(pkt.action)) {
                   inFlight.set(dispatchId, { pkt, ordinal: steps++ });
                   launchedIds.add(dispatchId);
-                  runCheckJob(ledgerDir, pkt, ownerToken).then(
-                    (runRes) => enqueue(dispatchId, { runRes }),
-                    (error) => enqueue(dispatchId, { error }),
-                  );
+                  // Internal jobs transact after the batch releases its ledger lock.
+                  setImmediate(() => {
+                    const job =
+                      pkt.action === "check"
+                        ? runCheckJob(ledgerDir, pkt, ownerToken)
+                        : runMechanicalJob(ledgerDir, pkt, ownerToken, {
+                            githubToken: proposerGithubToken,
+                          });
+                    return job.then(
+                      (runRes) => enqueue(dispatchId, { runRes }),
+                      (error) => enqueue(dispatchId, { error }),
+                    );
+                  });
                   continue;
                 }
                 const startedAt = performance.now();

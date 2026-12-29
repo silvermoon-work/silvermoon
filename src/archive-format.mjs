@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { crc32, createGzip, createInflateRaw } from "node:zlib";
 import { slugifyProjectName } from "./config.mjs";
+import { observeProposerWriter } from "./proposer-write-fence.mjs";
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
@@ -351,6 +352,18 @@ export async function scanLedger(root, { objects } = {}) {
             "Project runtime entry has an unexpected type.",
           );
         continue;
+      }
+      if (
+        child.length === 2 &&
+        child[0] === ".proposer-writers" &&
+        /^[0-9a-f]{64}$/u.test(name)
+      ) {
+        try {
+          observeProposerWriter(full);
+        } catch (error) {
+          if (error.code !== "MECHANICAL_WRITE_UNCONFIRMED") throw error;
+          throw archiveError("RUNNER_UNCERTAIN", error.message);
+        }
       }
       if (entries.length >= maxEntries) limit("Too many project entries.");
       pathParts(path);
