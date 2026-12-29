@@ -17,6 +17,9 @@ importers:
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
+      ajv:
+        specifier: 6.15.0
+        version: 6.15.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -62,6 +65,8 @@ importers:
       fast-check:
         specifier: 4.3.0
         version: 4.3.0
+
+  packages/core-protocol: {}
 
 packages:
 
