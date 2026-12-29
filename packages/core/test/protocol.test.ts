@@ -53,7 +53,7 @@ const write = (action: Action, who: Actor = actor): Write => ({
 const envelope = { actor, expectedGeneration: generation };
 
 function value<T>(r: Result<T>): T {
-  assert(r.ok, JSON.stringify(r));
+  if (!r.ok) assert.fail(JSON.stringify(r));
   return r.value;
 }
 function code(r: { ok: true } | { ok: false; code: Code }, expected: Code) {
