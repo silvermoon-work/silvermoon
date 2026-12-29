@@ -16,6 +16,13 @@ import {
   resolveObject,
 } from "./objects.mjs";
 import { readObjectIndex } from "./object-index.mjs";
+import {
+  mechanicalHandoff,
+  mechanicalIdentity,
+  mechanicalMode,
+  mechanicalProjection,
+} from "./proposer-state.mjs";
+import { currentStop, stageBasis } from "./stage-basis.mjs";
 import { taskPriorityRank } from "./task-priority.mjs";
 import {
   compareTaskIds,
@@ -85,7 +92,8 @@ function buildNeedUserDedupKey({
   stageId,
   proposalId,
   action,
-  blockSeq,
+  andonSeq,
+  basisCid,
   target,
 }) {
   return [
@@ -96,7 +104,8 @@ function buildNeedUserDedupKey({
     stageId || "",
     proposalId ?? "",
     action ?? "",
-    blockSeq ?? "",
+    andonSeq ?? "",
+    basisCid ?? "",
     target?.taskId ?? "",
     target?.stageId ?? "",
   ].join("|");
@@ -104,11 +113,10 @@ function buildNeedUserDedupKey({
 
 function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
   for (const task of tasks) {
-    const block = task.stageBlock;
-    if (task.status !== "active" || !block) continue;
-    const stage = task.tower.stages[currentStageIndex(task)];
-    if (stage?.stageId !== block.stageId) continue;
-    const target = block.targetStageId ?? stage.stageId;
+    const index = currentStageIndex(task);
+    const block = currentStop(raw, task, index);
+    if (!block) continue;
+    const stage = task.tower.stages[index];
     const failure = task.dispatchFailure;
     const exitDetail = failure?.signal
       ? ` (signal ${failure.signal})`
@@ -123,15 +131,13 @@ function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
       role: block.role,
       proposalId: stage.currentProposalId,
       harness: adapter || null,
-      blockSeq: block.seq,
-      targetStageId: block.targetStageId,
+      andonSeq: block.seq,
+      basisCid: block.basisCid,
       ...(block.kind ? { kind: block.kind } : {}),
       ...(block.checkKey ? { checkKey: block.checkKey } : {}),
-      ...(block.checkTargetStageId
-        ? { checkTargetStageId: block.checkTargetStageId }
-        : {}),
+      ...(block.code ? { code: block.code, attemptSeq: block.attemptSeq } : {}),
       message:
-        block.source === "worker-blocked"
+        block.source === "andon"
           ? Array.from(block.reason, (char) => {
               const code = char.charCodeAt(0);
               return (code < 32 && code !== 9 && code !== 10) ||
@@ -139,12 +145,12 @@ function* projectDispatchBlocks(raw, adapter, tasks = raw.tasks.values()) {
                 ? `\\u${code.toString(16).padStart(4, "0")}`
                 : char;
             }).join("")
-          : `Task ${task.id} stage "${stage.stageId}" (${block.action}) stalled after ${DISPATCH_FAILURE_THRESHOLD} attempts; last outcome: ${block.lastOutcome}${exitDetail}.`,
-      nextStep: `Verify the cause, then use reopen-stage --task ${task.id} --stage ${target} --reason <file|->.`,
+          : `Task ${task.id} stage "${stage.stageId}" (${block.action}) stalled after ${block.count} attempts; last outcome: ${block.outcome}${exitDetail}.`,
+      nextStep: `Verify the cause and change the affected inputs, close the task, or after an external fix use retry-stage --task ${task.id} --stage ${stage.stageId} --reason <file|->.`,
       ...(block.source === "dispatch-stalled" && {
-        attempts: DISPATCH_FAILURE_THRESHOLD,
+        attempts: block.count,
         threshold: DISPATCH_FAILURE_THRESHOLD,
-        lastOutcome: block.lastOutcome,
+        lastOutcome: block.outcome,
       }),
     };
   }
@@ -154,6 +160,7 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
   for (const task of ordered) {
     const stageIdx = currentStageIndex(task);
     if (stageIdx < 0) continue;
+    if (currentStop(raw, task, stageIdx)) continue;
 
     const stage = task.tower.stages[stageIdx];
     const gate = (reason, role, fields) => ({
@@ -202,7 +209,7 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
         gate: gate("max-rejections", stage.proposer, {
           rejectionCount,
           message: `Task ${task.id} stage "${stage.stageId}" reached ${rejectionCount} rejections; human intervention required.`,
-          nextStep: `Use reopen-stage --task ${task.id} --stage ${stage.stageId} --reason <file|->.`,
+          nextStep: `Correct the affected inputs or use retry-stage --task ${task.id} --stage ${stage.stageId} --reason <file|->.`,
         }),
       };
       continue;
@@ -210,11 +217,6 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
 
     const entries = [];
     const addDispatch = (action, role) => {
-      if (
-        task.stageBlock?.stageId === stage.stageId &&
-        task.stageBlock.action === action
-      )
-        return;
       const bound = adapter ? resolveBoundModel(raw, adapter, role) : null;
       if (bound && !bound.bound) {
         entries.push({
@@ -229,7 +231,16 @@ function* planTaskActions(raw, ordered, adapter, maxRejections) {
       }
     };
     if (stageStatus === "pending" || stageStatus === "rejected") {
-      addDispatch("propose", stage.proposer);
+      const mode = stage.mechanicalProposer
+        ? mechanicalMode(task, stage, stageBasis(raw, task, stageIdx))
+        : null;
+      if (mode)
+        entries.push({
+          action: "mechanical-propose",
+          mode,
+          role: stage.proposer,
+        });
+      else addDispatch("propose", stage.proposer);
     } else if (stageStatus === "proposed") {
       for (const approver of stage.approvers) {
         if (
@@ -286,16 +297,31 @@ export function evaluateTask(
     kind: gate.reason,
     taskId: task.id,
     at: gate.stageId ?? null,
-    target: gate.targetStageId
-      ? { taskId: task.id, stageId: gate.targetStageId }
-      : null,
+    target: gate.target ?? null,
     resolution,
     reasonCode: gate.reason,
     role: gate.role ?? null,
     proposalId: gate.proposalId ?? null,
-    blockSeq: gate.blockSeq ?? null,
+    andonSeq: gate.andonSeq ?? null,
+    basisCid: gate.basisCid ?? null,
     action: gate.action ?? null,
     nextStep: gate.nextStep ?? null,
+    ...(gate.andonSeq != null && {
+      reason: gate.reason,
+      harness: gate.harness,
+      message: gate.message,
+      stopKind: gate.kind,
+      ...(gate.checkKey != null && { checkKey: gate.checkKey }),
+      ...(gate.code != null && {
+        code: gate.code,
+        attemptSeq: gate.attemptSeq,
+      }),
+      ...(gate.attempts != null && {
+        attempts: gate.attempts,
+        threshold: gate.threshold,
+        lastOutcome: gate.lastOutcome,
+      }),
+    }),
   });
   const needUserItems = [];
   let plan;
@@ -594,11 +620,35 @@ export async function computeNextAction(
       continue;
     }
     const { task, stageIdx, stage, stageStatus, entries } = plan;
-    if (stageStatus === "checking" && !task.stageBlock && !plan.checkBlocked) {
+    const projection = mechanicalProjection(
+      state._raw,
+      task,
+      stageIdx,
+      stageStatus,
+    );
+    const mechanical = entries.find(
+      ({ action }) => action === "mechanical-propose",
+    );
+    if (mechanical) {
+      parallelizable.push({
+        ...mechanicalIdentity(state._raw, task, stageIdx),
+        ...projection,
+        ...mechanical,
+        dispatchId: `mech_${randomUUID()}`,
+        workspace: resolveWorkspaceRuntime(ledgerDir, task, {
+          ensure: false,
+          storage,
+          projectSlug: state.project.slug,
+        }),
+      });
+      continue;
+    }
+    if (stageStatus === "checking" && !plan.checkBlocked) {
       parallelizable.push({
         action: "check",
         taskId: task.id,
         stageId: stage.stageId,
+        ...projection,
         dispatchId: `dsp_${randomUUID()}`,
         expectedProposalId: stage.currentProposalId,
         dispatchEpoch: task.dispatchEpoch,
@@ -695,14 +745,8 @@ export async function computeNextAction(
       const currentDeliverablePath = currentProp
         ? await resolveObject(ledgerDir, currentProp.artifactCid)
         : null;
-      const latestReopen =
-        task.latestReopen?.stageId === stage.stageId ? task.latestReopen : null;
       const rejectedProposalId =
-        stageStatus === "rejected"
-          ? stage.currentProposalId
-          : stage.currentProposalId === null
-            ? latestReopen?.previousProposalId
-            : null;
+        stageStatus === "rejected" ? stage.currentProposalId : null;
       const rejectedProposal = stage.proposals.find(
         (proposal) => proposal.proposalId === rejectedProposalId,
       );
@@ -723,6 +767,9 @@ export async function computeNextAction(
                   r.decision === "rejected",
               )?.reason ?? null)
             : null;
+      const { basisCid } = projection;
+      const handoff =
+        action === "propose" ? mechanicalHandoff(task, stage, basisCid) : null;
 
       return resolveDispatchBindings(
         {
@@ -759,7 +806,9 @@ export async function computeNextAction(
             state._raw.consensusHistory,
           ),
           workspaceRevision: task.workspaceRevision,
-          ...getDirectiveDispatchState(state, task.id, role),
+          ...projection,
+          ...(handoff && { mechanicalHandoff: handoff }),
+          ...getDirectiveDispatchState(state, task.id, role, stage.stageId),
           wikiCid: bindingOverrides?.wikiCid ?? state.wiki?.cid ?? null,
           ledgerDir,
           cliPath: join(skillRoot, "bin", "silvermoon.mjs"),
@@ -783,7 +832,6 @@ export async function computeNextAction(
                 checkFinishedSeq: currentProp.check.finishedSeq,
               }
             : {}),
-          ...(latestReopen && { latestReopen }),
         },
         state,
       );

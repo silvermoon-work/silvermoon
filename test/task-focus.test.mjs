@@ -31,10 +31,12 @@ import {
   readEvents,
   setRoleModel,
   setTaskDeps,
+  stageBasis,
   waitForSelection,
   withExclusiveLock,
 } from "../lib/core.mjs";
 import { cliEnv } from "./cli-env.mjs";
+import { withRegisteredDispatch } from "./fixtures/registered-dispatch.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const bin = join(repo, "bin", "silvermoon.mjs");
@@ -84,7 +86,11 @@ async function fixture(t) {
       timeout: 15_000,
       windowsHide: true,
     });
-  const powerShell = (shell, options) => {
+  const powerShell = (
+    shell,
+    options,
+    command = "wait-event --adapter copilot --tag api",
+  ) => {
     const shim = join(root, "silvermoon.ps1");
     writeFileSync(
       shim,
@@ -98,7 +104,7 @@ async function fixture(t) {
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        `& $env:SILVERMOON_TEST_SHIM wait-event --project demo --adapter copilot --tag api ${options} --json`,
+        `& $env:SILVERMOON_TEST_SHIM ${command} --project demo ${options} --json`,
       ],
       {
         cwd: repoA,
@@ -163,6 +169,397 @@ async function fixture(t) {
     setupModel,
   };
 }
+
+test("AC-1/4/7/12: attribute syntax, creation, and edit conflicts are validated before writing", async (t) => {
+  const f = await fixture(t);
+  const limit = "x".repeat(64);
+  const { id } = f.cli(
+    "create-task",
+    "--title",
+    "Classify",
+    "--tags",
+    " API ",
+    "--tags",
+    " Domain:IPAB ",
+    "--tags",
+    "domain:ipab",
+    "--tags",
+    "release:v2.1-rc_1",
+    "--tags",
+    `${limit}:${limit}`,
+    "--tags",
+    "a:b",
+  );
+  assert.deepEqual(f.cli("show-task", "--task", id).task.tags, [
+    "a:b",
+    "api",
+    "domain:ipab",
+    "release:v2.1-rc_1",
+    `${limit}:${limit}`,
+  ]);
+  const worker = ["worker", "--as", "dev"];
+  const child = f.worker(
+    "create-task",
+    "--title",
+    "Worker",
+    "--tags",
+    " Domain:IPAB ",
+  );
+  assert.deepEqual(f.worker("show-task", "--task", child.id).task.tags, [
+    "domain:ipab",
+  ]);
+  const head = readEvents(f.ledger);
+  const bad = (command, message) => {
+    const result = f.raw(...command, "--json");
+    assert.equal(result.status, 1, JSON.stringify(command));
+    assert.equal(result.stdout, "");
+    assert.match(JSON.parse(result.stderr).error, message);
+  };
+  for (const tag of [
+    "a:b:c",
+    "a::b",
+    ":v",
+    ":",
+    "domain: ipab",
+    "domain :ipab",
+    "domain:-a",
+    "domain:K",
+    "K:v",
+    `${limit}x:v`,
+    `k:${limit}x`,
+    `${limit}x`,
+    "  ",
+    "domain:a,api",
+  ]) {
+    bad(
+      ["create-task", "--title", "Invalid", "--tags", "ok", "--tags", tag],
+      /--tags/,
+    );
+    bad(["tag-task", "--task", id, "--add", "ok", "--add", tag], /--add/);
+  }
+  bad(["tag-task", "--task", id, "--add"], /--add/);
+  for (const scope of [[], worker]) {
+    const create = [...scope, "create-task", "--title", "No task"];
+    bad([...create, "--tags", " Domain: "], /--tags.*key:/);
+    bad(
+      [
+        ...create,
+        "--tags",
+        "Domain:IPAB",
+        "--tags",
+        "domain:other",
+        ...(scope.length ? [] : ["--activate"]),
+      ],
+      /--tags.*domain/,
+    );
+  }
+  await assert.rejects(
+    f.add("API conflict", { tags: ["domain:ipab", "domain:other"] }),
+    /domain/,
+  );
+  for (const [add, remove] of [
+    ["domain:ipab", "domain:other"],
+    ["domain:ipab", "DOMAIN:IPAB"],
+    ["domain:ipab", "domain:"],
+    ["domain:", "domain:ipab"],
+    ["domain:", "domain:"],
+    ["api", "API"],
+  ]) {
+    bad(
+      [
+        "tag-task",
+        "--task",
+        id,
+        "--add",
+        "otherwise-valid",
+        "--add",
+        add,
+        "--remove",
+        remove,
+      ],
+      /--add.*--remove/,
+    );
+  }
+  for (const tag of ["domain:other", "domain:"]) {
+    bad(
+      ["tag-task", "--task", id, "--add", "domain:ipab", "--add", tag],
+      /--add.*domain/,
+    );
+  }
+  for (const command of [
+    ["list-tasks"],
+    ["show-status", "--adapter", "copilot"],
+    ["wait-event", "--adapter", "copilot", "--timeout-ms", "5"],
+  ]) {
+    bad([...command, "--tag", "domain:"], /key:/);
+    bad([...command, "--tag", "domain:*"], /Invalid task tag/);
+    bad([...command, "--tag", "domain:ipab", "--tag", "api"], /more than once/);
+  }
+  bad(
+    [...worker, "tag-task", "--task", id, "--add", "domain:other"],
+    /tag-task/,
+  );
+  assert.deepEqual(readEvents(f.ledger), head);
+  assert.match(f.run("--help"), /--add key:value replaces/);
+  assert.match(
+    f.run("--help"),
+    /Older versions cannot replay attribute tag history/,
+  );
+  assert.match(f.run(...worker, "--help"), /--tag\s+matches one complete tag/);
+});
+
+test("AC-2/3/5/6/8/9: exact scopes, counts and tag edits follow the committed delta", async (t) => {
+  const f = await fixture(t);
+  const a = await f.add("A", {
+    tags: ["domain", "domain:ipab"],
+    priority: "high",
+    workspace: { mode: "dir", path: f.repoA },
+  });
+  const b = await f.add("B", {
+    tags: ["domain:ipab"],
+    priority: "high",
+    workspace: { mode: "dir", path: f.repoB },
+  });
+  const c = await f.add("C", {
+    tags: ["domain:silvermoon"],
+    workspace: { mode: "dir", path: f.repoA },
+  });
+  const d = await f.add("D", { tags: ["domain"] });
+  await f.add("E", { tags: ["domain:ipab-extra"] });
+  const head = await f.add("F", {
+    tags: ["domain:ipab"],
+    workspace: { mode: "dir", path: f.repoA },
+  });
+  const edit = (task, ...args) => f.cli("tag-task", "--task", task.id, ...args);
+  const wait = (task, tag, seq, ...rest) =>
+    f.cli(
+      "wait-event",
+      "--adapter",
+      "copilot",
+      "--tag",
+      tag,
+      "--task",
+      task.id,
+      "--workspace",
+      f.repoA,
+      "--on",
+      "task-change",
+      "--after-seq",
+      String(seq),
+      "--timeout-ms",
+      "5",
+      ...rest,
+    );
+  const counts = () =>
+    Object.fromEntries(
+      f.cli("list-tags").tags.map(({ tag, count }) => [tag, count]),
+    );
+  const views = [["list-tasks"], ["show-status", "--adapter", "copilot"]];
+  for (const command of views) {
+    assert.deepEqual(ids(f.cli(...command, "--tag", " Domain:IPAB ")), [
+      a.id,
+      b.id,
+      head.id,
+    ]);
+    assert.deepEqual(
+      ids(
+        f.cli(
+          ...command,
+          "--tag",
+          "domain:ipab",
+          "--workspace",
+          f.repoA,
+          "--priority",
+          "high",
+        ),
+      ),
+      [a.id],
+    );
+    assert.deepEqual(ids(f.cli(...command, "--tag", "domain")), [a.id, d.id]);
+  }
+  assert.match(f.run("list-tags"), /^domain:ipab: 3$/m);
+  const set = edit(
+    a,
+    "--add",
+    "Domain:Silvermoon",
+    "--add",
+    "domain:silvermoon",
+  );
+  assert.deepEqual(set, {
+    ok: true,
+    taskId: a.id,
+    changed: true,
+    seq: head.seq + 1,
+    tags: ["domain", "domain:silvermoon"],
+  });
+  assert.deepEqual(readEvents(f.ledger).at(-1).payload, {
+    taskId: a.id,
+    add: ["domain:silvermoon"],
+    remove: ["domain:ipab"],
+  });
+  assert.deepEqual(wait(a, "domain:ipab", head.seq).tasks, [
+    { id: a.id, inScope: false, changes: ["left"], lastChangeSeq: set.seq },
+  ]);
+  const [entered] = wait(a, "domain:silvermoon", head.seq).tasks;
+  assert.deepEqual(
+    [entered.inScope, entered.changes, entered.lastChangeSeq],
+    [true, ["entered"], set.seq],
+  );
+  assert.equal(wait(b, "domain:ipab", head.seq).outcome, "timeout");
+  assert.ok(
+    !wait(a, "domain", head.seq).tasks.some(
+      ({ changes }) => changes.includes("left") || changes.includes("entered"),
+    ),
+  );
+  for (const command of views) {
+    assert.deepEqual(ids(f.cli(...command, "--tag", "domain:ipab")), [
+      b.id,
+      head.id,
+    ]);
+    assert.deepEqual(ids(f.cli(...command, "--tag", "domain:silvermoon")), [
+      a.id,
+      c.id,
+    ]);
+  }
+  assert.deepEqual(counts(), {
+    domain: 2,
+    "domain:ipab": 2,
+    "domain:ipab-extra": 1,
+    "domain:silvermoon": 2,
+  });
+  const unchanged = (...args) => {
+    const before = loadLedgerState(f.ledger);
+    assert.deepEqual(edit(a, ...args), {
+      ok: true,
+      taskId: a.id,
+      tags: before.tasks.get(a.id).tags,
+      changed: false,
+      seq: null,
+    });
+    const after = loadLedgerState(f.ledger);
+    assert.equal(after.latestSeq, before.latestSeq);
+    assert.equal(
+      after.tasks.get(a.id).updatedAt,
+      before.tasks.get(a.id).updatedAt,
+    );
+  };
+  unchanged("--add", "domain:silvermoon");
+  unchanged("--remove", "domain:ipab", "--remove", "domain:other");
+  const clear = edit(a, "--add", " Domain: ", "--add", "domain:");
+  assert.deepEqual(clear.tags, ["domain"]);
+  assert.deepEqual(readEvents(f.ledger).at(-1).payload, {
+    taskId: a.id,
+    add: [],
+    remove: ["domain:silvermoon"],
+  });
+  assert.deepEqual(wait(a, "domain:silvermoon", set.seq).tasks, [
+    { id: a.id, inScope: false, changes: ["left"], lastChangeSeq: clear.seq },
+  ]);
+  assert.equal(wait(a, "domain:silvermoon", clear.seq).outcome, "timeout");
+  assert.equal(counts()["domain:silvermoon"], 1);
+  for (const flag of ["--add", "--remove"]) unchanged(flag, "domain:");
+  unchanged("--remove", "domain:silvermoon");
+  for (const conditions of [
+    ["domain:ipab", "Domain:Other"],
+    ["domain:miss", "domain:"],
+    ["domain:", "domain:miss"],
+  ]) {
+    edit(a, "--add", "domain:other", "--remove", "domain");
+    const result = edit(
+      a,
+      "--add",
+      "domain",
+      ...conditions.flatMap((tag) => ["--remove", tag]),
+    );
+    assert.deepEqual(result.tags, ["domain"]);
+    assert.deepEqual(readEvents(f.ledger).at(-1).payload, {
+      taskId: a.id,
+      add: ["domain"],
+      remove: ["domain:other"],
+    });
+  }
+  edit(b, "--remove", "domain:ipab");
+  edit(head, "--remove", "domain:");
+  assert.equal(counts()["domain:ipab"], undefined);
+});
+
+test(
+  "AC-1/4/5: Windows PowerShell passes repeated tags and quoted clears to the built CLI",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const f = await fixture(t);
+    const run = (command, args) =>
+      f.powerShell("powershell.exe", args, command);
+    const ok = (command, args) => {
+      const result = run(command, args);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const { id } = ok(
+      "create-task",
+      "--title Classify --tags domain --tags ' Domain:IPAB ' --tags domain:ipab",
+    );
+    const tag = `tag-task --task ${id}`;
+    assert.deepEqual(ok(tag, "--add domain:silvermoon").tags, [
+      "domain",
+      "domain:silvermoon",
+    ]);
+    const head = readEvents(f.ledger);
+    for (const args of [
+      "--add area:cli --add domain:ipab --remove domain:",
+      "--add area:cli --add 'domain: ipab'",
+    ]) {
+      const bad = run(tag, args);
+      assert.equal(bad.status, 1, bad.stderr);
+      assert.match(bad.stderr, /--add/);
+    }
+    assert.deepEqual(readEvents(f.ledger), head);
+    assert.deepEqual(ok(tag, "--add ' Domain: '").tags, ["domain"]);
+    assert.equal(ok(tag, "--remove domain:").changed, false);
+  },
+);
+
+test("AC-3: concurrent CLI writers resolve attribute edits against the latest committed task", async (t) => {
+  const f = await fixture(t);
+  const { id, seq } = await f.add("Race", { tags: ["domain:old"] });
+  const edit = (...args) => f.asynchronous("tag-task", "--task", id, ...args);
+  const updates = await Promise.all([
+    edit("--add", "domain:a"),
+    edit("--add", "domain:b"),
+  ]);
+  updates.sort((a, b) => a.seq - b.seq);
+  const last = updates.at(-1).tags[0];
+  assert.deepEqual(
+    updates.map(({ seq: change }) => change),
+    [seq + 1, seq + 2],
+  );
+  const [first, second] = readEvents(f.ledger).slice(seq);
+  assert.deepEqual(first.payload.remove, ["domain:old"]);
+  assert.deepEqual(second.payload.remove, first.payload.add);
+  const [set, remove] = await Promise.all([
+    edit("--add", "domain:new"),
+    edit("--remove", last),
+  ]);
+  assert.deepEqual(f.cli("show-task", "--task", id).task.tags, ["domain:new"]);
+  assert.deepEqual(set.tags, ["domain:new"]);
+  const tail = readEvents(f.ledger).slice(seq + 2);
+  if (remove.changed) {
+    assert.equal(remove.seq, set.seq - 1);
+    assert.deepEqual(
+      tail.map(({ payload }) => payload),
+      [
+        { taskId: id, add: [], remove: [last] },
+        { taskId: id, add: ["domain:new"], remove: [] },
+      ],
+    );
+  } else {
+    assert.equal(remove.seq, null);
+    assert.deepEqual(
+      tail.map(({ payload }) => payload),
+      [{ taskId: id, add: ["domain:new"], remove: [last] }],
+    );
+  }
+});
 
 test("TP-B01–B06, D01: built CLI writes, replays and filters priority without changing global planning", async (t) => {
   const f = await fixture(t);
@@ -688,12 +1085,20 @@ test("Semantic wait aggregates the full cursor batch and follows the documented 
     }
   }
   assert.deepEqual(ids(batch), [gate.id, complete.id]);
+  const completedState = loadLedgerState(f.ledger);
   assert.deepEqual(batch.tasks[1], {
     id: complete.id,
     inScope: true,
     status: "completed",
     stageId: null,
     stageStatus: null,
+    basisCid: stageBasis(
+      completedState._raw,
+      completedState.tasks.get(complete.id),
+      0,
+    ),
+    mechanical: { state: "unconfigured", attemptSeq: null },
+    proposalSource: "llm",
     changes: [],
     lastChangeSeq: null,
     terminalSeq: terminal.proposalId,
@@ -943,6 +1348,110 @@ test("Terminal wait keeps a completed transition even if reopened in the same ba
     ).outcome,
     "timeout",
   );
+});
+
+test("Terminal tag edits reach CLI views and tag waits without a new terminal transition", async (t) => {
+  const f = await fixture(t);
+  await f.setupModel();
+  const closed = await f.add("Closed", { tags: ["old"] });
+  const completed = await f.add("Completed", {
+    tags: ["old"],
+    activate: true,
+    towerJson: tower(),
+  });
+  await closeTask({
+    ledgerDir: f.ledger,
+    taskId: closed.id,
+    resolution: `duplicate-to:${completed.id}`,
+    reason: "Duplicate",
+  });
+  await makeProposal(f)(completed.id);
+  const head = loadLedgerState(f.ledger).latestSeq;
+  for (const { id } of [closed, completed]) {
+    const args = [
+      "tag-task",
+      "--task",
+      id,
+      "--add",
+      "archive",
+      "--remove",
+      "old",
+    ];
+    assert.notEqual(f.raw("worker", "--as", "dev", ...args).status, 0);
+  }
+  assert.equal(loadLedgerState(f.ledger).latestSeq, head);
+  for (const [task, status] of [
+    [closed, "closed"],
+    [completed, "completed"],
+  ]) {
+    assert.deepEqual(
+      f.cli(
+        "tag-task",
+        "--task",
+        task.id,
+        "--add",
+        "archive",
+        "--remove",
+        "old",
+      ).tags,
+      ["archive"],
+    );
+    const { task: shown } = f.cli("show-task", "--task", task.id);
+    assert.equal(shown.status, status);
+    assert.deepEqual(shown.tags, ["archive"]);
+  }
+  assert.deepEqual(f.cli("list-tags").tags, [{ tag: "archive", count: 2 }]);
+  const expected = [
+    [closed.id, ["archive"]],
+    [completed.id, ["archive"]],
+  ];
+  const pairs = ({ tasks }) => tasks.map(({ id, tags }) => [id, tags]).sort();
+  for (const [command, ...flags] of [
+    ["list-tasks"],
+    ["show-status", "--adapter", "copilot"],
+  ]) {
+    assert.deepEqual(pairs(f.cli(command, ...flags)), expected);
+    assert.deepEqual(pairs(f.cli(command, ...flags, "--tag", "old")), []);
+    assert.deepEqual(
+      pairs(f.cli(command, ...flags, "--tag", "archive")),
+      expected,
+    );
+  }
+  const wait = (tag, on) =>
+    f.cli(
+      "wait-event",
+      "--tag",
+      tag,
+      "--on",
+      on,
+      "--after-seq",
+      String(head),
+      "--timeout-ms",
+      "5",
+    );
+  assert.deepEqual(
+    wait("old", "task-change")
+      .tasks.map(({ id, changes }) => [id, changes])
+      .sort(),
+    [
+      [closed.id, ["left"]],
+      [completed.id, ["left"]],
+    ],
+  );
+  const entered = wait("archive", "task-change");
+  assert.deepEqual(
+    entered.tasks.map(({ id, inScope, status, changes }) => [
+      id,
+      inScope,
+      status,
+      changes,
+    ]),
+    [
+      [closed.id, true, "closed", ["entered"]],
+      [completed.id, true, "completed", ["entered"]],
+    ],
+  );
+  assert.equal(wait("archive", "task-terminal").outcome, "timeout");
 });
 
 test("Task-change observes indirect unblocking from an out-of-scope prerequisite", async (t) => {
@@ -1212,6 +1721,7 @@ test("Built CLI follows the Skill workflow, discovers counts and keeps Worker ta
   for (const token of [
     "runner-status",
     "tag-task",
+    "Master only; any task status, including completed and closed.",
     "list-tags",
     "--tags",
     "--tag ",
@@ -1890,7 +2400,9 @@ test("Focused status projects full scheduling facts and preserves cross-repo dep
 
   const packet = mixed.parallelizable[0];
   f.cli("tag-task", "--task", ready.id, "--add", "new", "--remove", "api");
-  await propose(ready.id, packet);
+  await withRegisteredDispatch(f.ledger, packet, (pre) =>
+    propose(ready.id, pre),
+  );
   const firstSeq = proposal.proposalId;
   await approveStage({
     ledgerDir: f.ledger,

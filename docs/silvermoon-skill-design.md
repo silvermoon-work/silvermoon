@@ -408,18 +408,10 @@ Review (by stage.approved / stage.rejected)
   数组仅保留用于审计，永不自动复活）；重新达成共识必须基于新提案生成全新的
   `consensusId`。
 - **审批策略变更规则（`approvalPolicyRevision`）**：`Review` 严格绑定
-  `proposalId`；任何 `approvers` 变更（`set-stage-approvers` /
-  `add-approver`）均递增 `approvalPolicyRevision`，且**禁止复用旧
-  `consensusId`**：
-  - 若新增了未审批者，必须清空本层
-    `currentConsensusId = null`、`consensusPolicyRevision = null`
-    并不可逆级联失效所有下游层（保留对当前 `proposalId` 已有且仍在最新
-    `approvers` 集合内的审批记录，待新增审批者全部通过后生成全新的
-    `consensusId`）；
-  - 若仅缩减 `approvers` 且剩余审批者均已批准当前 `proposalId`，则生成全新的
-    `currentConsensusId = event.seq`（更新 `consensusPolicyRevision` 为最新
-    `approvalPolicyRevision`，不复用旧
-    `consensusId`）并刷新触发下游层的不可逆级联失效。
+  `proposalId` 与 `basisCid`。仅实际改变审批人集合时递增
+  `approvalPolicyRevision`，并使本层及下游提案和共识失效。
+  无论新增或减少审批人，都必须重新提案并按新策略完成审批；
+  旧审批仅供审计，不能生成新共识。取消全部审批人也必须先有新提案。
 
 ### 5.2 统一账本事务原语（`transact`）
 
@@ -498,13 +490,17 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
     `duplicate-to:<taskId>` 引用本项目另一 backlog、active 或 completed 主单；
     `wont-fix`、`obsolete` 不带引用。只校验核销时点，不追链或改变原依赖。
     不产生交付共识，不可重复核销或重开，不可修改塔和工作区。
-    已 completed 的任务不可核销，仍按原规则显式重开。
+    已 completed 的任务不可核销；定向变更有效共识阶段的输入可重新激活任务。
   - `list-tasks --status closed` 只显示核销，`--incomplete` 排除两种终态；
     Runner 分别统计交付和核销。
 - **`blocked`** 不是生命周期状态；用 `--blocked` 与生命周期、标签或
   workspace 筛选取交集。`gates` 包含未决原因，`blockers` 列出其中阻止推进
   的原因。独立 Worker 评审不会被用户审批或另一角色缺模型吞掉。tags 和
   `--related` 不参与等待。旧父子字段仅用于切换前历史回放。
+
+  工位安灯（`andon`）与 Runner 熔断绑定 `basisCid`；变更有效输入自动复线。
+  上游重算会撤销后缀的当前共识，而不删除历史或复用审批。
+  参见[安灯与自动复线](stage-recovery.zh-CN.md)及该文的账本切换边界。
 
 ### 5.5 在途 Worker 过期提交控制 & 单 Runner 租约
 
@@ -514,7 +510,7 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
   `task.stage.approvers.set` 均递增）与 **`dispatchEpoch`**（不仅在
   `deactivate-task` 时递增，当前适用依赖新增或失效时也同步递增）。
 - 每次派发生成唯一 `dispatchId`
-  并附带完整前置条件：`{ taskId, stageId, action, role, roleCid, dispatchEpoch, towerRevision, contractRevision, approvalPolicyRevision, expectedUpstreamConsensusId, expectedProposalId, workspaceRevision, directiveWatermarkSeq }`。
+  并附带完整前置条件：`{ taskId, stageId, action, role, roleCid, basisCid, dispatchEpoch, towerRevision, contractRevision, approvalPolicyRevision, expectedUpstreamConsensusId, expectedProposalId, workspaceRevision, directiveWatermarkSeq }`。
 - Worker 调用 `propose-stage / approve-stage / reject-stage`
   时携带该前置条件（由 Runner 经环境变量自动注入给
   `silvermoon worker`）；提交事务内除校验上述全部版本与游标外，还必须重新校验：**Task 处于
@@ -529,8 +525,11 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
 
 ### 5.6 Directive 与 Wiki 并发语义
 
-- **Directive**：支持 `scope: "task" | "project"`，按 **`(taskId, role)`
-  消费水位**追踪，防止同角色在任务 A 的确认吞掉任务 B 的未读指令；`stage.proposed / approved / rejected`
+- **Directive**：支持 `scope: "task" | "project"`（仅任务指令可定向阶段），按
+  **`(taskId, role, stageId)`
+  消费水位**追踪，确认不会跨任务或阶段生效，也不会退休指令。
+  新增或退休生效指令会改变基座；普通指令不追溯有效共识，定向指令可使目标及下游失效。
+  `stage.proposed / approved / rejected`
   事务内原子附带 `ackDirectiveSeq`；Snapshot 恢复统一按 `directive.id` 索引。
 - **Wiki**：`update-wiki` 要求 `--expected-cid <cid>`
   CAS 校验，并发冲突返回明确错误。
@@ -672,7 +671,8 @@ silvermoon set-task-deps --project demo --task 41 --at acceptance --add 43
 - 按 `--adapter <harness>` 查询 `resolveBoundModel(state, harness, role)`；区分
   `missing-role-model`、`adapter-not-found`、`child-awaiting-activation`、`user-approval`
   等原因码；`need-user` 去重键包含
-  `(reason, harness, role, taskId, stageId, proposalId)`。
+  `(reason, harness, role, taskId, stageId, proposalId)`；停线还包括
+  `action`、`basisCid`、`andonSeq`。
 - 严格按 `dispatchId`
   匹配预期领域事件判定派发结果：`completed | blocked | stale | failed`（不再用事件总数增量猜测）。单任务阻塞/失败不影响其他独立并发任务推进。
 

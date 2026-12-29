@@ -9,10 +9,14 @@ import {
 } from "./role-skills.mjs";
 
 function buildChildEnv(pkt, storage, preconditions) {
+  const environment = { ...process.env };
+  delete environment.SILVERMOON_PROPOSER_GITHUB_TOKEN;
+  delete environment.SILVERMOON_PROPOSER_TARGETS;
   preconditions ??= {
     dispatchId: pkt.dispatchId,
     taskId: pkt.taskId,
     stageId: pkt.stageId,
+    basisCid: pkt.basisCid,
     action: pkt.action,
     role: pkt.role,
     roleCid: pkt.roleCid,
@@ -26,12 +30,13 @@ function buildChildEnv(pkt, storage, preconditions) {
     directiveWatermarkSeq: pkt.directiveWatermarkSeq,
   };
   return {
-    ...process.env,
+    ...environment,
     SILVERMOON_HOME: storage.paths.configHome.path,
     SILVERMOON_LEDGER: pkt.ledgerDir,
     SILVERMOON_ROLE: pkt.role,
     SILVERMOON_TASK_ID: String(pkt.taskId),
     SILVERMOON_STAGE_ID: pkt.stageId,
+    SILVERMOON_BASIS_CID: pkt.basisCid,
     SILVERMOON_ACTION: pkt.action,
     SILVERMOON_DISPATCH_ID: pkt.dispatchId,
     SILVERMOON_ROLE_CID: pkt.roleCid || "",

@@ -15,15 +15,44 @@ import {
 import { normalizeTaskTags } from "./task-tags.mjs";
 import {
   bindTaskParameters,
+  effectiveChecks,
   gateSatisfied,
   proposalGatePlan,
 } from "./check-contract.mjs";
 import { canonicalJson } from "./check-json.mjs";
 import { isObjectCid } from "./ipab-store.mjs";
+import {
+  normalizeMechanicalProposer,
+  validateMechanicalPredecessors,
+} from "./proposer-contract.mjs";
+import {
+  applyMechanicalEvent,
+  assertProposalSource,
+  hasMechanicalConfiguration,
+  mechanicalAttempt,
+} from "./proposer-state.mjs";
+import {
+  currentStop,
+  indexDirective,
+  matchesDirective,
+  stageBasis,
+  stageDirectives,
+  stageRoleDirectives,
+} from "./stage-basis.mjs";
 
-export const EVENT_SCHEMA_VERSION = 1;
-export const SNAPSHOT_SCHEMA_VERSION = 2;
-export const DISPATCH_FAILURE_THRESHOLD = 2;
+export { DISPATCH_FAILURE_THRESHOLD, stageBasis } from "./stage-basis.mjs";
+export const EVENT_SCHEMA_VERSION = 2;
+export const SNAPSHOT_SCHEMA_VERSION = 5;
+const STAGE_RESULT_EVENTS = new Set([
+  "stage.proposed",
+  "stage.approved",
+  "stage.rejected",
+]);
+const DISPATCH_END_EVENTS = new Set([
+  ...STAGE_RESULT_EVENTS,
+  "stage.dispatch.failed",
+  "stage.andon",
+]);
 const WAIT_GRAPH_EVENTS = new Set([
   "task.created",
   "task.waits.updated",
@@ -39,7 +68,7 @@ const MILESTONE_EVENTS = new Set([
   "task.workspace.set",
   "task.stage.approvers.set",
   "task.stage.updated",
-  "task.stage.reopened",
+  "stage.retried",
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
@@ -69,9 +98,13 @@ export const KNOWN_EVENT_TYPES = new Set([
   "task.stage.approvers.set",
   "task.stage.inserted",
   "task.stage.updated",
-  "task.stage.reopened",
+  "stage.retried",
+  "mechanical.enabled",
+  "mechanical.started",
+  "mechanical.finished",
+  "mechanical.revalidated",
   "stage.dispatch.failed",
-  "stage.blocked",
+  "stage.andon",
   "stage.proposed",
   "stage.approved",
   "stage.rejected",
@@ -540,6 +573,33 @@ function validateStoredTags(values) {
   return tags;
 }
 
+export function changesStageContract(stage, patch) {
+  return [
+    "label",
+    "deliverable",
+    "proposer",
+    "allowSelfReview",
+    "waitForChildren",
+    "propose",
+    "review",
+    "checks",
+    "checkSlots",
+    "mechanicalProposer",
+  ].some(
+    (key) =>
+      Object.hasOwn(patch, key) &&
+      !isDeepStrictEqual(
+        stage[key] ??
+          (["checks", "checkSlots"].includes(key)
+            ? []
+            : key === "mechanicalProposer"
+              ? null
+              : undefined),
+        patch[key],
+      ),
+  );
+}
+
 function buildStageStateFromSpec(specStage) {
   return {
     stageId: specStage.id,
@@ -553,6 +613,9 @@ function buildStageStateFromSpec(specStage) {
     ...(specStage.checkSlots
       ? { checkSlots: cloneJson(specStage.checkSlots) }
       : {}),
+    ...(specStage.mechanicalProposer && {
+      mechanicalProposer: cloneJson(specStage.mechanicalProposer),
+    }),
     ...(Object.hasOwn(specStage, "waitForChildren") && {
       waitForChildren: Boolean(specStage.waitForChildren),
     }),
@@ -648,31 +711,32 @@ export function isStageConsensusValid(task, stageIndex) {
 }
 
 function clearDispatchBlock(task, matches = () => true) {
-  for (const key of ["dispatchFailure", "stageBlock"]) {
+  for (const key of ["dispatchFailure", "andon"]) {
     if (task[key] && matches(task[key].stageId)) delete task[key];
   }
 }
 
-function resetDispatchAttempts(task, v2) {
-  if (!v2 || !task.stageBlock) clearDispatchBlock(task);
-}
-
-function invalidateStagesFrom(task, startIndex, { advanceEpoch = true } = {}) {
+function invalidateStagesFrom(
+  task,
+  startIndex,
+  { advanceEpoch = true, previousIndex = currentStageIndex(task) } = {},
+) {
   if (!task?.tower?.stages) return;
-  let invalidatedCheck = false;
+  const revoke =
+    (previousIndex >= 0 && startIndex <= previousIndex) ||
+    (task.status === "completed" && startIndex < task.tower.stages.length);
   for (let i = startIndex; i < task.tower.stages.length; i += 1) {
     const s = task.tower.stages[i];
-    invalidatedCheck ||= s.proposals.some(
-      (proposal) =>
-        proposal.proposalId === s.currentProposalId && proposal.gatePlan,
-    );
     clearDispatchBlock(task, (id) => id === s.stageId);
     s.currentProposalId = null;
     s.currentConsensusId = null;
     s.consensusPolicyRevision = null;
+    delete s.mechanicalCycle;
+    delete s.frozenDirectiveIds;
+    s.rejectionReviewOffset = s.reviews.length;
+    s.rejectionProposalOffset = s.proposals.length;
   }
-  if (advanceEpoch && invalidatedCheck)
-    task.dispatchEpoch = nextDispatchEpoch(task);
+  if (advanceEpoch && revoke) task.dispatchEpoch = nextDispatchEpoch(task);
 }
 
 export function currentStageIndex(task) {
@@ -713,6 +777,7 @@ export function currentWorkerAction(task, stageIndex, role) {
 export function validateStageReason(reason) {
   if (
     typeof reason !== "string" ||
+    !reason.isWellFormed() ||
     !reason.trim() ||
     Buffer.byteLength(reason, "utf8") > 4096
   ) {
@@ -723,23 +788,7 @@ export function validateStageReason(reason) {
   }
 }
 
-export function validateBlockTarget(task, stageIndex, targetStageId) {
-  if (targetStageId === null) return;
-  const index = task.tower.stages.findIndex((s) => s.stageId === targetStageId);
-  if (
-    index < 0 ||
-    index > stageIndex ||
-    (index !== stageIndex && !isStageConsensusValid(task, index)) ||
-    task.tower.stages[index].skipped
-  ) {
-    throw makeError(
-      "INVALID_STAGE",
-      "The suggested target must be this stage or a valid, non-skipped upstream stage.",
-    );
-  }
-}
-
-export function stageReopenInfo(task, stageId, waitModel = 2) {
+export function basisChangeIndex(raw, task, stageId, { retry = false } = {}) {
   const index =
     task?.tower?.stages.findIndex((s) => s.stageId === stageId) ?? -1;
   if (!task) throw makeError("TASK_NOT_FOUND", "Unknown task.");
@@ -753,25 +802,26 @@ export function stageReopenInfo(task, stageId, waitModel = 2) {
     !(
       isStageConsensusValid(task, index) ||
       (index === current &&
-        (stage.currentProposalId !== null ||
-          task.stageBlock?.stageId === stageId ||
-          (waitModel === 2 && deriveStageStatus(task, index) === "rejected")))
+        (!retry ||
+          stage.currentProposalId !== null ||
+          currentStop(raw, task, index) ||
+          mechanicalAttempt(task, stageBasis(raw, task, index))))
     )
   ) {
     throw makeError(
       "INVALID_STATE",
-      `Task ${task.id} stage "${stageId}" has no current work or consensus to reopen.`,
+      `Task ${task.id} stage "${stageId}" has no eligible work or consensus to recompute.`,
     );
   }
-  const blockedIndex = task.tower.stages.findIndex(
-    (s) => s.stageId === task.stageBlock?.stageId,
+  return index;
+}
+
+function isUnconsumedDispatch(state, dispatchId) {
+  return (
+    typeof dispatchId === "string" &&
+    dispatchId.trim().length > 0 &&
+    !state.consumedDispatchIds.has(dispatchId)
   );
-  return {
-    index,
-    previousProposalId: stage.currentProposalId,
-    previousConsensusId: stage.currentConsensusId,
-    blockSeq: blockedIndex >= index ? task.stageBlock.seq : null,
-  };
 }
 
 function applyDispatchBlock(state, ev, p) {
@@ -787,12 +837,11 @@ function applyDispatchBlock(state, ev, p) {
     !state.roles.has(p.role) ||
     !["propose", "review"].includes(p.action) ||
     currentWorkerAction(task, idx, p.role) !== p.action ||
-    task.stageBlock ||
+    currentStop(state, task, idx) ||
+    p.basisCid !== stageBasis(state, task, idx) ||
     task.dispatchEpoch !== p.dispatchEpoch ||
     stage.currentProposalId !== p.proposalId ||
-    typeof p.dispatchId !== "string" ||
-    !p.dispatchId.trim() ||
-    attempts?.dispatchId === p.dispatchId ||
+    !isUnconsumedDispatch(state, p.dispatchId) ||
     ev.actor !== (failed ? "silvermoon" : p.role) ||
     (state.waitModel === 2
       ? unmetAt(state, task, p.stageId).length > 0
@@ -819,39 +868,33 @@ function applyDispatchBlock(state, ev, p) {
     const count =
       (attempts?.stageId === p.stageId &&
       attempts.action === p.action &&
-      (state.waitModel !== 2 || attempts.dispatchEpoch === p.dispatchEpoch)
+      attempts.basisCid === p.basisCid
         ? attempts.count
         : 0) + 1;
     task.dispatchFailure = { ...p, count, seq: ev.seq };
-    if (count === DISPATCH_FAILURE_THRESHOLD) {
-      task.stageBlock = {
-        stageId: p.stageId,
-        action: p.action,
-        role: p.role,
-        seq: ev.seq,
-        source: "dispatch-stalled",
-        targetStageId: null,
-        lastOutcome: p.outcome,
-      };
-    }
   } else {
     validateStageReason(p.reason);
-    validateBlockTarget(task, idx, p.targetStageId);
+    if (
+      !["reported", "challenged", "invalid-addition"].includes(p.kind) ||
+      Object.hasOwn(p, "targetStageId") ||
+      (p.kind === "challenged" &&
+        (p.action !== "propose" ||
+          !effectiveChecks(task, idx).some(({ key }) => key === p.checkKey)))
+    )
+      throw makeError("INVALID_STATE", "Invalid Andon report.");
     delete task.dispatchFailure;
-    task.stageBlock = {
+    task.andon = {
       stageId: p.stageId,
       action: p.action,
       role: p.role,
       dispatchId: p.dispatchId,
       seq: ev.seq,
-      source: "worker-blocked",
-      targetStageId: p.targetStageId,
+      source: "andon",
+      basisCid: p.basisCid,
+      proposalId: p.proposalId,
       reason: p.reason,
       ...(p.kind ? { kind: p.kind } : {}),
       ...(p.checkKey ? { checkKey: p.checkKey } : {}),
-      ...(p.checkTargetStageId
-        ? { checkTargetStageId: p.checkTargetStageId }
-        : {}),
     };
   }
 }
@@ -967,6 +1010,39 @@ function finalizeTaskStateTransition(rawState, task, wasCompleted) {
   }
 }
 
+function applyDirectiveBasisChange(raw, directive, ts) {
+  const tasks =
+    directive.scope === "project"
+      ? raw.tasks.values()
+      : [raw.tasks.get(directive.taskId)];
+  for (const task of tasks) {
+    if (!task?.tower || task.status === "closed") continue;
+    const current = currentStageIndex(task);
+    const index =
+      directive.stageId == null
+        ? current
+        : task.tower.stages.findIndex(
+            ({ stageId }) => stageId === directive.stageId,
+          );
+    const stage = task.tower.stages[index];
+    if (
+      !stage ||
+      stage.skipped ||
+      (index !== current && !isStageConsensusValid(task, index)) ||
+      ![stage.proposer, ...stage.approvers].some(
+        (role) =>
+          role !== "user" &&
+          matchesDirective(directive, task.id, stage.stageId, role),
+      )
+    )
+      continue;
+    const wasCompleted = task.status === "completed";
+    invalidateStagesFrom(task, index);
+    finalizeTaskStateTransition(raw, task, wasCompleted);
+    task.updatedAt = ts;
+  }
+}
+
 /**
  * Check if a topology mutation migrated the effective `waitForChildren` gate stage.
  * If the effective gate changed and the task has incomplete blocking children OR the new gate
@@ -1000,7 +1076,7 @@ function handleGateMigration(
   return earliestAffected;
 }
 
-function recordDirectiveAck(rawState, taskId, role, ackDirectiveSeq) {
+function recordDirectiveAck(rawState, taskId, stageId, role, ackDirectiveSeq) {
   if (
     !taskId ||
     !role ||
@@ -1009,7 +1085,7 @@ function recordDirectiveAck(rawState, taskId, role, ackDirectiveSeq) {
   ) {
     return;
   }
-  const key = `${taskId}:${role}`;
+  const key = `${taskId}:${role}:${stageId}`;
   const prev = rawState.directiveWatermarks.get(key) || 0;
   if (ackDirectiveSeq > prev) {
     rawState.directiveWatermarks.set(key, ackDirectiveSeq);
@@ -1080,7 +1156,9 @@ export function createEmptyRawState() {
     consensusHistory: new Map(),
     wiki: { cid: null, updatedAt: null, updatedBy: null, summary: null },
     tasks: new Map(),
+    consumedDispatchIds: new Set(),
     directives: new Map(),
+    directiveIndex: new Map(),
     directiveWatermarks: new Map(),
     runner: {
       paused: false,
@@ -1094,31 +1172,177 @@ export function createEmptyRawState() {
   };
 }
 
+export function assertAndonEventVersion(ev) {
+  if (
+    ev.eventSchemaVersion !== EVENT_SCHEMA_VERSION ||
+    ["stage.blocked", "task.stage.reopened"].includes(ev.type)
+  ) {
+    const type =
+      KNOWN_EVENT_TYPES.has(ev.type) ||
+      ["stage.blocked", "task.stage.reopened"].includes(ev.type)
+        ? ev.type
+        : "unknown";
+    const version =
+      ev.eventSchemaVersion == null
+        ? "missing"
+        : Number.isSafeInteger(ev.eventSchemaVersion)
+          ? ev.eventSchemaVersion
+          : "invalid";
+    throw makeError(
+      "ANDON_LEDGER_INCOMPATIBLE",
+      `Incompatible event at seq=${Number.isSafeInteger(ev.seq) ? ev.seq : "invalid"}, type=${type}, version=${version} (expected ${EVENT_SCHEMA_VERSION}). Use the original release offline to back up this project, then rebuild in an independent new project.`,
+    );
+  }
+}
+
+function validateStageResult(raw, task, ev, p) {
+  assertTaskNotClosed(task);
+  const index = currentStageIndex(task);
+  const stage = task?.tower?.stages[index];
+  if (
+    task?.status !== "active" ||
+    !stage ||
+    stage.stageId !== p.stageId ||
+    currentStop(raw, task, index) ||
+    p.basisCid !== stageBasis(raw, task, index)
+  )
+    throw makeError(
+      "STALE_DISPATCH",
+      "Stage result does not match the current basis.",
+    );
+  const status = deriveStageStatus(task, index);
+  const upstream = getNearestActiveUpstreamConsensusId(task, index);
+  if (ev.type === "stage.proposed") {
+    if (p.proposer !== stage.proposer)
+      throw makeError("FORBIDDEN", "Invalid stage proposer.");
+    assertProposalSource(raw, task, index, ev, p);
+    if (
+      !["pending", "rejected"].includes(status) ||
+      p.contractRevision !== stage.contractRevision ||
+      p.upstreamConsensusId !== upstream
+    )
+      throw makeError(
+        "STALE_DISPATCH",
+        "Proposal does not match current work.",
+      );
+  } else {
+    const human = p.approver === "user";
+    if (
+      !stage.approvers.includes(p.approver) ||
+      (!stage.allowSelfReview && p.approver === stage.proposer) ||
+      ev.actor !== (human ? "silvermoon" : p.approver) ||
+      (human &&
+        (p.dispatchId != null ||
+          (ev.type === "stage.approved" &&
+            (typeof p.confirmation !== "string" ||
+              !p.confirmation.isWellFormed() ||
+              !p.confirmation.trim()))))
+    )
+      throw makeError("FORBIDDEN", "Invalid stage reviewer or confirmation.");
+    const proposal = stage.proposals.find(
+      ({ proposalId }) => proposalId === stage.currentProposalId,
+    );
+    if (
+      !proposal ||
+      proposal.proposalId !== p.proposalId ||
+      proposal.basisCid !== p.basisCid ||
+      proposal.contractRevision !== stage.contractRevision ||
+      proposal.upstreamConsensusId !== upstream
+    )
+      throw makeError("STALE_DISPATCH", "Review does not match current work.");
+    if (!gateSatisfied(task, index, proposal))
+      throw makeError("CHECK_GATE_PENDING", "Current gate has not passed.");
+    if (
+      status !== "proposed" ||
+      stage.reviews.some(
+        (review) =>
+          review.proposalId === p.proposalId && review.approver === p.approver,
+      )
+    )
+      throw makeError(
+        "INVALID_STATE",
+        "No review is pending for this reviewer.",
+      );
+    if (
+      ev.type === "stage.rejected" &&
+      (typeof p.reason !== "string" ||
+        !p.reason.isWellFormed() ||
+        !p.reason.trim())
+    )
+      throw makeError("INVALID_TEXT_INPUT", "Rejection requires a reason.");
+  }
+  const dispatched = p.dispatchId != null;
+  const fence = p.dispatchFence;
+  if (
+    dispatched
+      ? !isUnconsumedDispatch(raw, p.dispatchId) ||
+        !fence ||
+        !raw.roles.has(ev.actor) ||
+        fence.roleCid !== raw.roles.get(ev.actor).cid ||
+        fence.dispatchEpoch !== task.dispatchEpoch ||
+        fence.towerRevision !== task.towerRevision ||
+        fence.workspaceRevision !== task.workspaceRevision ||
+        fence.contractRevision !== stage.contractRevision ||
+        fence.approvalPolicyRevision !== stage.approvalPolicyRevision ||
+        fence.expectedProposalId !== stage.currentProposalId
+      : Object.hasOwn(p, "dispatchFence")
+  )
+    throw makeError(
+      "STALE_DISPATCH",
+      "Stage result dispatch is stale, invalid or consumed.",
+    );
+  assertStageDependencies(raw, task, stage.stageId, dispatched);
+}
+
 export function applyEventToRawState(rawState, ev) {
   if (!ev || typeof ev !== "object") {
     throw new Error("Invalid event object.");
   }
+  assertAndonEventVersion(ev);
   if (!KNOWN_EVENT_TYPES.has(ev.type)) {
     throw new Error(`Unknown event type: "${ev.type}" (seq=${ev.seq}).`);
   }
-  if (
-    ev.eventSchemaVersion !== undefined &&
-    ev.eventSchemaVersion !== EVENT_SCHEMA_VERSION
-  ) {
-    throw new Error(
-      `Unsupported eventSchemaVersion ${ev.eventSchemaVersion} on seq=${ev.seq} (expected ${EVENT_SCHEMA_VERSION}).`,
-    );
-  }
 
   const p = ev.payload || {};
+  if (
+    hasMechanicalConfiguration(ev) &&
+    (rawState.mechanicalVersion !== 1 || ev.actor !== "silvermoon")
+  )
+    throw makeError(
+      "MECHANICAL_FORMAT",
+      "Mechanical proposer configuration requires format version 1 and Master authorization.",
+    );
+  for (const spec of [
+    p.towerSpec,
+    ...(p.templates ?? []).map((t) => t.towerSpec),
+  ]) {
+    if (spec?.stages?.some((s) => s.mechanicalProposer))
+      validateMechanicalPredecessors(spec.stages);
+  }
+  if (
+    p.stage &&
+    Object.hasOwn(p.stage, "mechanicalProposer") &&
+    !(ev.type === "task.stage.updated" && p.stage.mechanicalProposer === null)
+  )
+    normalizeMechanicalProposer(p.stage.mechanicalProposer);
   const v2 = rawState.waitModel === 2;
-  const changedId = String(ev.type === "task.created" ? p.id : p.taskId);
-  const trackMilestones = v2 && MILESTONE_EVENTS.has(ev.type);
+  const retiring =
+    ev.type === "directive.retired" ? rawState.directives.get(p.id) : null;
+  const changedId = String(
+    ev.type === "task.created" ? p.id : (retiring?.taskId ?? p.taskId),
+  );
+  const trackMilestones =
+    v2 &&
+    (MILESTONE_EVENTS.has(ev.type) ||
+      (ev.type === "directive.added" && p.stageId != null) ||
+      retiring?.stageId != null);
   const changedBefore = rawState.tasks.get(changedId);
   const wasTerminal = isTerminalStatus(changedBefore?.status);
   const waitersBefore = trackMilestones
     ? snapshotWaiters(rawState, changedId)
     : [];
+  if (STAGE_RESULT_EVENTS.has(ev.type))
+    validateStageResult(rawState, changedBefore, ev, p);
   if (v2) {
     const specs = [
       ...(p.towerSpec?.stages ?? []),
@@ -1140,7 +1364,7 @@ export function applyEventToRawState(rawState, ev) {
     ) {
       throw makeError(
         "LEGACY_WAIT_SYNTAX",
-        "Use tags, explicit dependencies (set-task-deps --at), or reopen-stage instead of parent/child waits.",
+        "Use tags, explicit dependencies (set-task-deps --at), or retry-stage instead of parent/child waits.",
       );
     }
     if (
@@ -1188,7 +1412,10 @@ export function applyEventToRawState(rawState, ev) {
     p.blocksParent !== false
   ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.parentId)));
-  } else if (ev.type.startsWith("task.") || ev.type.startsWith("stage.")) {
+  } else if (
+    ev.type !== "task.tags.updated" &&
+    (ev.type.startsWith("task.") || ev.type.startsWith("stage."))
+  ) {
     assertTaskNotClosed(rawState.tasks.get(String(p.taskId)));
   }
   switch (ev.type) {
@@ -1536,16 +1763,17 @@ export function applyEventToRawState(rawState, ev) {
           ),
         ) ?? -1;
       if (gated !== -1) {
-        const block = v2 ? task.stageBlock : null;
+        const block = v2 ? task.andon : null;
+        const failure = v2 ? task.dispatchFailure : null;
         invalidateStagesFrom(task, gated);
-        if (block) task.stageBlock = block;
+        if (block) task.andon = block;
+        if (failure) task.dispatchFailure = failure;
         finalizeTaskStateTransition(
           rawState,
           task,
           task.status === "completed",
         );
       }
-      resetDispatchAttempts(task, v2);
       task.updatedAt = ev.ts;
       break;
     }
@@ -1556,7 +1784,6 @@ export function applyEventToRawState(rawState, ev) {
         throw new Error(`Unknown task "${p.taskId}" in task.activated.`);
       }
       const wasCompleted = task.status === "completed";
-      resetDispatchAttempts(task, v2);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -1570,7 +1797,6 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       task.status = "backlog";
-      resetDispatchAttempts(task, v2);
       task.dispatchEpoch += 1;
       task.updatedAt = ev.ts;
       if (wasCompleted && task.parentId && task.blocksParent) {
@@ -1607,6 +1833,7 @@ export function applyEventToRawState(rawState, ev) {
         );
       }
       const wasCompleted = task.status === "completed";
+      const previousIndex = currentStageIndex(task);
       const prevGateIdx = getEffectiveWaitStageIndex(task);
       const prevGateStageId =
         prevGateIdx >= 0 ? task.tower.stages[prevGateIdx].stageId : null;
@@ -1625,6 +1852,7 @@ export function applyEventToRawState(rawState, ev) {
           earliestAffected = Math.min(earliestAffected, i);
         }
       }
+      if (earliestAffected === Infinity) break;
       task.towerRevision += 1;
       earliestAffected = handleGateMigration(
         rawState,
@@ -1633,7 +1861,7 @@ export function applyEventToRawState(rawState, ev) {
         earliestAffected,
       );
       if (earliestAffected < Infinity) {
-        invalidateStagesFrom(task, earliestAffected);
+        invalidateStagesFrom(task, earliestAffected, { previousIndex });
       }
       if (p.reopen && task.status === "completed") {
         task.status = "active";
@@ -1658,42 +1886,14 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
+      if (
+        isDeepStrictEqual([...stage.approvers].sort(), [...p.approvers].sort())
+      )
+        break;
       stage.approvers = [...(p.approvers || [])];
-      clearDispatchBlock(task, (id) => id === stage.stageId);
       stage.approvalPolicyRevision += 1;
       task.towerRevision += 1;
-      if (proposalGatePlan(task, idx)) invalidateStagesFrom(task, idx);
-
-      // Never reuse old consensusId on approver change.
-      if (stage.currentProposalId !== null) {
-        const proposalReviews = stage.reviews.filter(
-          (r) => r.proposalId === stage.currentProposalId,
-        );
-        const hasRejection = proposalReviews.some(
-          (r) => r.decision === "rejected",
-        );
-        const allApproved =
-          !hasRejection &&
-          stage.approvers.every((app) =>
-            proposalReviews.some(
-              (r) => r.approver === app && r.decision === "approved",
-            ),
-          );
-        if (allApproved) {
-          assertStageDependencies(rawState, task, stage.stageId);
-          // Reduced approvers (or empty) and all remaining already approved -> fresh consensusId = ev.seq
-          stage.currentConsensusId = ev.seq;
-          stage.consensusPolicyRevision = stage.approvalPolicyRevision;
-        } else {
-          stage.currentConsensusId = null;
-          stage.consensusPolicyRevision = null;
-        }
-        // Always irreversibly invalidate downstream stages because consensusId changed or was cleared.
-        invalidateStagesFrom(task, idx + 1);
-      } else {
-        stage.currentConsensusId = null;
-        stage.consensusPolicyRevision = null;
-      }
+      invalidateStagesFrom(task, idx);
 
       if (p.reopen && task.status === "completed") {
         task.status = "active";
@@ -1711,6 +1911,7 @@ export function applyEventToRawState(rawState, ev) {
         );
       }
       const wasCompleted = task.status === "completed";
+      const previousIndex = currentStageIndex(task);
       const prevGateIdx = getEffectiveWaitStageIndex(task);
       const prevGateStageId =
         prevGateIdx >= 0 ? task.tower.stages[prevGateIdx].stageId : null;
@@ -1734,7 +1935,7 @@ export function applyEventToRawState(rawState, ev) {
         }
       }
       task.towerRevision += 1;
-      let earliestAffected = !newStage.skipped ? insertIdx + 1 : Infinity;
+      let earliestAffected = !newStage.skipped ? insertIdx : Infinity;
       earliestAffected = handleGateMigration(
         rawState,
         task,
@@ -1742,7 +1943,7 @@ export function applyEventToRawState(rawState, ev) {
         earliestAffected,
       );
       if (earliestAffected < Infinity) {
-        invalidateStagesFrom(task, earliestAffected);
+        invalidateStagesFrom(task, earliestAffected, { previousIndex });
       }
       if (p.reopen && task.status === "completed") {
         task.status = "active";
@@ -1766,6 +1967,7 @@ export function applyEventToRawState(rawState, ev) {
         );
       }
       const wasCompleted = task.status === "completed";
+      const previousIndex = currentStageIndex(task);
       const prevGateIdx = getEffectiveWaitStageIndex(task);
       const prevGateStageId =
         prevGateIdx >= 0 ? task.tower.stages[prevGateIdx].stageId : null;
@@ -1780,10 +1982,12 @@ export function applyEventToRawState(rawState, ev) {
         );
         if (
           ev.actor !== "silvermoon" ||
-          p.reopen !== true ||
           !instance ||
-          task.stageBlock?.stageId !== p.stageId ||
-          task.stageBlock?.seq !== correction.blockSeq ||
+          currentStop(rawState, task, idx)?.source !== "andon" ||
+          task.andon?.seq !== correction.andonSeq ||
+          task.andon?.basisCid !== correction.basisCid ||
+          (task.andon?.checkKey != null &&
+            task.andon.checkKey !== correction.key) ||
           plan.gateDigest !== correction.gateDigest ||
           correction.sourceSeq !== instance.source?.seq ||
           correction.sourceConsensusId !== instance.source?.consensusId
@@ -1794,6 +1998,7 @@ export function applyEventToRawState(rawState, ev) {
           );
         validateStageReason(correction.reason);
       }
+      if (!p.checkCorrection && !changesStageContract(stage, patch)) break;
       if (patch.label !== undefined) stage.label = patch.label;
       if (patch.deliverable !== undefined)
         stage.deliverable = patch.deliverable;
@@ -1809,6 +2014,9 @@ export function applyEventToRawState(rawState, ev) {
       if (patch.checks !== undefined) stage.checks = cloneJson(patch.checks);
       if (patch.checkSlots !== undefined)
         stage.checkSlots = cloneJson(patch.checkSlots);
+      if (patch.mechanicalProposer === null) delete stage.mechanicalProposer;
+      else if (patch.mechanicalProposer !== undefined)
+        stage.mechanicalProposer = cloneJson(patch.mechanicalProposer);
       if (p.checkCorrection?.sourceSeq !== undefined)
         stage.checkCorrections = [
           ...(stage.checkCorrections ?? []),
@@ -1824,7 +2032,7 @@ export function applyEventToRawState(rawState, ev) {
         prevGateStageId,
         earliestAffected,
       );
-      invalidateStagesFrom(task, earliestAffected);
+      invalidateStagesFrom(task, earliestAffected, { previousIndex });
 
       if (p.reopen && task.status === "completed") {
         task.status = "active";
@@ -1835,47 +2043,64 @@ export function applyEventToRawState(rawState, ev) {
     }
 
     case "stage.dispatch.failed":
-    case "stage.blocked":
+    case "stage.andon":
       applyDispatchBlock(rawState, ev, p);
       break;
 
-    case "task.stage.reopened": {
+    case "mechanical.enabled":
+      if (
+        rawState.mechanicalVersion ||
+        ev.actor !== "silvermoon" ||
+        p.version !== 1 ||
+        Object.keys(p).length !== 1
+      )
+        throw makeError(
+          "MECHANICAL_FORMAT",
+          "Unsupported or repeated mechanical proposer format marker.",
+        );
+      rawState.mechanicalVersion = 1;
+      break;
+
+    case "mechanical.started":
+    case "mechanical.finished":
+    case "mechanical.revalidated": {
+      const task = rawState.tasks.get(p.taskId);
+      const index = currentStageIndex(task);
+      applyMechanicalEvent(rawState, ev, task, index, () => {
+        if (
+          task?.status !== "active" ||
+          task.tower.stages[index]?.stageId !== p.stageId ||
+          currentStop(rawState, task, index) ||
+          !["pending", "rejected"].includes(deriveStageStatus(task, index)) ||
+          (ev.type === "mechanical.started" && rawState.runner.paused)
+        )
+          throw makeError(
+            "MECHANICAL_STALE",
+            "Mechanical proposer is no longer actionable.",
+          );
+        assertStageDependencies(rawState, task, p.stageId, true);
+      });
+      task.updatedAt = ev.ts;
+      break;
+    }
+
+    case "stage.retried": {
       if (ev.actor !== "silvermoon")
-        throw makeError("FORBIDDEN", "Only the Master can reopen a stage.");
+        throw makeError("FORBIDDEN", "Only the Master can retry a stage.");
       validateStageReason(p.reason);
       const task = rawState.tasks.get(p.taskId);
-      const { index, previousProposalId, previousConsensusId, blockSeq } =
-        stageReopenInfo(task, p.stageId, rawState.waitModel);
-      if (
-        p.previousProposalId !== previousProposalId ||
-        p.previousConsensusId !== previousConsensusId ||
-        p.blockSeq !== blockSeq
-      ) {
+      const index = basisChangeIndex(rawState, task, p.stageId, {
+        retry: true,
+      });
+      if (p.previousBasisCid !== stageBasis(rawState, task, index)) {
         throw makeError(
           "INVALID_STATE",
-          "Stage reopen references do not match current state.",
+          "Stage retry basis does not match current state.",
         );
       }
       const wasCompleted = task.status === "completed";
-      if (wasCompleted) {
-        for (const parent of blockingAncestors(rawState, task))
-          nextDispatchEpoch(parent);
-      }
-      task.dispatchEpoch = nextDispatchEpoch(task);
-      if (v2) {
-        const stage = task.tower.stages[index];
-        stage.rejectionReviewOffset = stage.reviews.length;
-        stage.rejectionProposalOffset = stage.proposals.length;
-      }
-      invalidateStagesFrom(task, index, { advanceEpoch: false });
-      task.latestReopen = {
-        stageId: p.stageId,
-        reason: p.reason,
-        seq: ev.seq,
-        previousProposalId,
-        previousConsensusId,
-        blockSeq,
-      };
+      task.tower.stages[index].retryNonce = ev.seq;
+      invalidateStagesFrom(task, index);
       task.status = "active";
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
@@ -1905,12 +2130,19 @@ export function applyEventToRawState(rawState, ev) {
       clearDispatchBlock(task, (id) => id === stage.stageId);
       const proposal = {
         proposalId: ev.seq,
+        basisCid: p.basisCid,
         artifactCid: p.artifactCid,
         summary: p.summary || null,
-        contractRevision: p.contractRevision ?? stage.contractRevision,
-        upstreamConsensusId: p.upstreamConsensusId ?? null,
+        contractRevision: p.contractRevision,
+        upstreamConsensusId: p.upstreamConsensusId,
         dispatchId: p.dispatchId || null,
-        proposer: p.proposer || ev.actor,
+        proposer: p.proposer,
+        source: p.source ?? "llm",
+        ...(p.attemptSeq !== undefined && { attemptSeq: p.attemptSeq }),
+        ...(p.source === "mechanical" && {
+          proposerCid: p.proposerCid,
+          authorizationDigest: p.authorizationDigest,
+        }),
         seq: ev.seq,
         ts: ev.ts,
         ...(gatePlan ? { gatePlan: cloneJson(gatePlan) } : {}),
@@ -1918,6 +2150,12 @@ export function applyEventToRawState(rawState, ev) {
           ? { appendChecks: cloneJson(p.appendChecks) }
           : {}),
       };
+      if (p.source === "mechanical")
+        Object.assign(mechanicalAttempt(task, p.basisCid), {
+          outcome: "proposed",
+          finishedSeq: ev.seq,
+          proposalId: ev.seq,
+        });
       stage.proposals.push(proposal);
       stage.currentProposalId = ev.seq;
 
@@ -1928,10 +2166,11 @@ export function applyEventToRawState(rawState, ev) {
         stage.currentConsensusId = null;
         stage.consensusPolicyRevision = null;
       }
-      invalidateStagesFrom(task, idx + 1);
+      invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
       recordDirectiveAck(
         rawState,
         task.id,
+        stage.stageId,
         proposal.proposer,
         p.ackDirectiveSeq,
       );
@@ -1956,16 +2195,9 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
-      const current = stage.proposals.find(
-        ({ proposalId }) => proposalId === p.proposalId,
-      );
-      if (
-        stage.currentProposalId === p.proposalId &&
-        !gateSatisfied(task, idx, current)
-      )
-        throw makeError("CHECK_GATE_PENDING", "Current gate has not passed.");
       const review = {
         proposalId: p.proposalId,
+        basisCid: p.basisCid,
         approver: p.approver,
         decision: "approved",
         comment: p.comment || null,
@@ -1981,29 +2213,29 @@ export function applyEventToRawState(rawState, ev) {
       };
       stage.reviews.push(review);
 
-      if (stage.currentProposalId === p.proposalId) {
-        clearDispatchBlock(task, (id) => id === stage.stageId);
-        const proposalReviews = stage.reviews.filter(
-          (r) => r.proposalId === stage.currentProposalId,
-        );
-        const hasRejection = proposalReviews.some(
-          (r) => r.decision === "rejected",
-        );
-        const allApproved =
-          !hasRejection &&
-          stage.approvers.every((app) =>
-            proposalReviews.some(
-              (r) => r.approver === app && r.decision === "approved",
-            ),
-          );
-        if (allApproved) {
-          stage.currentConsensusId = ev.seq;
-          stage.consensusPolicyRevision = stage.approvalPolicyRevision;
-          invalidateStagesFrom(task, idx + 1);
-        }
+      clearDispatchBlock(task, (id) => id === stage.stageId);
+      if (
+        stage.approvers.every((approver) =>
+          stage.reviews.some(
+            (r) =>
+              r.proposalId === p.proposalId &&
+              r.approver === approver &&
+              r.decision === "approved",
+          ),
+        )
+      ) {
+        stage.currentConsensusId = ev.seq;
+        stage.consensusPolicyRevision = stage.approvalPolicyRevision;
+        invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
       }
 
-      recordDirectiveAck(rawState, task.id, p.approver, p.ackDirectiveSeq);
+      recordDirectiveAck(
+        rawState,
+        task.id,
+        stage.stageId,
+        p.approver,
+        p.ackDirectiveSeq,
+      );
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
       break;
@@ -2024,33 +2256,30 @@ export function applyEventToRawState(rawState, ev) {
       }
       const wasCompleted = task.status === "completed";
       const stage = task.tower.stages[idx];
-      const current = stage.proposals.find(
-        ({ proposalId }) => proposalId === p.proposalId,
-      );
-      if (
-        stage.currentProposalId === p.proposalId &&
-        !gateSatisfied(task, idx, current)
-      )
-        throw makeError("CHECK_GATE_PENDING", "Current gate has not passed.");
       stage.reviews.push({
         proposalId: p.proposalId,
+        basisCid: p.basisCid,
         approver: p.approver,
         decision: "rejected",
         comment: null,
-        reason: p.reason || "",
+        reason: p.reason,
         actor: ev.actor,
         confirmation: p.confirmation || null,
         dispatchId: p.dispatchId || null,
         seq: ev.seq,
         ts: ev.ts,
       });
-      if (stage.currentProposalId === p.proposalId) {
-        clearDispatchBlock(task, (id) => id === stage.stageId);
-        stage.currentConsensusId = null;
-        stage.consensusPolicyRevision = null;
-        invalidateStagesFrom(task, idx + 1);
-      }
-      recordDirectiveAck(rawState, task.id, p.approver, p.ackDirectiveSeq);
+      clearDispatchBlock(task, (id) => id === stage.stageId);
+      stage.currentConsensusId = null;
+      stage.consensusPolicyRevision = null;
+      invalidateStagesFrom(task, idx + 1, { advanceEpoch: false });
+      recordDirectiveAck(
+        rawState,
+        task.id,
+        stage.stageId,
+        p.approver,
+        p.ackDirectiveSeq,
+      );
       finalizeTaskStateTransition(rawState, task, wasCompleted);
       task.updatedAt = ev.ts;
       break;
@@ -2080,7 +2309,8 @@ export function applyEventToRawState(rawState, ev) {
         !plan ||
         currentStageIndex(task) !== idx ||
         stage.currentConsensusId !== null ||
-        task.stageBlock ||
+        currentStop(rawState, task, idx) ||
+        p.basisCid !== stageBasis(rawState, task, idx) ||
         p.artifactCid !== proposal.artifactCid ||
         p.upstreamConsensusId !== proposal.upstreamConsensusId ||
         p.contractRevision !== proposal.contractRevision ||
@@ -2168,18 +2398,19 @@ export function applyEventToRawState(rawState, ev) {
         (ev.type === "check.finished" && p.decision === "ERROR")
       ) {
         validateStageReason(p.reason);
-        task.stageBlock = {
+        task.andon = {
           stageId: p.stageId,
           action: "propose",
           role: stage.proposer,
           seq: ev.seq,
-          source: "worker-blocked",
+          source: "andon",
           kind: "execution-error",
-          targetStageId: null,
+          basisCid: p.basisCid,
+          proposalId: p.proposalId,
           reason: p.reason,
           ...(p.checkKey ? { checkKey: p.checkKey } : {}),
         };
-        task.dispatchEpoch += 1;
+        task.dispatchEpoch = nextDispatchEpoch(task);
       }
       finalizeTaskStateTransition(rawState, task, false);
       task.updatedAt = ev.ts;
@@ -2188,16 +2419,44 @@ export function applyEventToRawState(rawState, ev) {
 
     case "directive.added": {
       const id = String(p.id || `dir-${ev.seq}`);
-      rawState.directives.set(id, {
+      if (id !== `dir-${ev.seq}` || rawState.directives.has(id))
+        throw makeError(
+          "INVALID_DIRECTIVE_ID",
+          "Directive ID does not match the addition event.",
+        );
+      const directive = {
         id,
         seq: ev.seq,
         scope: p.scope === "project" ? "project" : "task",
         taskId: p.scope === "project" ? null : String(p.taskId),
+        stageId: p.stageId ?? null,
         role: p.role ? String(p.role) : null,
         text: String(p.text || ""),
         actor: ev.actor,
         ts: ev.ts,
-      });
+      };
+      if (directive.stageId !== null) {
+        if (ev.actor !== "silvermoon" || p.scope !== "task")
+          throw makeError(
+            "FORBIDDEN",
+            "Only Master task directives can target a stage.",
+          );
+        const task = rawState.tasks.get(directive.taskId);
+        const index = basisChangeIndex(rawState, task, directive.stageId);
+        const stage = task.tower.stages[index];
+        if (
+          directive.role &&
+          (directive.role === "user" ||
+            ![stage.proposer, ...stage.approvers].includes(directive.role))
+        )
+          throw makeError(
+            "INVALID_ROLE",
+            "The role does not participate in this stage.",
+          );
+      }
+      rawState.directives.set(id, directive);
+      indexDirective(rawState, directive);
+      applyDirectiveBasisChange(rawState, directive, ev.ts);
       break;
     }
 
@@ -2206,6 +2465,7 @@ export function applyEventToRawState(rawState, ev) {
         ...retiringDirective,
         retiredSeq: ev.seq,
       });
+      applyDirectiveBasisChange(rawState, retiringDirective, ev.ts);
       break;
     }
 
@@ -2261,6 +2521,17 @@ export function applyEventToRawState(rawState, ev) {
       );
     }
   }
+  if (
+    [
+      "task.stage.inserted",
+      "task.stage.updated",
+      "task.tower.configured",
+    ].includes(ev.type)
+  ) {
+    const stages = rawState.tasks.get(changedId)?.tower?.stages;
+    if (stages?.some((s) => s.mechanicalProposer))
+      validateMechanicalPredecessors(stages);
+  }
   const terminalChanges = trackMilestones
     ? propagateMilestones(
         rawState,
@@ -2280,6 +2551,10 @@ export function applyEventToRawState(rawState, ev) {
       .get(taskId)
       ?.tower?.stages.find(({ stageId }) => stageId === p.stageId);
     if (stage?.currentConsensusId === ev.seq) {
+      const task = rawState.tasks.get(taskId);
+      stage.frozenDirectiveIds = stageDirectives(rawState, task, stage)
+        .filter(({ stageId }) => stageId == null)
+        .map(({ id }) => id);
       const proposal = stage.proposals.find(
         ({ proposalId }) => proposalId === stage.currentProposalId,
       );
@@ -2292,6 +2567,8 @@ export function applyEventToRawState(rawState, ev) {
       });
     }
   }
+  if (p.dispatchId != null && DISPATCH_END_EVENTS.has(ev.type))
+    rawState.consumedDispatchIds.add(p.dispatchId);
   rawState.latestSeq = ev.seq;
   rawState.eventCount += 1;
   return terminalChanges;
@@ -2331,6 +2608,9 @@ export function serializeRawState(rawState) {
     nextTaskSeq: rawState.nextTaskSeq,
     project: cloneJson(rawState.project),
     waitModel: rawState.waitModel,
+    ...(rawState.mechanicalVersion && {
+      mechanicalVersion: rawState.mechanicalVersion,
+    }),
     presets: cloneJson(presets),
     roles: cloneJson(roles),
     roleModels: cloneJson(rawState.roleModels),
@@ -2340,6 +2620,7 @@ export function serializeRawState(rawState) {
     }),
     wiki: cloneJson(rawState.wiki),
     tasks: cloneJson(tasks),
+    consumedDispatchIds: [...rawState.consumedDispatchIds],
     directives: cloneJson(directives),
     directiveWatermarks: cloneJson(directiveWatermarks),
     runner: cloneJson(rawState.runner),
@@ -2356,6 +2637,10 @@ export function deserializeRawState(snapshot) {
   raw.nextTaskSeq = snapshot.nextTaskSeq || 1;
   raw.project = cloneJson(snapshot.project);
   raw.waitModel = snapshot.waitModel ?? 1;
+  if (snapshot.mechanicalVersion !== undefined) {
+    if (snapshot.mechanicalVersion !== 1) return null;
+    raw.mechanicalVersion = snapshot.mechanicalVersion;
+  }
   raw.presets = new Map(cloneJson(snapshot.presets || []));
   raw.roles = new Map(cloneJson(snapshot.roles || []));
   raw.roleModels = cloneJson(snapshot.roleModels || {});
@@ -2370,6 +2655,8 @@ export function deserializeRawState(snapshot) {
     },
   );
   raw.tasks = new Map(cloneJson(snapshot.tasks || []));
+  if (!Array.isArray(snapshot.consumedDispatchIds)) return null;
+  raw.consumedDispatchIds = new Set(snapshot.consumedDispatchIds);
   for (const task of raw.tasks.values()) {
     task.priority = Object.hasOwn(task, "priority")
       ? validateTaskPriority(task.priority)
@@ -2382,6 +2669,7 @@ export function deserializeRawState(snapshot) {
   raw.directives = new Map();
   for (const d of cloneJson(snapshot.directives || [])) {
     raw.directives.set(d.id, d);
+    indexDirective(raw, d);
   }
   raw.directiveWatermarks = new Map(
     cloneJson(snapshot.directiveWatermarks || []),
@@ -2401,14 +2689,16 @@ export function deserializeRawState(snapshot) {
   return raw;
 }
 
-function scanRelevantDirectives(state, taskId, role, visit) {
+function scanRelevantDirectives(state, taskId, role, stageId, visit) {
   const taskKey = String(taskId);
   let maxSeq = 0;
-  for (const d of state.directives.values()) {
-    const scopeMatch =
-      d.scope === "project" || (d.scope === "task" && d.taskId === taskKey);
-    const roleMatch = !d.role || d.role === role;
-    if (scopeMatch && roleMatch) {
+  for (const d of stageRoleDirectives(
+    state._raw ?? state,
+    taskKey,
+    stageId,
+    role,
+  )) {
+    if (matchesDirective(d, taskKey, stageId, role, { includeRetired: true })) {
       maxSeq = Math.max(maxSeq, d.seq);
       visit?.(d);
     }
@@ -2416,18 +2706,19 @@ function scanRelevantDirectives(state, taskId, role, visit) {
   return maxSeq;
 }
 
-export function getMaxRelevantDirectiveSeq(state, taskId, role) {
-  return scanRelevantDirectives(state, taskId, role);
+export function getMaxRelevantDirectiveSeq(state, taskId, role, stageId) {
+  return scanRelevantDirectives(state, taskId, role, stageId);
 }
 
-export function getDirectiveDispatchState(state, taskId, role) {
-  const watermark = state.directiveWatermarks.get(`${taskId}:${role}`) ?? 0;
+export function getDirectiveDispatchState(state, taskId, role, stageId) {
+  const watermark =
+    state.directiveWatermarks.get(`${taskId}:${role}:${stageId}`) ?? 0;
   const active = [];
-  // Retirement hides text, not the addition that may have made an in-flight dispatch stale.
   const directiveWatermarkSeq = scanRelevantDirectives(
     state,
     taskId,
     role,
+    stageId,
     (d) => {
       if (d.retiredSeq == null) active.push(d);
     },
@@ -2443,8 +2734,9 @@ export function getDirectiveDispatchState(state, taskId, role) {
   };
 }
 
-export function getPendingDirectives(state, taskId, role) {
-  return getDirectiveDispatchState(state, taskId, role).pendingDirectives;
+export function getPendingDirectives(state, taskId, role, stageId) {
+  return getDirectiveDispatchState(state, taskId, role, stageId)
+    .pendingDirectives;
 }
 
 export function deriveStageStatus(task, stageIndex) {
@@ -2478,8 +2770,10 @@ export function reduceEvents(events, baseSnapshot = null) {
     (baseSnapshot ? deserializeRawState(baseSnapshot) : null) ||
     createEmptyRawState();
   applyEventsToRawState(raw, events);
+  return projectLedgerState(raw);
+}
 
-  // Return a deterministic derived state view
+export function projectLedgerState(raw) {
   return {
     project: raw.project,
     waitModel: raw.waitModel,

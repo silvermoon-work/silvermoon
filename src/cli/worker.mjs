@@ -2,13 +2,14 @@ import { resolve } from "node:path";
 import {
   approveStage,
   assertMasterTaskPriority,
-  blockStage,
+  raiseAndon,
   cleanupDraftDir,
   withProjectWriter,
   commitContextFromDraft,
   configureTower,
   createTask,
   deriveStageStatus,
+  mechanicalProjection,
   getFlagBool,
   getFlagInt,
   getFlagString,
@@ -30,14 +31,17 @@ import {
   resolveLedgerDir,
   selectListedTasks,
   setStageApprovers,
-  taskWaitView,
+  workerTaskWaitView,
   updateWiki,
   validateRoleId,
   effectiveChecks,
   describeCheckAdditions,
   validateWaitFlags,
 } from "../lib/core.mjs";
-import { getStageRecoveryOptions } from "./stage-recovery.mjs";
+import {
+  getStageRecoveryOptions,
+  rejectRetiredRecoverySyntax,
+} from "./stage-recovery.mjs";
 import { cliGateScope, formatWaitTask } from "./status-view.mjs";
 
 function printHelp() {
@@ -61,7 +65,7 @@ Commands:
     propose-stage   --task <id> --stage <stage> --from <dir> [--summary <text>] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     approve-stage   --task <id> --stage <stage> [--proposal <seq>] [--comment <file|->] [--append-checks <JSON file>] [--ack-directives <seq>] [--manual]
     reject-stage    --task <id> --stage <stage> --reason <file|-> [--proposal <seq>] [--ack-directives <seq>] [--manual]
-    block-stage     --task <id> --stage <stage> --reason <file|-> [--target-stage <stage>] (live dispatch only)
+    andon           --task <id> --stage <stage> --reason <file|-> [--check <key>] (live dispatch only)
                     Use --check <key> to challenge an effective gate.
     run-check       --task <id> --stage <stage> --from <draft deliverable> (preflight only)
     Follow both [NEW] and [ACTIVE] directives. Acknowledgment does not retire them.
@@ -86,6 +90,10 @@ Commands:
     show-task          --task <id>
 
 Repeatable options (...): pass one value each time, never a comma-separated list.
+Tags: --tags accepts plain tags and key:value with one value per key; --tag
+  matches one complete tag. Each segment is 1–64 ASCII letters, digits, ".", "_"
+  or "-", starting with a letter or digit. Tags are trimmed and lowercased.
+  An empty value after ":" is not accepted.
   silvermoon worker --as dev --ledger ./ledger add-approver --task 1 --stage work --approver arch --approver qa
 
 Text Input Convention (<file|->):
@@ -113,6 +121,7 @@ function resolveWorkerRole(flags) {
 
 const DISPATCH_OVERRIDE_FLAGS = [
   "dispatch-id",
+  "basis-cid",
   "dispatch-epoch",
   "tower-revision",
   "contract-revision",
@@ -208,7 +217,7 @@ function formatTask(task, state, gateScope) {
     priority: task.priority,
     tags: task.tags,
     description: task.description || "",
-    ...taskWaitView(state._raw, task, gateScope),
+    ...workerTaskWaitView(state._raw, task, gateScope),
     closure: task.closure ?? null,
     blocksParent: task.blocksParent,
     relatedTo: task.relatedTo,
@@ -218,8 +227,6 @@ function formatTask(task, state, gateScope) {
       : {}),
     towerRevision: task.towerRevision,
     dispatchEpoch: task.dispatchEpoch,
-    ...(task.stageBlock?.kind ? { stageBlock: task.stageBlock } : {}),
-    ...(task.latestReopen && { latestReopen: task.latestReopen }),
     stages: task.tower
       ? task.tower.stages.map((s, idx) => ({
           stageId: s.stageId,
@@ -230,6 +237,12 @@ function formatTask(task, state, gateScope) {
           skipped: s.skipped,
           waitForChildren: s.waitForChildren,
           status: deriveStageStatus(task, idx),
+          ...mechanicalProjection(
+            state._raw,
+            task,
+            idx,
+            deriveStageStatus(task, idx),
+          ),
           contractRevision: s.contractRevision,
           approvalPolicyRevision: s.approvalPolicyRevision,
           currentProposalId: s.currentProposalId,
@@ -251,12 +264,12 @@ function formatTask(task, state, gateScope) {
 
 export async function runWorkerCli(argv = process.argv.slice(2)) {
   const { command, args, flags } = parseArgs(argv);
-  if (!command || flags.help) {
-    printHelp();
-    process.exit(0);
-  }
-
   try {
+    rejectRetiredRecoverySyntax(command, flags);
+    if (!command || flags.help) {
+      printHelp();
+      return;
+    }
     if (
       Object.hasOwn(flags, "append-checks") &&
       !["propose-stage", "approve-stage"].includes(command)
@@ -271,9 +284,9 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
     const textPlan = planTextInputs("worker", command, flags);
     const role = resolveWorkerRole(flags);
     const ledgerDir = resolveLedgerDir(flags.ledger, flags.project);
-    let blockOptions;
-    if (command === "block-stage") {
-      blockOptions = getStageRecoveryOptions(command, flags, args);
+    let andonOptions;
+    if (command === "andon") {
+      andonOptions = getStageRecoveryOptions(command, flags, args);
       const pre = readDispatchPreconditionsStrict(flags, {
         requireManual: false,
       });
@@ -282,27 +295,27 @@ export async function runWorkerCli(argv = process.argv.slice(2)) {
         !process.env.SILVERMOON_LEDGER ||
         resolve(process.env.SILVERMOON_LEDGER) !== ledgerDir ||
         process.env.SILVERMOON_ROLE !== role ||
-        process.env.SILVERMOON_TASK_ID !== blockOptions.taskId ||
-        process.env.SILVERMOON_STAGE_ID !== blockOptions.stageId ||
+        process.env.SILVERMOON_TASK_ID !== andonOptions.taskId ||
+        process.env.SILVERMOON_STAGE_ID !== andonOptions.stageId ||
         process.env.SILVERMOON_ACTION !== pre.action ||
         process.env.SILVERMOON_DISPATCH_ID !== pre.dispatchId
       ) {
         const error = new Error(
-          "block-stage requires the Worker's own active Runner dispatch.",
+          "andon requires the Worker's own active Runner dispatch.",
         );
         error.code = "FORBIDDEN";
         throw error;
       }
-      blockOptions.dispatchPreconditions = pre;
+      andonOptions.dispatchPreconditions = pre;
     }
     const textInputs = await readTextInputs(textPlan);
 
     switch (command) {
-      case "block-stage": {
-        const res = await blockStage({
+      case "andon": {
+        const res = await raiseAndon({
           ledgerDir,
           role,
-          ...blockOptions,
+          ...andonOptions,
           reason: textInputs.reason,
         });
         printOutput(flags, { ok: true, ...res });

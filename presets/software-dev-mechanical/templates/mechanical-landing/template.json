@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "mechanical-landing",
+  "title": "Gated Software Development with Mechanical Landing",
+  "workspace": { "mode": "git-worktree" },
+  "parametersSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["repo", "primaryBranch"],
+    "properties": {
+      "repo": { "type": "string", "minLength": 1, "maxLength": 1024 },
+      "primaryBranch": { "type": "string", "minLength": 1, "maxLength": 240 }
+    }
+  },
+  "stages": [
+    {
+      "id": "implementation",
+      "proposer": "dev",
+      "approvers": ["arch"],
+      "checks": [
+        {
+          "key": "implementation-deliverable",
+          "cid": "bafybeieu3utqvqdgrgp5q5iaxtp5kksxd3qhpl3j5nz52kysuksabluar4",
+          "bind": {}
+        },
+        {
+          "key": "candidate-worktree",
+          "cid": "bafybeibh5ipjaii26n5s5p5dscwkxbarz3x47ra62ldgjmlhxoulglsspi",
+          "bind": {}
+        }
+      ],
+      "propose": {
+        "instructions": "Implement in the task worktree without updating the target branch. Record exact validation evidence in evidence.md and include candidate.json containing only the full reviewed SHA as the sha field."
+      }
+    },
+    {
+      "id": "landing",
+      "proposer": "dev",
+      "approvers": [],
+      "mechanicalProposer": {
+        "cid": "bafybeig5rzpfsbjqcoy72tbgbmadzxatj5cpe5rsej7c5scnvmvxzpfejy",
+        "bind": {
+          "remote": { "param": "/repo" },
+          "branch": { "param": "/primaryBranch" },
+          "candidate": { "input": "implementation" }
+        }
+      },
+      "checks": [
+        {
+          "key": "reviewed-candidate-on-primary",
+          "cid": "bafybeifbakf6zhj64jdcgz7ficc7tr4vkp6oxmfbkpvqkayeslrckhv4ue",
+          "bind": {
+            "remote": { "param": "/repo" },
+            "branch": { "param": "/primaryBranch" }
+          }
+        }
+      ],
+      "propose": {
+        "instructions": "After implementation approval, follow repository policy to integrate the reviewed commit into the frozen repo and primaryBranch. Report the actual target and verification evidence. A different SHA is not proof that the reviewed candidate landed."
+      }
+    },
+    {
+      "id": "acceptance",
+      "proposer": "pm",
+      "approvers": ["user"],
+      "propose": {
+        "instructions": "Explain the delivered outcome and show verification evidence for the Check-gated landing."
+      }
+    }
+  ]
+}
